@@ -192,6 +192,19 @@ std::optional<std::string> try_get_project_path_from_path(const std::string& pat
  * See if the current executable is somewhere in jak-project/. If so, return the path to jak-project
  */
 std::optional<std::string> try_get_jak_project_path() {
+  // The nearest folder above the executable that holds the source, so that a checkout with
+  // another name (a git worktree) or inside a folder named jak-project is found too.
+  std::error_code ec;
+  fs::path dir = fs::path(get_current_executable_path()).parent_path();
+  while (!dir.empty()) {
+    if (fs::is_directory(dir / "goal_src", ec) && fs::is_directory(dir / "goalc", ec)) {
+      return dir.string();
+    }
+    if (dir == dir.parent_path()) {
+      break;
+    }
+    dir = dir.parent_path();
+  }
   return try_get_project_path_from_path(get_current_executable_path());
 }
 
