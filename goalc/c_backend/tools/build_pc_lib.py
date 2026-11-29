@@ -10,6 +10,10 @@ writes a registry (registry.c) with g2c_init and the table of files, and compile
 The C follows the edge-case semantics of goalc's backend for this machine (G2C_SEM_ARM64 on
 arm64), since mixed mode compares it with goalc's code; --sem picks another.
 
+With --llvm, a file that goal2c also translated to LLVM IR (<obj>-mixed.ll, from asm-file's
+:goal2ll) is built from that IR instead of its C, with the same compiler (a clang). The IR follows
+the edge cases of the backend that translated it.
+
     python3 goalc/c_backend/tools/build_pc_lib.py --dir out/goal2c/jak1 \\
         --out out/goal2c/jak1/libgoal2c_jak1.dylib
 """
@@ -78,6 +82,11 @@ def main() -> int:
         help="-O0 -g (its frames are KBs: they can overflow the processes' stack)",
     )
     ap.add_argument("--symbols", action="store_true", help="-O2 -g")
+    ap.add_argument(
+        "--llvm",
+        action="store_true",
+        help="build <obj>-mixed.ll (goal2c's LLVM IR) instead of <obj>.c where it exists",
+    )
     args = ap.parse_args()
 
     src_dir = pathlib.Path(args.dir)
@@ -111,13 +120,45 @@ def main() -> int:
 
     opt = ["-O0", "-g"] if args.debug else (["-O2", "-g"] if args.symbols else ["-O2"])
     sem = ["-DG2C_SEM_ARM64"] if args.sem == "arm64" else []
-    cmd = [args.cc, "-std=c11", *opt, *cmake_sysroot(), "-fPIC", "-shared", "-fvisibility=hidden"]
+    objects = []
+    if args.llvm:
+        c_sources = []
+        for c in sources:
+            ll = c.with_name(c.stem + "-mixed.ll")
+            if not ll.exists():
+                c_sources.append(c)
+                continue
+            o = ll.with_suffix(".host.o")
+            ll_cmd = [
+                args.cc,
+                *opt,
+                "-fPIC",
+                "-fvisibility=hidden",
+                "-Wno-override-module",
+            ]
+            ll_cmd += ["-c", "-x", "ir", str(ll), "-o", str(o)]
+            print("[goal2c] " + " ".join(ll_cmd))
+            if subprocess.run(ll_cmd).returncode != 0:
+                return 1
+            objects.append(o)
+        print(f"[goal2c] {len(objects)} files from LLVM IR, {len(c_sources)} from C")
+        sources = c_sources
+    cmd = [
+        args.cc,
+        "-std=c11",
+        *opt,
+        *cmake_sysroot(),
+        "-fPIC",
+        "-shared",
+        "-fvisibility=hidden",
+    ]
     cmd += ["-Wall", "-Wextra", "-Werror", "-DG2C_PC_MIXED", *sem, f"-I{RUNTIME_DIR}"]
     cmd += ["-o", args.out, str(registry), *[str(s) for s in sources]]
+    cmd += [str(o) for o in objects]
     print("[goal2c] " + " ".join(cmd))
     r = subprocess.run(cmd)
     if r.returncode == 0:
-        print(f"[goal2c] {len(sources)} files -> {args.out}")
+        print(f"[goal2c] {len(sources) + len(objects)} files -> {args.out}")
     return r.returncode
 
 

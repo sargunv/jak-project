@@ -43,6 +43,7 @@ add_library(compiler
         compiler/Val.cpp
         compiler/IR.cpp
         c_backend/CBackend.cpp
+        c_backend/LLVMBackend.cpp
         compiler/CompilerSettings.cpp
         compiler/CodeGenerator.cpp
         compiler/StaticObject.cpp

@@ -137,10 +137,17 @@ Val* Compiler::compile_asm_file(const goos::Object& form, const goos::Object& re
   // parse arguments
   bool last_was_disasm = false;
   bool last_was_goal2c = false;
+  bool last_was_goal2ll = false;
   for_each_in_list(rest, [&](const goos::Object& o) {
     if (last_was_goal2c) {  // goal2c
       last_was_goal2c = false;
       options.goal2c_output_file = as_string(o);
+      i++;
+      return;
+    }
+    if (last_was_goal2ll) {  // goal2c's LLVM IR
+      last_was_goal2ll = false;
+      options.goal2ll_output_file = as_string(o);
       i++;
       return;
     }
@@ -173,6 +180,8 @@ Val* Compiler::compile_asm_file(const goos::Object& form, const goos::Object& re
         options.disasm_code_only = true;
       } else if (setting == ":goal2c") {  // goal2c: :goal2c "out.c"
         last_was_goal2c = true;
+      } else if (setting == ":goal2ll") {  // goal2c: :goal2ll "out.ll"
+        last_was_goal2ll = true;
       } else {
         throw_compiler_error(form, "The option {} was not recognized for asm-file.", setting);
       }

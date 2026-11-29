@@ -9,9 +9,11 @@
 #include "goalc/emitter/Register.h"
 #include "goalc/regalloc/allocator_interface.h"
 
-// goal2c: ahead-of-time backend from this IR to C, see goalc/c_backend/CBackend.h
+// goal2c: ahead-of-time backends from this IR to C and to textual LLVM IR, see
+// goalc/c_backend/CBackend.h and LLVMBackend.h
 namespace goal2c {
 class CFunctionWriter;
+class LLFunctionWriter;
 }
 
 class IR {
@@ -26,6 +28,8 @@ class IR {
                                 emitter::IR_Record irec) = 0;
   // goal2c: translate the instruction to C. The default throws "unsupported".
   virtual void do_codegen_c(goal2c::CFunctionWriter& w);
+  // goal2c: translate the instruction to LLVM IR. The default throws "unsupported".
+  virtual void do_codegen_llvm(goal2c::LLFunctionWriter& w);
   virtual void add_constraints(std::vector<IRegConstraint>* constraints, int my_id) {
     (void)constraints;
     (void)my_id;
@@ -46,6 +50,7 @@ class IR_Return : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
   const RegVal* value() { return m_value; }
 
  protected:
@@ -66,6 +71,7 @@ class IR_LoadConstant64 : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -84,6 +90,7 @@ class IR_LoadSymbolPointer : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -102,6 +109,7 @@ class IR_SetSymbolValue : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const SymbolVal* m_dest = nullptr;
@@ -120,6 +128,7 @@ class IR_GetSymbolValue : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -139,6 +148,7 @@ class IR_RegSet : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -161,6 +171,7 @@ class IR_FunctionCall : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
   void add_constraints(std::vector<IRegConstraint>* constraints, int my_id) override;
 
  protected:
@@ -183,6 +194,7 @@ class IR_RegValAddr : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -201,6 +213,7 @@ class IR_StaticVarAddr : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -219,6 +232,7 @@ class IR_StaticVarLoad : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -237,6 +251,7 @@ class IR_FunctionAddr : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -283,6 +298,7 @@ class IR_IntegerMath : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
   IntegerMathKind get_kind() const { return m_kind; }
 
  protected:
@@ -307,6 +323,7 @@ class IR_FloatMath : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
   FloatMathKind get_kind() const { return m_kind; }
 
  protected:
@@ -341,6 +358,7 @@ class IR_GotoLabel : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const Label* m_dest = nullptr;
@@ -359,6 +377,7 @@ class IR_ConditionalBranch : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
   void mark_as_resolved() { m_resolved = true; }
 
   Condition condition;
@@ -380,6 +399,7 @@ class IR_Null : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 };
 
 class IR_ValueReset : public IR {
@@ -394,6 +414,7 @@ class IR_ValueReset : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  private:
   std::vector<RegVal*> m_args;
@@ -411,6 +432,7 @@ class IR_FloatToInt : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  private:
   const RegVal* m_dest = nullptr;
@@ -429,6 +451,7 @@ class IR_IntToFloat : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  private:
   const RegVal* m_dest = nullptr;
@@ -447,6 +470,7 @@ class IR_GetStackAddr : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  private:
   const RegVal* m_dest = nullptr;
@@ -465,6 +489,7 @@ class IR_Nop : public IR {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 };
 
 class IR_Asm : public IR {
@@ -492,6 +517,7 @@ class IR_LoadConstOffset : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  private:
   const RegVal* m_dest = nullptr;
@@ -516,6 +542,7 @@ class IR_StoreConstOffset : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  private:
   const RegVal* m_value = nullptr;
@@ -628,6 +655,7 @@ class IR_AsmFNop : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 };
 
 class IR_AsmFWait : public IR_Asm {
@@ -642,6 +670,7 @@ class IR_AsmFWait : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 };
 
 class IR_GetSymbolValueAsm : public IR_Asm {
@@ -656,6 +685,7 @@ class IR_GetSymbolValueAsm : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dest = nullptr;
@@ -691,6 +721,7 @@ class IR_RegSetAsm : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -714,6 +745,7 @@ class IR_VFMath3Asm : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -761,6 +793,7 @@ class IR_Int128Math3Asm : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -786,6 +819,7 @@ class IR_Int128Math2Asm : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -807,6 +841,7 @@ class IR_VFMath2Asm : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -826,6 +861,7 @@ class IR_BlendVF : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -849,6 +885,7 @@ class IR_SplatVF : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -868,6 +905,7 @@ class IR_SwizzleVF : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;
@@ -887,6 +925,7 @@ class IR_SqrtVF : public IR_Asm {
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
   void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 
  protected:
   const RegVal* m_dst = nullptr;

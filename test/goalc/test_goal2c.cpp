@@ -16,6 +16,10 @@
  * Goal2CMixedTests (arm64 only, where mixed mode is ported): the same runtime with
  * GOAL2C_LIB, so those files run in C, must print exactly the reference output.
  *
+ * goal2c's LLVM IR (goalc/c_backend/LLVMBackend.h) gets the same checks: math.gc's IR in the
+ * harness, every file's IR must compile, and Goal2LLMixedTests runs the cases with the files built
+ * from their IR instead of their C. The IR builds with the same compiler, which must be a clang.
+ *
  * Outputs go to out/goal2c/jak1-test/. Skipped without a C compiler.
  */
 #include <cstdio>
@@ -73,6 +77,11 @@ bool have_cc() {
 #else
   return std::system((cc() + " --version > /dev/null 2>&1").c_str()) == 0;
 #endif
+}
+
+//! The same compiler for goal2c's LLVM IR (a clang), optimizing as the C.
+std::string ll_cc() {
+  return fmt::format("\"{}\" -O2 -Werror -Wno-override-module", GOAL2C_TEST_CC);
 }
 
 struct Case {
@@ -261,9 +270,18 @@ const Goal2CFile kGameFiles[] = {
 //! (the cases run with goalc's code) in <out>/<obj>_reference.txt.
 void transpile_and_reference(Compiler& compiler, const Goal2CFile& f) {
   const auto c_file = out_dir() / (std::string(f.obj) + ".c");
-  compiler.run_front_end_on_string(
-      fmt::format("(asm-file \"{}\" :goal2c \"{}\")", f.src, c_file.string()));
+  const auto ll_file = out_dir() / (std::string(f.obj) + ".ll");
+  compiler.run_front_end_on_string(fmt::format("(asm-file \"{}\" :goal2c \"{}\" :goal2ll \"{}\")",
+                                               f.src, c_file.string(), ll_file.string()));
   ASSERT_TRUE(fs::exists(c_file));
+  ASSERT_TRUE(fs::exists(ll_file));
+  // and the IR must compile, in its three variants
+  for (const char* variant : {"", "-mixed", "-gpr32"}) {
+    auto ll = out_dir() / (std::string(f.obj) + variant + ".ll");
+    auto ll_out = run_capture(fmt::format("{} -c -x ir \"{}\" -o \"{}\" 2>&1; echo EXIT=$?",
+                                          ll_cc(), ll.string(), ll.string() + ".check.o"));
+    EXPECT_NE(ll_out.find("EXIT=0"), std::string::npos) << ll << "\n" << ll_out;
+  }
   // the C must compile cleanly (also as Vita code, without mixed mode)
   auto out =
       run_capture(fmt::format("{} -O2 -Wall -Wextra -Werror -c -I\"{}\" \"{}\" -o \"{}\" "
@@ -313,20 +331,33 @@ std::unique_ptr<Goal2CTests::Shared> Goal2CTests::shared;
 TEST_F(Goal2CTests, Math) {
   const auto c_file = out_dir() / "math.c";
 
-  // 1) translate
-  shared->compiler.run_front_end_on_string(fmt::format(
-      "(asm-file \"goal_src/jak1/engine/math/math.gc\" :goal2c \"{}\")", c_file.string()));
-  ASSERT_TRUE(fs::exists(c_file));
+  const auto ll_file = out_dir() / "math.ll";
 
-  // 2) build the harness, with 64-bit GPRs (the real ones)
+  // 1) translate, to C and to LLVM IR
+  shared->compiler.run_front_end_on_string(
+      fmt::format("(asm-file \"goal_src/jak1/engine/math/math.gc\" :goal2c \"{}\" :goal2ll \"{}\")",
+                  c_file.string(), ll_file.string()));
+  ASSERT_TRUE(fs::exists(c_file));
+  ASSERT_TRUE(fs::exists(ll_file));
+
+  // 2) build the harness, with 64-bit GPRs (the real ones), once with the C and once with the IR
   const auto exe = (out_dir() / "math_harness").string();
+  const auto harness_c =
+      (file_util::get_jak_project_dir() / "test" / "goal2c" / "harness.c").string();
   auto cmd = fmt::format(
       "{} -O2 -Wall -Wextra -Werror -I\"{}\" -DG2C_TABLE=g2c_math_funcs -DG2C_LINK=g2c_math_link "
       "\"{}\" \"{}\" -o \"{}\" 2>&1; echo EXIT=$?",
-      cc(), runtime_dir().string(),
-      (file_util::get_jak_project_dir() / "test" / "goal2c" / "harness.c").string(),
-      c_file.string(), exe);
+      cc(), runtime_dir().string(), harness_c, c_file.string(), exe);
   auto built = run_capture(cmd);
+  ASSERT_NE(built.find("EXIT=0"), std::string::npos) << cmd << "\n" << built;
+  const auto ll_exe = (out_dir() / "math_harness_ll").string();
+  const auto ll_obj = (out_dir() / "math.ll.harness.o").string();
+  cmd = fmt::format(
+      "{} -c -x ir \"{}\" -o \"{}\" && {} -O2 -Wall -Wextra -Werror -I\"{}\" "
+      "-DG2C_TABLE=g2c_math_funcs -DG2C_LINK=g2c_math_link \"{}\" \"{}\" -o \"{}\" 2>&1; "
+      "echo EXIT=$?",
+      ll_cc(), ll_file.string(), ll_obj, cc(), runtime_dir().string(), harness_c, ll_obj, ll_exe);
+  built = run_capture(cmd);
   ASSERT_NE(built.find("EXIT=0"), std::string::npos) << cmd << "\n" << built;
 
   // 3) cases
@@ -349,44 +380,46 @@ TEST_F(Goal2CTests, Math) {
     EXPECT_TRUE(ref[i].has_value()) << "no goalc reference for case " << i << ": " << cases[i].text;
   }
 
-  // 5) run the harness and compare
-  auto out = run_capture(fmt::format("\"{}\" < \"{}\"", exe, in_file.string()));
-  std::istringstream hs(out);
-  std::string line;
-  u64 sym_t = 0, sym_f = 0;
-  size_t idx = 0;
-  int mismatches = 0;
-  while (std::getline(hs, line)) {
-    std::istringstream ls(line);
-    std::string tag;
-    ls >> tag;
-    if (tag == "SYM") {
-      std::string name, addr;
-      ls >> name >> addr;
-      (name == "#t" ? sym_t : sym_f) = std::stoull(addr, nullptr, 16);
-    } else if (tag == "RET" && idx < cases.size()) {
-      std::string hex;
-      ls >> hex;
-      bool ok;
-      auto& c = cases[idx];
-      u64 got = normalize(c.kind, std::stoull(hex, nullptr, 16), sym_t, sym_f, &ok);
-      u64 want = ref[idx].value_or(0);
-      if (c.kind == "float") {
-        want &= 0xffffffffULL;
+  // 5) run the harnesses and compare
+  for (const auto& [label, harness] : {std::pair{"goal2c", exe}, std::pair{"goal2ll", ll_exe}}) {
+    auto out = run_capture(fmt::format("\"{}\" < \"{}\"", harness, in_file.string()));
+    std::istringstream hs(out);
+    std::string line;
+    u64 sym_t = 0, sym_f = 0;
+    size_t idx = 0;
+    int mismatches = 0;
+    while (std::getline(hs, line)) {
+      std::istringstream ls(line);
+      std::string tag;
+      ls >> tag;
+      if (tag == "SYM") {
+        std::string name, addr;
+        ls >> name >> addr;
+        (name == "#t" ? sym_t : sym_f) = std::stoull(addr, nullptr, 16);
+      } else if (tag == "RET" && idx < cases.size()) {
+        std::string hex;
+        ls >> hex;
+        bool ok;
+        auto& c = cases[idx];
+        u64 got = normalize(c.kind, std::stoull(hex, nullptr, 16), sym_t, sym_f, &ok);
+        u64 want = ref[idx].value_or(0);
+        if (c.kind == "float") {
+          want &= 0xffffffffULL;
+        }
+        if (!ok || !ref[idx] || got != want) {
+          mismatches++;
+          ADD_FAILURE() << fmt::format("case {}: '{}' goalc={:#x} {}={:#x}", idx, c.text, want,
+                                       label, got);
+        }
+        idx++;
+      } else if (tag == "ERR") {
+        ADD_FAILURE() << "harness: " << line;
+        idx++;
       }
-      if (!ok || !ref[idx] || got != want) {
-        mismatches++;
-        ADD_FAILURE() << fmt::format("case {}: '{}' goalc={:#x} goal2c={:#x}", idx, c.text, want,
-                                     got);
-      }
-      idx++;
-    } else if (tag == "ERR") {
-      ADD_FAILURE() << "harness: " << line;
-      idx++;
     }
+    EXPECT_EQ(idx, cases.size()) << harness << " didn't answer every case";
+    lg::print("[{}] math: {} cases, {} differ\n", label, cases.size(), mismatches);
   }
-  EXPECT_EQ(idx, cases.size()) << exe << " didn't answer every case";
-  lg::print("[goal2c] math: {} cases, {} differ\n", cases.size(), mismatches);
 
   // 6) reference for Goal2CMixedTests (the same runtime with the functions in C)
   std::string ref_txt;
@@ -445,19 +478,22 @@ TEST_F(Goal2CTests, Res) {
  * goalc, calling the C functions, which call back into the runtime) and must print exactly what
  * they printed with goalc's code. Needs Goal2CTests first, which writes the C and the references.
  */
-class Goal2CMixedTests : public ::testing::Test {
+template <bool kLLVM>
+class MixedFixture : public ::testing::Test {
  public:
   static void SetUpTestSuite() {
 #if defined(__aarch64__) && !defined(_WIN32)
     if (!have_cc()) {
       return;
     }
-    lib_path = (out_dir() / "libgoal2c_jak1_test.so").string();
+    // Goal2LLMixedTests: the files built from goal2c's LLVM IR (<obj>-mixed.ll) instead
+    lib_path =
+        (out_dir() / (kLLVM ? "libgoal2c_jak1_test_ll.so" : "libgoal2c_jak1_test.so")).string();
     auto cmd = fmt::format(
-        "python3 \"{}\" --dir \"{}\" --out \"{}\" --cc \"{}\" 2>&1; echo EXIT=$?",
+        "python3 \"{}\" --dir \"{}\" --out \"{}\" --cc \"{}\"{} 2>&1; echo EXIT=$?",
         (file_util::get_jak_project_dir() / "goalc" / "c_backend" / "tools" / "build_pc_lib.py")
             .string(),
-        out_dir().string(), lib_path, GOAL2C_TEST_CC);
+        out_dir().string(), lib_path, GOAL2C_TEST_CC, kLLVM ? " --llvm" : "");
     lib_build_output = run_capture(cmd);
     setenv("GOAL2C_LIB", lib_path.c_str(), 1);
     shared = std::make_unique<Goal2CTests::Shared>();
@@ -491,11 +527,18 @@ class Goal2CMixedTests : public ::testing::Test {
   static std::string lib_build_output;
 };
 
-std::unique_ptr<Goal2CTests::Shared> Goal2CMixedTests::shared;
-std::string Goal2CMixedTests::lib_path;
-std::string Goal2CMixedTests::lib_build_output;
+template <bool kLLVM>
+std::unique_ptr<Goal2CTests::Shared> MixedFixture<kLLVM>::shared;
+template <bool kLLVM>
+std::string MixedFixture<kLLVM>::lib_path;
+template <bool kLLVM>
+std::string MixedFixture<kLLVM>::lib_build_output;
 
-TEST_F(Goal2CMixedTests, MathInGame) {
+class Goal2CMixedTests : public MixedFixture<false> {};
+class Goal2LLMixedTests : public MixedFixture<true> {};
+
+namespace {
+void math_in_game(Compiler& compiler, const std::string& lib_build_output) {
   ASSERT_NE(lib_build_output.find("EXIT=0"), std::string::npos) << lib_build_output;
   ASSERT_TRUE(fs::exists(out_dir() / "math_reference.txt")) << "run Goal2CTests.Math first";
 
@@ -518,7 +561,7 @@ TEST_F(Goal2CMixedTests, MathInGame) {
       }
     }
   }
-  auto got = run_cases_in_runtime(shared->compiler, cases);
+  auto got = run_cases_in_runtime(compiler, cases);
   int bad = 0;
   for (size_t i = 0; i < cases.size(); i++) {
     std::string g = got[i] ? std::to_string((s64)*got[i]) : "-";
@@ -530,9 +573,17 @@ TEST_F(Goal2CMixedTests, MathInGame) {
   }
   lg::print("[goal2c] mixed mode: {} cases in the game, {} differ\n", cases.size(), bad);
 
-  auto inspect_out = join_output({run_inspect_in_runtime(shared->compiler)});
+  auto inspect_out = join_output({run_inspect_in_runtime(compiler)});
   EXPECT_EQ(inspect_out,
             join_output({file_util::read_text_file(out_dir() / "math_inspect_reference.txt")}));
+}
+}  // namespace
+
+TEST_F(Goal2CMixedTests, MathInGame) {
+  math_in_game(shared->compiler, lib_build_output);
+}
+TEST_F(Goal2LLMixedTests, MathInGame) {
+  math_in_game(shared->compiler, lib_build_output);
 }
 
 namespace {
@@ -609,5 +660,45 @@ TEST_F(Goal2CMixedTests, TransformqInGame) {
   compare_in_game(shared->compiler, lib_build_output, kGameFiles[11]);
 }
 TEST_F(Goal2CMixedTests, ResInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[12]);
+}
+
+TEST_F(Goal2LLMixedTests, VectorInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[0]);
+}
+TEST_F(Goal2LLMixedTests, MatrixInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[1]);
+}
+TEST_F(Goal2LLMixedTests, TransformInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[2]);
+}
+TEST_F(Goal2LLMixedTests, QuaternionInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[3]);
+}
+TEST_F(Goal2LLMixedTests, TrigonometryInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[4]);
+}
+TEST_F(Goal2LLMixedTests, EulerInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[5]);
+}
+TEST_F(Goal2LLMixedTests, GeometryInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[6]);
+}
+TEST_F(Goal2LLMixedTests, BoundingBoxInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[7]);
+}
+TEST_F(Goal2LLMixedTests, CylinderInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[8]);
+}
+TEST_F(Goal2LLMixedTests, CollideFuncInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[9]);
+}
+TEST_F(Goal2LLMixedTests, VectorHInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[10]);
+}
+TEST_F(Goal2LLMixedTests, TransformqInGame) {
+  compare_in_game(shared->compiler, lib_build_output, kGameFiles[11]);
+}
+TEST_F(Goal2LLMixedTests, ResInGame) {
   compare_in_game(shared->compiler, lib_build_output, kGameFiles[12]);
 }

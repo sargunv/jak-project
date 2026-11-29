@@ -83,8 +83,9 @@ usage = '''
 arg "[objs]..." default="engine/math" help="Folders or objects from goal_src/jak1/build/all_objs.json"
 flag "--jump <place>" default="beach-start" help="Continue point to compare at"
 flag "--seconds <seconds>" default="60" help="Game time to compare after the jump"
+flag "--llvm" help="Run goal2c's LLVM IR instead of its C"
 '''
-run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}"'
+run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}" $([[ ${usage_llvm:-false} == true ]] && echo --llvm)'
 
 # ---- android -----------------------------------------------------------------
 

@@ -39,6 +39,7 @@ struct CompilationOptions {
   bool disasm_code_only = false;        // if on, IR and source lines are not printed
   bool print_time = false;              // print timing statistics
   std::string goal2c_output_file;       // goal2c: if set, translate the file to C here
+  std::string goal2ll_output_file;      // goal2c: if set, translate the file to LLVM IR here
 };
 
 struct GlobalConstantInfo {
@@ -232,7 +233,10 @@ class Compiler {
   void color_object_file(FileEnv* env);
   std::vector<u8> codegen_object_file(FileEnv* env);
   // goal2c: generate the object (to place statics) and write the C translation
-  void goal2c_object_file(FileEnv* env, const std::string& obj_name, const std::string& c_path);
+  void goal2c_object_file(FileEnv* env,
+                          const std::string& obj_name,
+                          const std::string& c_path,
+                          const std::string& ll_path = "");
   bool codegen_and_disassemble_object_file(FileEnv* env,
                                            std::vector<u8>* data_out,
                                            std::string* asm_out,

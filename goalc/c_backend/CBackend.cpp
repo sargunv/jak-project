@@ -416,8 +416,6 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
 // fichero completo
 ///////////////////////////
 
-namespace {
-
 std::string function_goal_name(FunctionEnv* fe) {
   if (fe->method_of_type_name != "#f" && fe->method_id.has_value()) {
     return fmt::format("(method {} {})", *fe->method_id, fe->method_of_type_name);
@@ -430,6 +428,8 @@ std::string function_goal_name(FunctionEnv* fe) {
   }
   return fe->name();
 }
+
+namespace {
 
 struct TranslatedFunction {
   std::string text;

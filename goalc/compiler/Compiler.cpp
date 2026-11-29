@@ -12,6 +12,7 @@
 #include "common/util/FileUtil.h"
 
 #include "goalc/c_backend/CBackend.h"
+#include "goalc/c_backend/LLVMBackend.h"
 #include "goalc/compiler/CodeGenerator.h"
 #include "goalc/emitter/InstructionSet.h"
 #include "goalc/make/Tools.h"
@@ -349,7 +350,8 @@ std::vector<u8> Compiler::codegen_object_file(FileEnv* env) {
  */
 void Compiler::goal2c_object_file(FileEnv* env,
                                   const std::string& obj_name,
-                                  const std::string& c_path) {
+                                  const std::string& c_path,
+                                  const std::string& ll_path) {
   color_object_file(env);
   auto debug_info = &m_debugger.get_debug_info_for_object(env->name());
   debug_info->clear();
@@ -370,17 +372,44 @@ void Compiler::goal2c_object_file(FileEnv* env,
                                                  &loc.length);
     flocs[fe.get()] = loc;
   }
-  auto res = goal2c::emit_file(env, obj_name, locs, flocs, data, m_instr_set);
-  env->cleanup_after_codegen();
-
-  file_util::create_dir_if_needed_for_file(c_path);
-  file_util::write_text_file(c_path, res.c_source);
-  file_util::write_binary_file(c_path + ".o", data.data(), data.size());
-  lg::print("[goal2c] {}: {} functions translated, {} not translated -> {}\n", obj_name,
-            res.translated.size(), res.skipped.size(), c_path);
-  for (auto& s : res.skipped) {
-    lg::print("[goal2c]   not translated: {}\n", s);
+  if (!c_path.empty()) {
+    auto res = goal2c::emit_file(env, obj_name, locs, flocs, data, m_instr_set);
+    file_util::create_dir_if_needed_for_file(c_path);
+    file_util::write_text_file(c_path, res.c_source);
+    file_util::write_binary_file(c_path + ".o", data.data(), data.size());
+    lg::print("[goal2c] {}: {} functions translated, {} not translated -> {}\n", obj_name,
+              res.translated.size(), res.skipped.size(), c_path);
+    for (auto& s : res.skipped) {
+      lg::print("[goal2c]   not translated: {}\n", s);
+    }
   }
+  if (!ll_path.empty()) {
+    // LLVM IR: native calls (<x>.ll), desktop mixed mode (<x>-mixed.ll) and 32-bit GPRs, for
+    // measurement only (<x>-gpr32.ll). See goalc/c_backend/LLVMBackend.h.
+    auto stem = ll_path.size() > 3 && ll_path.substr(ll_path.size() - 3) == ".ll"
+                    ? ll_path.substr(0, ll_path.size() - 3)
+                    : ll_path;
+    struct Variant {
+      std::string path;
+      goal2c::LLOptions opt;
+    };
+    goal2c::LLOptions mixed, gpr32;
+    mixed.mixed = true;
+    gpr32.gpr_bits = 32;
+    for (auto& v : {Variant{ll_path, {}}, Variant{stem + "-mixed.ll", mixed},
+                    Variant{stem + "-gpr32.ll", gpr32}}) {
+      auto res = goal2c::emit_file_llvm(env, obj_name, locs, flocs, data, m_instr_set, v.opt);
+      file_util::create_dir_if_needed_for_file(v.path);
+      file_util::write_text_file(v.path, res.ir);
+      lg::print("[goal2ll] {}: {} functions translated, {} not translated -> {}\n", obj_name,
+                res.translated.size(), res.skipped.size(), v.path);
+      for (auto& s : res.skipped) {
+        lg::print("[goal2ll]   not translated: {}\n", s);
+      }
+    }
+    file_util::write_binary_file(ll_path + ".o", data.data(), data.size());
+  }
+  env->cleanup_after_codegen();
 }
 
 bool Compiler::codegen_and_disassemble_object_file(FileEnv* env,
@@ -542,8 +571,9 @@ void Compiler::asm_file(const CompilationOptions& options) {
 
   // goal2c: IR -> C. This replaces the rest of the build for this file: it generates the object
   // (to place the statics) and the C, and nothing else.
-  if (!options.goal2c_output_file.empty()) {
-    goal2c_object_file(obj_file, obj_file_name, options.goal2c_output_file);
+  if (!options.goal2c_output_file.empty() || !options.goal2ll_output_file.empty()) {
+    goal2c_object_file(obj_file, obj_file_name, options.goal2c_output_file,
+                       options.goal2ll_output_file);
     return;
   }
   // goal2c: with GOAL2C_EMIT_DIR and GOAL2C_EMIT_ONLY=obj,obj, a normal build (such as (mi))

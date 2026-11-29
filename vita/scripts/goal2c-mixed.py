@@ -14,6 +14,8 @@ Steps, all by default (run them one at a time with --steps):
   next to the C (<obj>.c.o): it must be the game's out/jak1/obj/<obj>.o byte for byte, or the C
   file is set aside (<obj>.c.mismatch) and that object stays in goalc's code.
 - lib: build the C into out/goal2c/jak1/libgoal2c_jak1.<dylib|so>.
+  With --llvm, translate to LLVM IR too (:goal2ll) and build each object from its IR instead
+  (<obj>-mixed.ll, see goalc/c_backend/LLVMBackend.h).
 - check: the two runs, with GOAL2C_FINGERPRINT=1 and GOAL2C_JUMP=<place>, compared over --seconds
   of game time after the jump (60 frames a second).
 
@@ -61,16 +63,25 @@ def objects(selectors: list[str]) -> list[tuple[str, str]]:
     return found
 
 
-def translate(objs: list[tuple[str, str]]) -> bool:
+def translate(objs: list[tuple[str, str]], llvm: bool) -> bool:
     OUT.mkdir(parents=True, exist_ok=True)
     # the library gets every .c here: start from the objects asked for
-    for pattern in ("*.c", "*.c.o", "*.c.mismatch"):
+    for pattern in ("*.c", "*.c.o", "*.c.mismatch", "*.ll", "*.ll.o", "*.host.o"):
         for old in OUT.glob(pattern):
             old.unlink()
     forms = ["(mi)"]
     for obj, src in objs:
-        forms.append(f'(asm-file "{src}" :goal2c "{OUT.relative_to(ROOT)}/{obj}.c")')
-    cmd = [str(BIN / "goalc/goalc"), "-g", "jak1", "--proj-path", str(ROOT), "--disable-ansi"]
+        out = f"{OUT.relative_to(ROOT)}/{obj}"
+        ll = f' :goal2ll "{out}.ll"' if llvm else ""
+        forms.append(f'(asm-file "{src}" :goal2c "{out}.c"{ll})')
+    cmd = [
+        str(BIN / "goalc/goalc"),
+        "-g",
+        "jak1",
+        "--proj-path",
+        str(ROOT),
+        "--disable-ansi",
+    ]
     cmd += ["-c", "(begin " + " ".join(forms) + ")"]
     log = OUT / "check" / "translate.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -82,7 +93,11 @@ def translate(objs: list[tuple[str, str]]) -> bool:
         return False
     same = 0
     for obj, _ in objs:
-        c, ours, game = OUT / f"{obj}.c", OUT / f"{obj}.c.o", ROOT / "out/jak1/obj" / f"{obj}.o"
+        c, ours, game = (
+            OUT / f"{obj}.c",
+            OUT / f"{obj}.c.o",
+            ROOT / "out/jak1/obj" / f"{obj}.o",
+        )
         if not c.exists():
             print(f"translate: {obj}: no C written, see {log}")
             return False
@@ -100,14 +115,17 @@ def translate(objs: list[tuple[str, str]]) -> bool:
     return same > 0
 
 
-def build_lib() -> bool:
+def build_lib(llvm: bool) -> bool:
     cmd = [sys.executable, str(ROOT / "goalc/c_backend/tools/build_pc_lib.py")]
-    cmd += ["--dir", str(OUT), "--out", str(LIB)]
+    cmd += ["--dir", str(OUT), "--out", str(LIB)] + (["--llvm"] if llvm else [])
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stdout + r.stderr)
         print("lib: failed")
         return False
+    for line in r.stdout.splitlines():
+        if "from LLVM IR" in line:
+            print("lib: " + line.removeprefix("[goal2c] "))
     print(f"lib: {LIB.relative_to(ROOT)}")
     return True
 
@@ -230,15 +248,20 @@ def main() -> int:
         action="store_true",
         help="compare two runs of goalc's code instead, to check that the runs are deterministic",
     )
+    ap.add_argument(
+        "--llvm",
+        action="store_true",
+        help="run goal2c's LLVM IR instead of its C (translated with :goal2ll, built with cc)",
+    )
     args = ap.parse_args()
     if "translate" in args.steps:
         objs = objects(args.objs)
         if not objs:
             print(f"translate: no objects for {args.objs}")
             return 1
-        if not translate(objs):
+        if not translate(objs, args.llvm):
             return 1
-    if "lib" in args.steps and not build_lib():
+    if "lib" in args.steps and not build_lib(args.llvm):
         return 1
     if "check" in args.steps and not check(
         args.jump, args.seconds, args.timeout, args.replay, args.twice

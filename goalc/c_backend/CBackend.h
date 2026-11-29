@@ -13,11 +13,8 @@
  *
  * From GOAL: (asm-file "goal_src/.../math.gc" :goal2c "out/goal2c/math.c")
  *
- * Room for another emitter (such as textual LLVM IR): the per-file pieces here (FileState: the
- * symbol, static and function tables, StaticLocations/FunctionLocations, and the g2c_file_info
- * table that the runtime links, see runtime/goal2c_rt.h) don't depend on C. A second emitter adds
- * its own IR::do_codegen_<lang> hook next to do_codegen_c in IR.h, with a writer like
- * CFunctionWriter, and reuses the same walk (translate_function / emit_file) and runtime ABI.
+ * LLVMBackend.h is a second emitter (textual LLVM IR) that shares FileState, the locations and
+ * the runtime ABI (runtime/goal2c_rt.h), with its own IR::do_codegen_llvm hook.
  */
 #pragma once
 
@@ -151,5 +148,8 @@ FileResult emit_file(FileEnv* env,
 
 //! Turns a GOAL name into a valid C identifier.
 std::string mangle(const std::string& goal_name);
+
+//! The name a function has in g2c_func_entry: its GOAL name, or "(method <id> <type>)".
+std::string function_goal_name(FunctionEnv* fe);
 
 }  // namespace goal2c

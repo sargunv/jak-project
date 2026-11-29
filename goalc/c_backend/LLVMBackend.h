@@ -1,0 +1,157 @@
+/*!
+ * @file LLVMBackend.h
+ * goal2ll: goalc's IR to textual LLVM IR, beside goal2c (CBackend.h), for phase 0's comparison
+ * of the two routes on the Vita (docs/vita/ROADMAP.md).
+ *
+ * It walks the same IR as goal2c, before register allocation, and keeps goal2c's runtime ABI
+ * (goalc/c_backend/runtime/goal2c_rt.h): the same tables (g2c_<obj>_funcs, g2c_<obj>_info,
+ * g2c_<obj>_link), the same symbol/static/function-object lookups and the same values in every
+ * register. Each function's IR follows its C translation instruction by instruction, so the two
+ * can be compared bit for bit:
+ *
+ * - GPRs are i64 (or i32 in the measurement-only 32-bit variant, like G2C_GPR32). LLVM's integer
+ *   math wraps, and every widening is an explicit sext or zext.
+ * - VECTOR_FLOAT registers are <4 x float> and INT_128 registers are i128; moves between them are
+ *   bitcasts. 128-bit arguments and returns are <4 x float> (NEON q registers on ARMv7).
+ * - Division calls a helper with goalc's result for a zero divisor; shift counts are masked;
+ *   float to int saturates or not as goalc's backend does.
+ * - Edge cases follow the backend that compiled the IR (goalc's arm64 backend: G2C_SEM_ARM64 in
+ *   the C), since the IR has no preprocessor.
+ *
+ * The IR has no target triple or data layout: clang supplies them (-Wno-override-module), so the
+ * same file builds for the desktop and for ARMv7.
+ *
+ * From GOAL: (asm-file "goal_src/.../math.gc" :goal2ll "out/goal2c/jak1/math.ll") writes
+ *   math.ll        native calls (the Vita, and the harness)
+ *   math-mixed.ll  calls through g2c_host_call (desktop mixed mode, G2C_PC_MIXED in the C)
+ *   math-gpr32.ll  32-bit GPRs, only to measure their cost (not equivalent, like G2C_GPR32)
+ */
+#pragma once
+
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "CBackend.h"
+
+namespace goal2c {
+
+struct LLOptions {
+  //! Desktop mixed mode: calls go through the runtime (g2c_host_call), as with G2C_PC_MIXED.
+  bool mixed = false;
+  //! 64, or 32 to measure 32-bit GPRs (not equivalent, like G2C_GPR32).
+  int gpr_bits = 64;
+};
+
+/*!
+ * Collects the LLVM IR of one function while walking its IR. Each IR::do_codegen_llvm writes
+ * its instructions here. Each virtual register is an alloca (promoted to SSA by clang's mem2reg),
+ * zeroed at entry like goal2c's C locals.
+ */
+class LLFunctionWriter {
+ public:
+  using FileState = CFunctionWriter::FileState;
+  LLFunctionWriter(const FunctionEnv* env, FileState* file, const LLOptions& opt);
+
+  //! The GPR type: "i64" (or "i32").
+  std::string gpr() const;
+  bool is_gpr(const RegVal* rv) const;
+  bool is_float(const RegVal* rv) const;
+  bool is_q(const RegVal* rv) const;
+  bool is_pp(const RegVal* rv) const;
+  //! LLVM type of a register: gpr(), "float", "<4 x float>" or "i128".
+  std::string type(const RegVal* rv) const;
+  //! Do the C and this IR follow goalc's arm64 backend's edge cases?
+  bool sem_arm64() const;
+  bool mixed() const { return m_opt.mixed; }
+
+  //! Emits "%tN = <rhs>" and returns "%tN".
+  std::string emit(const std::string& rhs);
+  //! Adds a line (an instruction without a result).
+  void line(const std::string& text);
+  //! The register's value, of type(rv).
+  std::string read(const RegVal* rv);
+  //! Sets the register to value, which has type(rv).
+  void write(const RegVal* rv, const std::string& value);
+  //! Converts an integer of type from to the GPR type (sext or zext if narrower).
+  std::string to_gpr(const std::string& v, const std::string& from, bool sign);
+  //! Converts a GPR value to integer type to (trunc, or zext if wider).
+  std::string from_gpr(const std::string& v, const std::string& to);
+  //! Reinterprets a 128-bit value between "<4 x float>", "i128", "<4 x i32>" and so on.
+  std::string qcast(const std::string& v, const std::string& from, const std::string& to);
+  //! A 128-bit register as another 128-bit type.
+  std::string read_q(const RegVal* rv, const std::string& as);
+  void write_q(const RegVal* rv, const std::string& v, const std::string& from);
+  //! A GPR constant.
+  std::string gpr_const(u64 v) const;
+  //! Host pointer of a GOAL address held in a GPR value.
+  std::string mem_ptr(const std::string& goal_addr);
+  //! The GOAL address of a symbol (i32).
+  std::string symbol(const std::string& name);
+  //! The GOAL address of a static object, as a GPR value.
+  std::string static_addr(const StaticObject* obj);
+  //! The GOAL address of a function object of this file, as a GPR value.
+  std::string function_addr(const FunctionEnv* fe);
+  //! The GOAL address of stack slot `slot` (GOAL 'stack variables), as a GPR value.
+  std::string stack_addr(int slot);
+  //! The GOAL address of a register forced on the stack ((& var)), as a GPR value.
+  std::string var_addr(const RegVal* rv);
+  //! The label of IR instruction ir_idx (and marks it as a jump target).
+  std::string label(int ir_idx);
+  void jump(const std::string& target);
+  void branch(const std::string& cond, const std::string& target);
+  //! Function call: f is a GPR value with the function object's GOAL address.
+  void call(const RegVal* ret, const RegVal* f, const std::vector<const RegVal*>& args);
+  //! Throws if there are constraints to special registers the IR can't represent.
+  void check_constraints() const;
+  void begin_ir(int ir_idx);
+
+  int current_ir = 0;
+  const RegVal* return_reg = nullptr;
+  std::vector<const RegVal*> params;
+
+  std::string finish(const std::string& name);
+  std::vector<bool> param_is_q;
+  bool ret_is_q = false;
+  bool has_q_signature() const;
+  bool writes_pp() const { return m_writes_pp; }
+
+ private:
+  enum class Special { NONE, PP, SP, OFF, ST };
+  Special special(const RegVal* rv) const;
+  std::string var(const RegVal* rv);
+  std::string entry_alloca(const std::string& name, const std::string& type, int align);
+
+  const FunctionEnv* m_env;
+  FileState* m_file;
+  LLOptions m_opt;
+  int m_tmp = 0;
+  int m_blocks = 0;
+  bool m_writes_pp = false;
+  int m_stack_bytes = 0;
+  std::map<int, std::string> m_vars;  // ireg id -> LLVM type
+  std::map<int, const IRegConstraint*> m_everywhere;
+  std::set<int> m_label_targets;
+  std::vector<std::string> m_entry;  // allocas, in the entry block
+  std::set<std::string> m_entry_names;
+  std::vector<std::pair<int, std::string>> m_body;
+};
+
+struct LLFileResult {
+  std::string ir;
+  std::vector<std::string> translated;
+  std::vector<std::string> skipped;
+};
+
+//! Translates every function (not the top level) of a FileEnv to an LLVM IR module, with the
+//! same arguments as emit_file.
+LLFileResult emit_file_llvm(FileEnv* env,
+                            const std::string& obj_name,
+                            const StaticLocations& statics,
+                            const FunctionLocations& functions,
+                            const std::vector<u8>& object_data,
+                            emitter::InstructionSet isa,
+                            const LLOptions& opt);
+
+}  // namespace goal2c
