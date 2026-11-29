@@ -333,6 +333,78 @@ g2c_native_resume:
   ldp x29, x30, [sp], #16
   ret
 )");
+
+// The native kernel's primitives (GOAL2C_NATIVE_KERNEL, see install_native_kernel), for arm64:
+// the same three the Vita runtime's ARMv7 kernel is built on (vk_save, vk_jump and
+// vk_run_on_stack in game/vita/asm_funcs_armv7.S), so the design is checked here first. A
+// context is AAPCS64's callee-saved state: x19-x30, sp and d8-d15.
+struct G2cCtx {
+  u64 x[12];  // x19-x30
+  u64 sp;
+  u64 d[8];
+};
+static_assert(sizeof(G2cCtx) == 168, "G2cCtx: layout used by g2c_ctx_save / g2c_ctx_jump");
+extern "C" {
+//! Saves the context and returns 0, like setjmp. g2c_ctx_jump returns from it again with value.
+__attribute__((returns_twice)) int g2c_ctx_save(G2cCtx* ctx) asm("g2c_ctx_save");
+//! Returns from the g2c_ctx_save that saved ctx, with value (1 if value is 0).
+[[noreturn]] void g2c_ctx_jump(const G2cCtx* ctx, int value) asm("g2c_ctx_jump");
+//! Moves to the stack that ends at sp (rounded down to 16) and calls fn(arg) there; fn must not
+//! return. The old stack isn't touched after the move, so sp can be the top of this stack.
+[[noreturn]] void g2c_run_on_stack(u8* sp, void (*fn)(u64), u64 arg) asm("g2c_run_on_stack");
+}
+
+asm(R"(
+  .text
+  .p2align 2
+  .globl g2c_ctx_save
+g2c_ctx_save:
+  stp x19, x20, [x0, #0]
+  stp x21, x22, [x0, #16]
+  stp x23, x24, [x0, #32]
+  stp x25, x26, [x0, #48]
+  stp x27, x28, [x0, #64]
+  stp x29, x30, [x0, #80]
+  mov x9, sp
+  str x9, [x0, #96]
+  stp d8, d9, [x0, #104]
+  stp d10, d11, [x0, #120]
+  stp d12, d13, [x0, #136]
+  stp d14, d15, [x0, #152]
+  mov w0, #0
+  ret
+
+  .p2align 2
+  .globl g2c_ctx_jump
+g2c_ctx_jump:
+  ldp x19, x20, [x0, #0]
+  ldp x21, x22, [x0, #16]
+  ldp x23, x24, [x0, #32]
+  ldp x25, x26, [x0, #48]
+  ldp x27, x28, [x0, #64]
+  ldp x29, x30, [x0, #80]
+  ldp d8, d9, [x0, #104]
+  ldp d10, d11, [x0, #120]
+  ldp d12, d13, [x0, #136]
+  ldp d14, d15, [x0, #152]
+  ldr x9, [x0, #96]
+  mov sp, x9
+  cmp w1, #0
+  csinc w0, w1, wzr, ne
+  ret
+
+  .p2align 2
+  .globl g2c_run_on_stack
+g2c_run_on_stack:
+  and x9, x0, #~15
+  mov sp, x9
+  mov x29, #0
+  mov x30, #0
+  mov x16, x1
+  mov x0, x2
+  blr x16
+  brk #0
+)");
 #endif
 
 namespace jak1 {
@@ -458,6 +530,7 @@ u32 host_static(const char* obj, int seg, int off) {
 // doesn't apply: the stack is saved elsewhere, and C frames are bigger. C code skips that format.
 u32 g_format_fn = 0;
 bool g_suspend_native = false;
+bool g_kernel_native = false;  // GOAL2C_NATIVE_KERNEL (see install_native_kernel)
 constexpr char kSuspendStackMsg[] = "ERROR: suspend called without enough stack";
 
 u64 host_call(u32 fn, int nargs, const u64* args) {
@@ -579,6 +652,8 @@ void install_segv_handler() {
   sigaction(SIGBUS, &sa, nullptr);
 }
 
+void host_jr(u32 fn, u64 sp, u64 ra, u64 a0, u64 a1, u64 a2, u64 a3);
+
 //! Loads GOAL2C_LIB if it changed. Without it, mixed mode is off (the tests start several
 //! runtimes in one process, with and without goal2c).
 void update_library() {
@@ -610,6 +685,7 @@ void update_library() {
   host.call = host_call;
   host.pp = &g_pp;
   host.call_q = host_call_q;
+  host.jr = host_jr;
   for (auto files = init(&host); *files; files++) {
     g_files[(*files)->obj_name] = *files;
   }
@@ -691,6 +767,10 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
     }
     if ((e->flags & G2C_FN_WRITES_PP) && !g_suspend_native) {
       kept_pp++;  // suspend / with-proc: needs the native suspend
+      continue;
+    }
+    if ((e->flags & G2C_FN_KERNEL_JUMP) && !g_kernel_native) {
+      skipped++;  // deactivate, enter-state...: their jumps need the native kernel
       continue;
     }
     if (e->seg == DEBUG_SEGMENT && ofh->code_infos[DEBUG_SEGMENT].size == 0) {
@@ -777,6 +857,7 @@ struct SuspendBuf {
   u32 pid = 0;       // pid of the owner process (a relocated process keeps its pid)
   u32 restored = 0;  // times restored
   std::vector<u8> data;
+  G2cCtx ctx;  // the native kernel's suspend: the thread's context
 };
 u64 g_susp_double_resume = 0;
 std::vector<SuspendBuf> g_susp;
@@ -786,7 +867,7 @@ u32 g_susp_live = 0, g_susp_live_max = 0;
 size_t g_susp_bytes_max = 0;
 u64 g_susp_count = 0;
 u32 g_sym_kernel_sp = 0, g_sym_suspended = 0, g_sym_running = 0;
-u32 g_deactivate_orig = 0;
+u32 g_deactivate_orig = 0, g_deactivate_hook = 0;
 
 template <typename T>
 T& goal_field(u32 obj, u32 off) {
@@ -831,6 +912,20 @@ u64 deactivate_hook(u64 proc) {
   return host_call(g_deactivate_orig, 1, &proc);
 }
 
+//! After gkernel's functions are replaced: if process's deactivate became its C translation,
+//! the hook calls that one.
+void hook_deactivate() {
+  if (!g_deactivate_hook) {
+    return;
+  }
+  u32 process = symbol_value("process");
+  u32 now = Ptr<jak1::Type>(process)->get_method(10).offset;
+  if (now != g_deactivate_hook) {
+    g_deactivate_orig = now;
+    jak1::method_set(process, 10, g_deactivate_hook);
+  }
+}
+
 //! A GOAL function object whose code is  movz/movk x16, target ; br x16  (into host asm).
 u32 make_jmp_entry(void* target) {
   u32 slot = g_entry_next;
@@ -852,6 +947,7 @@ void install_native_suspend() {
   g_susp_bytes_max = 0;
   g_susp_count = 0;
   g_suspend_native = false;
+  g_deactivate_hook = 0;
   g_format_fn = 0;
   if (std::getenv("GOAL2C_SUSPEND_GOAL")) {
     lg::info("[goal2c] suspend: GOAL's (GOAL2C_SUSPEND_GOAL)");
@@ -873,10 +969,368 @@ void install_native_suspend() {
   replace_method(cpu_thread, 10, make_jmp_entry((void*)g2c_native_suspend));
   replace_method(cpu_thread, 11, make_jmp_entry((void*)g2c_native_resume));
   g_deactivate_orig = Ptr<jak1::Type>(process)->get_method(10).offset;
-  replace_method(process, 10, make_c_entry((void*)deactivate_hook, Entry::ARGS));
+  g_deactivate_hook = make_c_entry((void*)deactivate_hook, Entry::ARGS);
+  replace_method(process, 10, g_deactivate_hook);
   g_suspend_native = true;
   g_format_fn = symbol_value("format");
   lg::info("[goal2c] native suspend installed (stacks saved outside the heap)");
+}
+
+/*!
+ * Native kernel (GOAL2C_NATIVE_KERNEL=1, with the library loaded): the kernel's 8 asm functions
+ * written in C++ on three primitives (g2c_ctx_save, g2c_ctx_jump, g2c_run_on_stack), in the
+ * design jak-vita chose for its ARM kernel (docs/notas/diseno_kernel_arm.md in
+ * https://github.com/Diegoio68/jak-vita, ISC) and the Vita runtime follows with the same
+ * primitives on ARMv7. Here they replace goalc's code in desktop mixed mode, so the suite checks
+ * the design against goalc's kernel before it runs on a Vita.
+ * - The kernel's context (kernel-dispatcher calling thread-resume or reset-and-call) is saved in
+ *   g_kctx; return-from-thread(-dead) jumps back to it. *kernel-sp* isn't used.
+ * - thread-suspend saves the thread's context in its SuspendBuf, copies [sp, stack-top) there
+ *   (as the native suspend above) and jumps to the kernel; thread-resume copies the stack back
+ *   to the same address and jumps into the context.
+ * - A thread set up by set-to-run has pc = set-to-run-bootstrap: thread-resume calls rreg 0 with
+ *   rreg 1..6 on the thread's stack, then return-from-thread-dead.
+ * - A catch frame keeps {magic, id, cookie} in its rreg area (so the frame can move with its
+ *   stack, which the suspend copies out and back), and its context in g_catch[id] (an arm64
+ *   context doesn't fit the frame; ARMv7's does). throw-dispatch frees the frames it unwinds.
+ * - pp: the GOAL -> C trampoline reloads pp from g_pp when a C function returns, also after a
+ *   jump, so these set g_pp where GOAL's set pp.
+ */
+constexpr u32 kCatchMagic = 0x43433247;  // "G2CC"
+struct CatchSlot {
+  u32 cookie = 0;  // 0 = free
+  G2cCtx ctx;
+};
+std::vector<CatchSlot> g_catch;
+std::vector<u32> g_catch_free;
+u32 g_catch_cookie = 0;
+G2cCtx g_kctx;      // the kernel's context
+G2cCtx g_jump_ctx;  // a context being jumped to (copied out of a slot that's freed first)
+u64 g_kret = 0;     // what thread-resume / reset-and-call return to the kernel
+u64 g_throw_value = 0;
+u32 g_bootstrap_entry = 0, g_bootstrap_orig = 0;
+// the thread, function and arguments to start on a stack (copied before the move)
+u64 g_start_fn = 0, g_start_ret = 0;
+u64 g_start_args[8];
+int g_start_nargs = 0;
+u32 g_fn_return_from_thread = 0, g_fn_return_from_thread_dead = 0;
+// how often each part runs, logged now and then (evidence that the suite exercises them)
+struct KernelCounts {
+  u64 resume, start, reset_and_call, catches, throws, state_jumps, thread_jumps;
+} g_kc;
+
+// GOAL fields (offsets from the basic, as goal_field): thread process +4, pc +20, sp +24,
+// stack-top +28, stack-size +32, rreg +36; process status +32, top-thread +44, stack-frame-top
+// +88; stack-frame name +0, next +4; catch-frame rreg +60
+constexpr u32 kFrameTop = 88, kFrameNext = 4, kCatchArea = 60;
+
+[[noreturn]] void to_kernel(u64 value) {
+  g_kret = value;
+  g2c_ctx_jump(&g_kctx, 1);
+}
+
+u64 k_return_from_thread(u64 value) {
+  to_kernel(value);
+}
+
+u64 k_return_from_thread_dead(u64) {
+  // GOAL: (deactivate pp), then back to the kernel. deactivate of the current process doesn't
+  // return: it jumps to return-from-thread itself.
+  u64 proc = g_pp & 0xffffffff;
+  u64 r = 0;
+  if (valid_goal((u32)proc)) {
+    u32 type = *Ptr<u32>((u32)proc - 4).c();
+    r = host_call(Ptr<jak1::Type>(type)->get_method(10).offset, 1, &proc);
+  }
+  to_kernel(r);
+}
+
+//! On a fresh stack: the function and arguments in g_start_*, then g_start_ret's function with
+//! the result (return-from-thread or return-from-thread-dead, which jump to the kernel).
+void start_on_stack(u64) {
+  u64 args[8];
+  memcpy(args, g_start_args, sizeof(args));
+  u64 fn = g_start_fn, then = g_start_ret;
+  int nargs = g_start_nargs;
+  u64 r = host_call((u32)fn, nargs, args);
+  if (then == g_fn_return_from_thread) {
+    k_return_from_thread(r);
+  }
+  if (then == g_fn_return_from_thread_dead) {
+    k_return_from_thread_dead(r);
+  }
+  host_call((u32)then, 1, &r);
+  lg::die("[goal2c] native kernel: the return function 0x{:x} returned", (u32)then);
+}
+
+[[noreturn]] void start(u8* stack, u64 fn, const u64* args, int nargs, u32 then) {
+  g_start_fn = fn;
+  memset(g_start_args, 0, sizeof(g_start_args));
+  memcpy(g_start_args, args, nargs * sizeof(u64));
+  g_start_nargs = nargs;
+  g_start_ret = then;
+  g2c_run_on_stack(stack, start_on_stack, 0);
+}
+
+u64 k_reset_and_call(u64 thread64, u64 func) {
+  g_kc.reset_and_call++;
+  u32 thread = (u32)thread64;
+  u32 proc = goal_field<u32>(thread, 4);
+  g_pp = proc;
+  goal_field<u32>(proc, 32) = g_sym_running;
+  goal_field<u32>(proc, 44) = thread;
+  if (g2c_ctx_save(&g_kctx)) {
+    return g_kret;
+  }
+  // GOAL jumps to func with the argument registers as they are: (thread, func)
+  const u64 args[2] = {thread64, func};
+  start(g_ee_main_mem + goal_field<u32>(thread, 28), func, args, 2, g_fn_return_from_thread);
+}
+
+u32 alloc_susp(u32 thread) {
+  if (int prev = susp_lookup(thread); prev >= 0) {
+    susp_free((u32)prev);
+  }
+  u32 id;
+  if (!g_susp_free.empty()) {
+    id = g_susp_free.back();
+    g_susp_free.pop_back();
+  } else {
+    id = (u32)g_susp.size();
+    g_susp.emplace_back();
+  }
+  return id;
+}
+
+//! thread-suspend (method 10 of cpu-thread): the thread is in pp.
+u64 k_thread_suspend(u64) {
+  u32 thread = (u32)g_pp;
+  u32 id = alloc_susp(thread);
+  if (g2c_ctx_save(&g_susp[id].ctx)) {
+    return 0;  // resumed: thread-resume copied the stack back and set pp to the process
+  }
+  auto& b = g_susp[id];
+  u32 sp = (u32)(b.ctx.sp - (u64)g_ee_main_mem);
+  u32 top = goal_field<u32>(thread, 28);
+  if (top < sp || top - sp > 0x100000) {
+    lg::die("[goal2c] native kernel: suspend of thread 0x{:x} with sp 0x{:x}, stack-top 0x{:x}",
+            thread, sp, top);
+  }
+  if (++g_susp_cookie == 0) {
+    g_susp_cookie = 1;
+  }
+  b.cookie = g_susp_cookie;
+  b.pid = thread_pid(thread);
+  b.restored = 0;
+  b.data.assign(g_ee_main_mem + sp, g_ee_main_mem + top);
+  goal_field<u32>(thread, 20) = 0;  // pc: not set-to-run-bootstrap
+  goal_field<u32>(thread, 24) = sp;
+  goal_field<u32>(thread, 124) = kSuspendMagic;
+  goal_field<u32>(thread, 128) = id;
+  goal_field<u32>(thread, 132) = b.cookie;
+  g_susp_live++;
+  g_susp_count++;
+  g_susp_live_max = std::max(g_susp_live_max, g_susp_live);
+  g_susp_bytes_max = std::max(g_susp_bytes_max, b.data.size());
+  goal_field<u32>(goal_field<u32>(thread, 4), 32) = g_sym_suspended;
+  g_pp = 0;
+  to_kernel(0);
+}
+
+//! thread-resume (method 11 of cpu-thread), from the kernel.
+u64 k_thread_resume(u64 thread64) {
+  u32 thread = (u32)thread64;
+  if (g2c_ctx_save(&g_kctx)) {
+    return g_kret;
+  }
+  if ((++g_kc.resume & 0xffff) == 0) {
+    lg::info(
+        "[goal2c] native kernel: {} resumes, {} thread starts, {} reset-and-call, {} catches, {} "
+        "throws, {} state jumps, {} jumps to return-from-thread",
+        g_kc.resume, g_kc.start, g_kc.reset_and_call, g_kc.catches, g_kc.throws, g_kc.state_jumps,
+        g_kc.thread_jumps);
+  }
+  u32 proc = goal_field<u32>(thread, 4);
+  u32 pc = goal_field<u32>(thread, 20);
+  // the stack copy and the scrub, as the native suspend's (it also sets top-thread and status)
+  const bool start_fn = pc && (pc == g_bootstrap_entry || pc == g_bootstrap_orig);
+  if (start_fn) {
+    goal_field<u32>(thread, 24) = goal_field<u32>(thread, 28);  // as set-to-run left it
+  }
+  u64 restored = g2c_resume_restore(thread64, (u64)g_ee_main_mem + *Ptr<u32>(g_sym_kernel_sp).c());
+  g_pp = proc;
+  if (start_fn) {
+    // set-to-run-bootstrap: call rreg 0 with rreg 1..6, and deactivate when it returns
+    g_kc.start++;
+    u64 args[6];
+    for (int i = 0; i < 6; i++) {
+      args[i] = goal_field<u64>(thread, 36 + 8 * (i + 1));
+    }
+    start(g_ee_main_mem + goal_field<u32>(thread, 28), goal_field<u64>(thread, 36), args, 6,
+          g_fn_return_from_thread_dead);
+  }
+  int id = susp_lookup(thread);
+  if (!restored || id < 0) {
+    lg::die(
+        "[goal2c] native kernel: thread 0x{:x} of process 0x{:x} resumes without a saved "
+        "context (pc 0x{:x})",
+        thread, proc, pc);
+  }
+  g_jump_ctx = g_susp[id].ctx;
+  g2c_ctx_jump(&g_jump_ctx, 1);
+}
+
+u64 k_set_to_run_bootstrap() {
+  lg::die("[goal2c] native kernel: set-to-run-bootstrap called (only thread-resume starts it)");
+  return 0;
+}
+
+int catch_lookup(u32 frame) {
+  u32 magic = goal_field<u32>(frame, kCatchArea), id = goal_field<u32>(frame, kCatchArea + 4),
+      cookie = goal_field<u32>(frame, kCatchArea + 8);
+  if (magic != kCatchMagic || id >= g_catch.size() || !g_catch[id].cookie ||
+      g_catch[id].cookie != cookie) {
+    return -1;
+  }
+  return (int)id;
+}
+
+void catch_free(u32 id) {
+  g_catch[id].cookie = 0;
+  g_catch_free.push_back(id);
+}
+
+//! (method 0 catch-frame): links a catch frame at allocation and calls func with the 6
+//! parameters; returns its result, or the value thrown to the frame.
+u64 k_catch_frame_new(u64 allocation, u64 type, u64 name, u64 func, u64 param_block) {
+  g_kc.catches++;
+  u32 frame = (u32)allocation + 4;
+  goal_field<u32>(frame - 4, 0) = (u32)type;
+  goal_field<u32>(frame, 0) = (u32)name;
+  u32 id;
+  if (!g_catch_free.empty()) {
+    id = g_catch_free.back();
+    g_catch_free.pop_back();
+  } else {
+    id = (u32)g_catch.size();
+    g_catch.emplace_back();
+  }
+  if (++g_catch_cookie == 0) {
+    g_catch_cookie = 1;
+  }
+  g_catch[id].cookie = g_catch_cookie;
+  goal_field<u32>(frame, kCatchArea) = kCatchMagic;
+  goal_field<u32>(frame, kCatchArea + 4) = id;
+  goal_field<u32>(frame, kCatchArea + 8) = g_catch_cookie;
+  u32 pp = (u32)g_pp;
+  goal_field<u32>(frame, kFrameNext) = goal_field<u32>(pp, kFrameTop);
+  goal_field<u32>(pp, kFrameTop) = frame;
+  if (g2c_ctx_save(&g_catch[id].ctx)) {
+    return g_throw_value;  // thrown to: throw-dispatch unlinked and freed the frame
+  }
+  u64 args[6];
+  memcpy(args, Ptr<u64>((u32)param_block).c(), sizeof(args));
+  u64 ret = host_call((u32)func, 6, args);
+  u32 cur = (u32)g_pp;
+  goal_field<u32>(cur, kFrameTop) = goal_field<u32>(goal_field<u32>(cur, kFrameTop), kFrameNext);
+  if (int at = catch_lookup(frame); at >= 0) {
+    catch_free((u32)at);
+  }
+  goal_field<u32>(frame, kCatchArea) = 0;
+  return ret;
+}
+
+u64 k_throw_dispatch(u64 frame64, u64 value) {
+  g_kc.throws++;
+  u32 frame = (u32)frame64;
+  u32 pp = (u32)g_pp;
+  int id = catch_lookup(frame);
+  if (id < 0) {
+    lg::die("[goal2c] native kernel: throw to 0x{:x}, which isn't a live catch frame", frame);
+  }
+  // the catch frames thrown past are gone too
+  for (u32 f = goal_field<u32>(pp, kFrameTop); valid_goal(f) && f != frame;
+       f = goal_field<u32>(f, kFrameNext)) {
+    if (int past = catch_lookup(f); past >= 0) {
+      catch_free((u32)past);
+      goal_field<u32>(f, kCatchArea) = 0;
+    }
+  }
+  goal_field<u32>(pp, kFrameTop) = goal_field<u32>(frame, kFrameNext);
+  g_jump_ctx = g_catch[id].ctx;
+  catch_free((u32)id);
+  goal_field<u32>(frame, kCatchArea) = 0;
+  g_throw_value = value;
+  g2c_ctx_jump(&g_jump_ctx, 1);
+}
+
+//! g2c_rt_jr: the kernel's non-local jumps in translated code (see goal2c_rt.h). Without sp,
+//! a jump to return-from-thread (deactivate of the running process, abandon-thread). With sp,
+//! enter-state: fn runs on the stack that ends at sp, and when it returns, ra
+//! (return-from-thread-dead).
+void host_jr(u32 fn, u64 sp, u64 ra, u64 a0, u64 a1, u64 a2, u64 a3) {
+  if (!g_kernel_native) {
+    lg::die("[goal2c] a kernel jump (to 0x{:x}) without the native kernel", fn);
+  }
+  if (!sp) {
+    g_kc.thread_jumps++;
+    if (fn == g_fn_return_from_thread) {
+      to_kernel(a0);
+    }
+    if (fn == g_fn_return_from_thread_dead) {
+      k_return_from_thread_dead(a0);
+    }
+    lg::die("[goal2c] native kernel: a jump to 0x{:x}, which isn't return-from-thread", fn);
+  }
+  g_kc.state_jumps++;
+  const u64 args[4] = {a0, a1, a2, a3};
+  start((u8*)sp, fn, args, 4, (u32)ra);
+}
+
+//! After install_native_suspend (gkernel linked): the kernel's asm functions become the native
+//! kernel's.
+void install_native_kernel() {
+  g_kernel_native = false;
+  g_catch.clear();
+  g_catch_free.clear();
+  g_kc = {};
+  const char* env = std::getenv("GOAL2C_NATIVE_KERNEL");
+  if (!env || strcmp(env, "1") != 0 || !g_suspend_native) {
+    return;
+  }
+  u32 cpu_thread = symbol_value("cpu-thread");
+  u32 catch_frame = symbol_value("catch-frame");
+  if (!cpu_thread || !catch_frame) {
+    lg::error("[goal2c] native kernel: kernel types are missing; keeping goalc's");
+    return;
+  }
+  auto replace_method = [](u32 type, int id, void* fn) {
+    u32 entry = make_c_entry(fn, Entry::ARGS);
+    g_entry_orig[entry] = Ptr<jak1::Type>(type)->get_method(id).offset;
+    jak1::method_set(type, id, entry);
+  };
+  auto replace_fn = [](const char* name, void* fn) -> u32 {
+    auto sym = jak1::find_symbol_from_c(name);
+    if (!sym.offset) {
+      lg::die("[goal2c] native kernel: {} isn't defined", name);
+    }
+    u32 entry = make_c_entry(fn, Entry::ARGS);
+    g_entry_orig[entry] = *Ptr<u32>(sym.offset).c();
+    *Ptr<u32>(sym.offset).c() = entry;
+    return entry;
+  };
+  replace_method(cpu_thread, 10, (void*)k_thread_suspend);
+  replace_method(cpu_thread, 11, (void*)k_thread_resume);
+  replace_method(catch_frame, 0, (void*)k_catch_frame_new);
+  g_fn_return_from_thread = replace_fn("return-from-thread", (void*)k_return_from_thread);
+  g_fn_return_from_thread_dead =
+      replace_fn("return-from-thread-dead", (void*)k_return_from_thread_dead);
+  replace_fn("reset-and-call", (void*)k_reset_and_call);
+  replace_fn("throw-dispatch", (void*)k_throw_dispatch);
+  g_bootstrap_entry = replace_fn("set-to-run-bootstrap", (void*)k_set_to_run_bootstrap);
+  g_bootstrap_orig = g_entry_orig[g_bootstrap_entry];
+  g_kernel_native = true;
+  lg::info("[goal2c] native kernel installed (thread switches, catch and throw in C++)");
 }
 
 #endif  // GOAL2C_MIXED_SUPPORTED
@@ -910,8 +1364,12 @@ void after_link_jak1(const char* object_name, ObjectFileHeader* ofh) {
   if (!g_files.empty()) {
     if (obj == "gkernel") {
       install_native_suspend();
+      install_native_kernel();
     }
     replace_functions(obj, ofh);
+    if (obj == "gkernel") {
+      hook_deactivate();
+    }
   }
 #else
   (void)ofh;

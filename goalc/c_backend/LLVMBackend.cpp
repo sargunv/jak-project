@@ -138,6 +138,10 @@ LLFunctionWriter::Special LLFunctionWriter::special(const RegVal* rv) const {
     s = Special::OFF;
   } else if (reg == info.get_st_reg()) {
     s = Special::ST;
+  } else if (reg == info.get_exec_base_reg()) {
+    s = Special::EXEC;  // arm64's executable view: a function's address is its GOAL address
+  } else if (info.get_info(reg).name == "x30") {
+    s = Special::LR;  // arm64's lr: only written by the kernel's jump code (jump_reg)
   } else if (info.get_info(reg).special) {
     unsupported("constraint to special register " + info.get_info(reg).name);
   }
@@ -239,6 +243,9 @@ std::string LLFunctionWriter::read(const RegVal* rv) {
       return to_gpr(v, "i64", false);
     }
     case Special::SP: {
+      if (m_sp_written) {
+        return emit(fmt::format("load {}, ptr %jr_sp", gpr()));
+      }
       auto fa = emit("call ptr @llvm.frameaddress.p0(i32 0)");
       return to_gpr(emit(fmt::format("ptrtoint ptr {} to i64", fa)), "i64", false);
     }
@@ -246,6 +253,13 @@ std::string LLFunctionWriter::read(const RegVal* rv) {
       return to_gpr(emit("ptrtoint ptr %mem to i64"), "i64", false);
     case Special::ST:
       return to_gpr(symbol("#f"), "i32", false);
+    case Special::EXEC:
+      return gpr_const(0);
+    case Special::LR:
+      if (!m_lr_written) {
+        unsupported("read of the link register");
+      }
+      return emit(fmt::format("load {}, ptr %jr_ra", gpr()));
     case Special::NONE:
       break;
   }
@@ -262,13 +276,63 @@ void LLFunctionWriter::write(const RegVal* rv, const std::string& value) {
       return;
     }
     case Special::SP:
+      // only the kernel's jump code writes sp, right before a .jr (jump_reg). Zero at entry,
+      // like the C's g2c_jr_sp: a .jr on another path than the write passes 0.
+      if (!m_entry_names.count("%jr_sp")) {
+        entry_alloca("%jr_sp", gpr(), 8);
+        m_entry.push_back(fmt::format("store {} 0, ptr %jr_sp", gpr()));
+      }
+      m_sp_written = true;
+      line(fmt::format("store {} {}, ptr %jr_sp", gpr(), value));
+      return;
+    case Special::LR:
+      if (!m_entry_names.count("%jr_ra")) {
+        entry_alloca("%jr_ra", gpr(), 8);
+        m_entry.push_back(fmt::format("store {} 0, ptr %jr_ra", gpr()));
+      }
+      m_lr_written = true;
+      line(fmt::format("store {} {}, ptr %jr_ra", gpr(), value));
+      return;
     case Special::OFF:
     case Special::ST:
-      unsupported("write to a read-only special register (sp/st/off)");
+    case Special::EXEC:
+      unsupported("write to a read-only special register (st/off/exec)");
     case Special::NONE:
       break;
   }
   line(fmt::format("store {} {}, ptr {}", type(rv), value, var(rv)));
+}
+
+void LLFunctionWriter::jump_reg(const RegVal* target) {
+  if (!is_gpr(target)) {
+    unsupported(".jr to a register that isn't a GPR");
+  }
+  auto t = from_gpr(read(target), "i32");
+  auto sp = m_sp_written ? from_gpr(read_special_local("%jr_sp"), "i64") : std::string("0");
+  auto ra = m_lr_written ? from_gpr(read_special_local("%jr_ra"), "i64") : std::string("0");
+  std::string args;
+  const auto& info = emitter::reg_info(m_file->isa);
+  for (int i = 0; i < 4; i++) {
+    std::string a = "0";
+    auto reg = info.get_gpr_arg_reg(i);
+    for (auto& [id, c] : m_everywhere) {
+      auto it = m_vars.find(id);
+      if (c->desired_register == reg && it != m_vars.end() && it->second == gpr()) {
+        a = from_gpr(emit(fmt::format("load {}, ptr %v{}", gpr(), id)), "i64");
+        break;
+      }
+    }
+    args += ", i64 " + a;
+  }
+  m_kernel_jump = true;
+  line(fmt::format("call void @g2c_rt_jr(i32 {}, i64 {}, i64 {}{})", t, sp, ra, args));
+  line("unreachable");
+  // what follows the .jr (keeping the argument registers live) is dead: a new block for it
+  line(fmt::format("D{}:", m_blocks++));
+}
+
+std::string LLFunctionWriter::read_special_local(const std::string& name) {
+  return emit(fmt::format("load {}, ptr {}", gpr(), name));
 }
 
 std::string LLFunctionWriter::read_q(const RegVal* rv, const std::string& as) {
@@ -606,6 +670,7 @@ struct TranslatedFunction {
   bool ret_is_q = false;
   bool has_q = false;
   bool writes_pp = false;
+  bool kernel_jump = false;
 };
 
 TranslatedFunction translate_function(FunctionEnv* fe,
@@ -629,6 +694,7 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   r.ret_is_q = w.ret_is_q;
   r.has_q = w.has_q_signature();
   r.writes_pp = w.writes_pp();
+  r.kernel_jump = w.kernel_jump();
   return r;
 }
 
@@ -837,6 +903,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
     int nargs;
     bool has_q;
     bool writes_pp;
+    bool kernel_jump;
     FunctionLocation loc;
   };
   std::vector<TableEntry> table;
@@ -870,7 +937,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
       if (lit != func_locs.end()) {
         loc = lit->second;
       }
-      table.push_back({goal_name, name, tf.nargs, tf.has_q, tf.writes_pp, loc});
+      table.push_back({goal_name, name, tf.nargs, tf.has_q, tf.writes_pp, tf.kernel_jump, loc});
       result.translated.push_back(goal_name);
     } catch (Unsupported& e) {
       state = state_backup;
@@ -911,6 +978,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
   }
   out += "declare float @llvm.sqrt.f32(float)\n";
   out += "declare void @llvm.debugtrap()\n";
+  out += "declare void @g2c_rt_jr(i32, i64, i64, i64, i64, i64, i64) noreturn nounwind\n";
   out += "declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)\n";
   out += "declare ptr @llvm.frameaddress.p0(i32)\n";
   out += "declare <16 x i16> @llvm.smax.v16i16(<16 x i16>, <16 x i16>)\n";
@@ -976,8 +1044,8 @@ LLFileResult emit_file_llvm(FileEnv* env,
         "i32 {} }},\n",
         str(e.goal_name), e.name, e.nargs,
         (!e.has_q && e.nargs > 6) ? "@" + e.name + "__arr" : std::string("null"),
-        e.has_q ? "@" + e.name + "__q" : std::string("null"), e.writes_pp ? 1 : 0, e.loc.seg,
-        e.loc.offset, e.loc.length);
+        e.has_q ? "@" + e.name + "__q" : std::string("null"),
+        (e.writes_pp ? 1 : 0) | (e.kernel_jump ? 8 : 0), e.loc.seg, e.loc.offset, e.loc.length);
   }
   out += "  %g2c_func_entry zeroinitializer\n]\n";
   out += fmt::format(
@@ -1474,6 +1542,28 @@ void IR_RegValAddr::do_codegen_llvm(LLFunctionWriter& w) {
 
 void IR_RegSetAsm::do_codegen_llvm(LLFunctionWriter& w) {
   ll_reg_set(w, m_dst, m_src);
+}
+
+void IR_AsmAdd::do_codegen_llvm(LLFunctionWriter& w) {
+  if (!w.is_gpr(m_dst) || !w.is_gpr(m_src)) {
+    unsupported(".add on a register that isn't a GPR");
+  }
+  auto src = w.read(m_src);
+  auto dst = w.read(m_dst);
+  w.write(m_dst, w.emit(fmt::format("add {} {}, {}", w.gpr(), dst, src)));
+}
+
+void IR_AsmSub::do_codegen_llvm(LLFunctionWriter& w) {
+  if (!w.is_gpr(m_dst) || !w.is_gpr(m_src)) {
+    unsupported(".sub on a register that isn't a GPR");
+  }
+  auto src = w.read(m_src);
+  auto dst = w.read(m_dst);
+  w.write(m_dst, w.emit(fmt::format("sub {} {}, {}", w.gpr(), dst, src)));
+}
+
+void IR_JumpReg::do_codegen_llvm(LLFunctionWriter& w) {
+  w.jump_reg(m_src);
 }
 
 void IR_AsmBreak::do_codegen_llvm(LLFunctionWriter& w) {

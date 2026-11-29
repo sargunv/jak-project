@@ -102,6 +102,20 @@ class CFunctionWriter {
   bool ret_is_q = false;
   bool has_q_signature() const;
 
+  //! The kernel's non-local jumps (deactivate's and abandon-thread's jump to return-from-thread,
+  //! and enter-state's jump to the new state's code on a reset stack) write sp and lr right
+  //! before a .jr. In C those writes go to the locals g2c_jr_sp / g2c_jr_ra, and the .jr becomes
+  //! g2c_rt_jr(target, sp, lr, a0..a3) (goal2c_rt.h), which the runtime does. Call before
+  //! var(dest) of a write: it notes when sp and lr have been written.
+  void mark_written(const RegVal* rv);
+  //! The C variable of GOAL argument register i if the function has one (rlet carg0..), or "0".
+  std::string jr_arg(int i);
+  //! sp / lr as set before a .jr, or 0 if the function didn't set them.
+  std::string jr_sp() const { return m_sp_written ? "g2c_jr_sp" : "0"; }
+  std::string jr_ra() const { return m_lr_written ? "g2c_jr_ra" : "0"; }
+  //! The function makes such a jump (G2C_FN_KERNEL_JUMP).
+  bool kernel_jump = false;
+
  private:
   const FunctionEnv* m_env;
   FileState* m_file;
@@ -113,6 +127,9 @@ class CFunctionWriter {
   std::map<int, const IRegConstraint*> m_everywhere;
   std::set<int> m_label_targets;
   bool m_uses_stack = false;
+  bool m_sp_written = false;
+  bool m_lr_written = false;
+  bool m_uses_jr = false;
   // body: (IR index, text)
   std::vector<std::pair<int, std::string>> m_body;
 };

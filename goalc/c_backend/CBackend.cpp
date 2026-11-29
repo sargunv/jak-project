@@ -163,7 +163,24 @@ std::string CFunctionWriter::var(const RegVal* rv) {
       unsupported("sp/st/off in a register that isn't a GPR");
     }
     if (reg == sr.sp) {
+      // once the kernel's jump code has set sp, sp is that value (see mark_written)
+      if (m_sp_written) {
+        m_uses_jr = true;
+        return "g2c_jr_sp";
+      }
       return "G2C_SP_REG";  // the current C frame: on the same stack as the process
+    }
+    if (reg == sr.exec) {
+      // arm64's executable view of GOAL memory: in C a function's address is its GOAL address
+      return "((g2c_gpr)0)";
+    }
+    if (emitter::reg_info(m_file->isa).get_info(reg).name == "x30") {
+      // arm64's lr: only the kernel's jump code writes it, right before a .jr (see mark_written)
+      if (!m_lr_written) {
+        unsupported("read of the link register");
+      }
+      m_uses_jr = true;
+      return "g2c_jr_ra";
     }
     if (reg == sr.off) {
       return "G2C_BASE_REG";  // the base of GOAL memory
@@ -251,6 +268,39 @@ std::string CFunctionWriter::function_addr(const FunctionEnv* fe) {
   // like a static: the runtime gives its address in the loaded object (on the Vita the loader
   // puts the native C pointer there; in mixed mode it's goalc's code, patched if translated)
   return fmt::format("(g2c_gpr)g2c_fn[{}]", idx);
+}
+
+void CFunctionWriter::mark_written(const RegVal* rv) {
+  std::optional<emitter::Register> constraint = rv->rlet_constraint();
+  if (!constraint.has_value()) {
+    auto it = m_everywhere.find(rv->ireg().id);
+    if (it != m_everywhere.end()) {
+      constraint = it->second->desired_register;
+    }
+  }
+  if (!constraint.has_value()) {
+    return;
+  }
+  if (*constraint == special_regs(m_file->isa).sp) {
+    m_sp_written = true;
+    m_uses_jr = true;
+  } else if (emitter::reg_info(m_file->isa).get_info(*constraint).name == "x30") {
+    m_lr_written = true;
+    m_uses_jr = true;
+  }
+}
+
+std::string CFunctionWriter::jr_arg(int i) {
+  auto reg = emitter::reg_info(m_file->isa).get_gpr_arg_reg(i);
+  for (auto& [id, c] : m_everywhere) {
+    if (c->desired_register == reg && c->ireg.reg_class == RegClass::GPR_64) {
+      auto it = m_vars.find(id);
+      if (it != m_vars.end()) {
+        return var_prefix(it->second) + std::to_string(id);
+      }
+    }
+  }
+  return "0";
 }
 
 bool CFunctionWriter::writes_pp() const {
@@ -363,6 +413,9 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
     // escape: the array exists for the whole function and any call may touch it.
     out += "  __asm__ volatile(\"\" : : \"r\"(g2c_stk) : \"memory\");\n";
   }
+  if (m_uses_jr) {
+    out += "  g2c_gpr g2c_jr_sp = 0, g2c_jr_ra = 0;\n";
+  }
   // declarations (all at the start: a goto can't jump over an initialization)
   for (auto& [id, t] : m_vars) {
     out += fmt::format("  {} {}{} = {};\n", t, var_prefix(t), id, t == "g2c_q" ? "{{0}}" : "0");
@@ -435,6 +488,7 @@ struct TranslatedFunction {
   bool ret_is_q = false;
   bool has_q = false;
   bool writes_pp = false;
+  bool kernel_jump = false;
 };
 
 TranslatedFunction translate_function(FunctionEnv* fe,
@@ -457,6 +511,7 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   r.ret_is_q = w.ret_is_q;
   r.has_q = w.has_q_signature();
   r.writes_pp = w.writes_pp();
+  r.kernel_jump = w.kernel_jump;
   return r;
 }
 
@@ -505,6 +560,7 @@ FileResult emit_file(FileEnv* env,
     int nargs;
     bool has_q;
     bool writes_pp;
+    bool kernel_jump;
     FunctionLocation loc;
   };
   std::vector<TableEntry> table;
@@ -546,7 +602,7 @@ FileResult emit_file(FileEnv* env,
       if (lit != func_locs.end()) {
         loc = lit->second;
       }
-      table.push_back({goal_name, c_name, nargs, tf.has_q, tf.writes_pp, loc});
+      table.push_back({goal_name, c_name, nargs, tf.has_q, tf.writes_pp, tf.kernel_jump, loc});
       result.translated.push_back(goal_name);
     } catch (Unsupported& e) {
       state = state_backup;
@@ -619,7 +675,10 @@ FileResult emit_file(FileEnv* env,
         "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
         (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
         e.has_q ? "(void*)" + e.c_name + "__q" : std::string("0"),
-        e.writes_pp ? "G2C_FN_WRITES_PP" : "0", e.loc.seg, e.loc.offset, e.loc.length);
+        e.kernel_jump
+            ? (e.writes_pp ? "G2C_FN_WRITES_PP | G2C_FN_KERNEL_JUMP" : "G2C_FN_KERNEL_JUMP")
+            : (e.writes_pp ? "G2C_FN_WRITES_PP" : "0"),
+        e.loc.seg, e.loc.offset, e.loc.length);
   }
   out += "  {0, 0, 0, 0, 0, 0, 0, 0, 0}\n};\n\n";
   out +=
@@ -1091,7 +1150,45 @@ void IR_RegValAddr::do_codegen_c(CFunctionWriter& w) {
 ///////////////////////////
 
 void IR_RegSetAsm::do_codegen_c(CFunctionWriter& w) {
+  w.mark_written(m_dst);
   w.reg_set(m_dst, m_src);
+}
+
+void IR_AsmAdd::do_codegen_c(CFunctionWriter& w) {
+  if (!w.is_gpr(m_dst) || !w.is_gpr(m_src)) {
+    unsupported(".add on a register that isn't a GPR");
+  }
+  auto src = w.var(m_src);
+  w.mark_written(m_dst);
+  auto dst = w.var(m_dst);
+  w.line(fmt::format("{} = {} + {};", dst, dst, src));
+}
+
+void IR_AsmSub::do_codegen_c(CFunctionWriter& w) {
+  if (!w.is_gpr(m_dst) || !w.is_gpr(m_src)) {
+    unsupported(".sub on a register that isn't a GPR");
+  }
+  auto src = w.var(m_src);
+  w.mark_written(m_dst);
+  auto dst = w.var(m_dst);
+  w.line(fmt::format("{} = {} - {};", dst, dst, src));
+}
+
+void IR_JumpReg::do_codegen_c(CFunctionWriter& w) {
+  // The kernel's non-local jumps: to return-from-thread (deactivate, abandon-thread), or to a new
+  // state's code on a reset stack with lr = return-from-thread-dead (enter-state). The runtime
+  // makes the jump; it doesn't return here.
+  if (!w.is_gpr(m_src)) {
+    unsupported(".jr to a register that isn't a GPR");
+  }
+  auto target = w.var(m_src);
+  std::string args;
+  for (int i = 0; i < 4; i++) {
+    args += ", " + w.jr_arg(i);
+  }
+  w.kernel_jump = true;
+  w.line(fmt::format("g2c_rt_jr((uint32_t){}, {}, {}{});", target, w.jr_sp(), w.jr_ra(), args));
+  w.line("__builtin_unreachable();");
 }
 
 // (break): the exception GOAL raises for the debugger. goalc emits a breakpoint instruction; the

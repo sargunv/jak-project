@@ -163,7 +163,10 @@ code that reads uninitialized stack reads zeros in both, not what other
 processes' C or goalc frames left there (at `robocave-start`, generic merc read
 what `cam-los-spline-collide` left). `--plain-reference` compares with goalc's
 code alone. `--steps check --twice` compares two reference runs, to check that
-the runs are deterministic.
+the runs are deterministic. Mixed mode also runs the native kernel
+(`GOAL2C_NATIVE_KERNEL=1`, below) while the reference keeps goalc's kernel
+functions, so every check also compares the native kernel with goalc's;
+`--goalc-kernel` keeps goalc's in mixed mode too.
 
 When a check fails, it runs the place again to show what differs: the DMA
 transfers of the first differing frame, or the process tree nodes and words of
@@ -233,6 +236,9 @@ The runtime's switches, all off by default and only for Jak 1
   close those tasks' stages and set the power cells right after the jump.
 - `GOAL2C_SCRUB_STACK=1`: in deterministic mode with the native suspend, zero
   the dead part of the process stack on each resume.
+- `GOAL2C_NATIVE_KERNEL=1` (with `GOAL2C_LIB`): the kernel's asm functions in
+  C++ (below). Without it, `deactivate`, `enter-state` and `compute-alignment!`
+  stay in goalc's code, since their C jumps through the native kernel.
 
 Deterministic mode: `__read-ee-timer` reads a virtual clock that advances 1/60 s
 a frame, the EE waits for IOP loads (`RpcBusy`) so each finishes on the same
@@ -296,6 +302,25 @@ How mixed mode works on arm64 (`game/goal2c/goal2c_jak1.cpp`):
   `x28`, `fp`, `d8`-`d15`). A process that dies suspended frees its buffer
   through a hook on `deactivate`. `GOAL2C_SUSPEND_GOAL=1` keeps GOAL's, and
   those functions in goalc's code.
+- The native kernel (`GOAL2C_NATIVE_KERNEL=1`) replaces the kernel's 8 asm
+  functions: `thread-suspend`, `thread-resume`, `return-from-thread`,
+  `return-from-thread-dead`, `reset-and-call`, `set-to-run-bootstrap`, `new` of
+  `catch-frame` and `throw-dispatch`. It is jak-vita's design for its ARM kernel
+  (`docs/notas/diseno_kernel_arm.md` there), the one the Vita runtime builds on
+  its ARMv7 primitives: C++ on three primitives, a context save and jump (a
+  setjmp/longjmp of AAPCS's callee-saved registers) and a call on another stack.
+  The kernel's context is saved when it resumes a thread or calls
+  `reset-and-call`, and the return functions jump back to it. A suspend saves
+  the thread's context and copies its stack out, as above; a thread set up by
+  `set-to-run` starts its function on its stack. A catch frame keeps an id in
+  its register area and its context on the host (an arm64 context doesn't fit
+  the frame; an ARMv7 one does), so a frame copied out with its stack still
+  works. goal2c translates the other three (`deactivate`, `enter-state`,
+  `compute-alignment!`): their writes to `sp` and `lr` before a `.jr` become
+  `g2c_rt_jr(target, sp, lr, a0..a3)` (`goal2c_rt.h`), which the native kernel
+  does: a jump to `return-from-thread`, or a new state's code run on the reset
+  stack, then `return-from-thread-dead`. Every Jak 1 function then runs
+  translated or native except the objects' top levels.
 
 The C follows the edge cases of goalc's arm64 backend when built with
 `G2C_SEM_ARM64`, which `build_pc_lib.py` sets on arm64: float compares with NaN,

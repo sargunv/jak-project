@@ -221,6 +221,10 @@ def states(log: pathlib.Path) -> dict[int, str]:
 # --plain-reference turns both off (REFERENCE = {} and no scrub).
 REFERENCE: dict[str, str] = {}
 SCRUB: dict[str, str] = {}
+# Mixed mode also runs the native kernel (GOAL2C_NATIVE_KERNEL: thread switches, catch and throw
+# in C++, see goal2c_jak1.cpp), checked against goalc's kernel in the reference. --goalc-kernel
+# keeps goalc's in mixed mode too.
+MIXED: dict[str, str] = {"GOAL2C_NATIVE_KERNEL": "1"}
 
 
 def run_pair(
@@ -236,7 +240,7 @@ def run_pair(
         "goalc": start_gk(runs["goalc"], {**env, **REFERENCE, **dumps["goalc"]}),
         "mixed": start_gk(
             runs["mixed"],
-            {**env, **dumps["mixed"], **({"GOAL2C_LIB": str(LIB)} if lib else REFERENCE)},
+            {**env, **dumps["mixed"], **({"GOAL2C_LIB": str(LIB), **MIXED} if lib else REFERENCE)},
         ),
     }
     start = time.monotonic()
@@ -479,6 +483,7 @@ def bisect(jump: str, replay: str, seconds: float, state: bool, timeout: float) 
     limit = len(ref_frames) - 1
     objs = sorted(p.stem for p in OUT.glob("*.c"))
     env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump, "GOAL2C_LIB": str(LIB), **SCRUB}
+    env.update(MIXED)
     if state:
         env["GOAL2C_STATE"] = "1"
     if replay:
@@ -578,6 +583,7 @@ def suite(args) -> int:
     jobs = []  # (name, command, env)
     base = [sys.executable, __file__, "--steps", "check", "--seconds", str(args.seconds)]
     base += ["--timeout", str(args.timeout)] + (["--no-state"] if args.no_state else [])
+    base += ["--goalc-kernel"] if args.goalc_kernel else []
     for place in SUITE_PLACES:
         jobs.append((place, [*base, "--jump", place], {}))
     for place, progress in SUITE_MECHANICS.items():
@@ -684,9 +690,16 @@ def main() -> int:
         help="game time the suite compares for each recorded replay from boot",
     )
     ap.add_argument("--tag", default="", help="name of the check's logs (default: the place)")
+    ap.add_argument(
+        "--goalc-kernel",
+        action="store_true",
+        help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
+    )
     args = ap.parse_args()
     args.llvm = args.backend == "llvm"
     prune_configs()
+    if args.goalc_kernel:
+        MIXED.clear()
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})
         SCRUB["GOAL2C_SCRUB_STACK"] = "1"

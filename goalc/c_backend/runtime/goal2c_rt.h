@@ -67,6 +67,9 @@ uint32_t g2c_rt_static(const char* obj_name, int seg, int offset);
 /* The function writes pp (suspend, with-proc...). Mixed mode only installs it with a native
    suspend: GOAL's suspend copies the process stack to a 256-byte area, too small for C frames. */
 #define G2C_FN_WRITES_PP 1
+/* The function makes one of the kernel's non-local jumps (g2c_rt_jr): deactivate, enter-state,
+   compute-alignment!. Mixed mode only installs it with the native kernel. */
+#define G2C_FN_KERNEL_JUMP 8
 
 /* An entry of a generated file's function table. */
 typedef struct {
@@ -101,6 +104,14 @@ typedef struct {
   uint64_t* pp;                                                   /* g2c_pp_ptr */
   /* g2c_host_call_q: a call with 128-bit arguments/return (q8 and qret are g2c_q) */
   uint64_t (*call_q)(uint32_t fn, const uint64_t* g8, const void* q8, void* qret);
+  /* g2c_rt_jr (below) */
+  void (*jr)(uint32_t fn,
+             uint64_t sp,
+             uint64_t ra,
+             uint64_t a0,
+             uint64_t a1,
+             uint64_t a2,
+             uint64_t a3);
 } g2c_host;
 typedef const g2c_file_info* const* (*g2c_init_fn)(const g2c_host* host);
 
@@ -149,7 +160,6 @@ uint64_t g2c_host_call(uint32_t fn, int nargs, const uint64_t* args);
       a, b, c, d, e, g, h, i))
 #endif
 
-/* ---- bit conversions ---- */
 /* (break): GOAL's exception for the debugger, a breakpoint like goalc's code (brk / int3). */
 static inline void g2c_break(void) {
 #if defined(__clang__)
@@ -159,6 +169,21 @@ static inline void g2c_break(void) {
 #endif
 }
 
+/* The kernel's non-local jumps (.jr in deactivate, abandon-thread and enter-state): jumps to the
+   GOAL function fn and never returns. sp (a host address) and ra (a GOAL function) are 0 unless
+   the code set them: enter-state resets the stack to the main thread's top and returns into
+   return-from-thread-dead; deactivate and abandon-thread jump to return-from-thread. a0..a3 are
+   the argument registers. The runtime has it (in mixed mode, the registry passes it on to the
+   host's jr). */
+__attribute__((noreturn)) void g2c_rt_jr(uint32_t fn,
+                                         uint64_t sp,
+                                         uint64_t ra,
+                                         uint64_t a0,
+                                         uint64_t a1,
+                                         uint64_t a2,
+                                         uint64_t a3);
+
+/* ---- bit conversions ---- */
 static inline float g2c_bits_to_f(uint32_t u) {
   float f;
   memcpy(&f, &u, 4);

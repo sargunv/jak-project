@@ -49,6 +49,11 @@ uint64_t g2c_host_call(uint32_t fn, int nargs, const uint64_t* args) {
 uint64_t g2c_host_call_q(uint32_t fn, const uint64_t* g8, const g2c_q* q8, g2c_q* qret) {
   return g_host.call_q(fn, g8, q8, qret);
 }
+void g2c_rt_jr(uint32_t fn, uint64_t sp, uint64_t ra, uint64_t a0, uint64_t a1, uint64_t a2,
+               uint64_t a3) {
+  g_host.jr(fn, sp, ra, a0, a1, a2, a3);
+  __builtin_unreachable();
+}
 
 """
 

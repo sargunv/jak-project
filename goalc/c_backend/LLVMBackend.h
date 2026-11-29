@@ -117,11 +117,17 @@ class LLFunctionWriter {
   bool has_q_signature() const;
   bool writes_pp() const { return m_writes_pp; }
 
+  //! The kernel's non-local jumps, as in CFunctionWriter::mark_written: writes to sp and lr go
+  //! to %jr_sp / %jr_ra, and a .jr becomes a call to g2c_rt_jr.
+  void jump_reg(const RegVal* target);
+  bool kernel_jump() const { return m_kernel_jump; }
+
  private:
-  enum class Special { NONE, PP, SP, OFF, ST };
+  enum class Special { NONE, PP, SP, OFF, ST, EXEC, LR };
   Special special(const RegVal* rv) const;
   std::string var(const RegVal* rv);
   std::string entry_alloca(const std::string& name, const std::string& type, int align);
+  std::string read_special_local(const std::string& name);
 
   const FunctionEnv* m_env;
   FileState* m_file;
@@ -129,6 +135,9 @@ class LLFunctionWriter {
   int m_tmp = 0;
   int m_blocks = 0;
   bool m_writes_pp = false;
+  bool m_kernel_jump = false;
+  bool m_sp_written = false;
+  bool m_lr_written = false;
   int m_stack_bytes = 0;
   std::map<int, std::string> m_vars;  // ireg id -> LLVM type
   std::map<int, const IRegConstraint*> m_everywhere;
