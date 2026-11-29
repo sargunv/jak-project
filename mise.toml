@@ -162,6 +162,19 @@ cmake -S vita -B out/build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build out/build/vita -j6
 """
 
+[tasks."vita:bench"]
+description = "Phase 0 bench: goal2c's C against its LLVM IR, checked on the desktop, then built into a VPK and run in Vita3K"
+# The clang that builds goal2c's LLVM IR for ARMv7 (only this task puts it on PATH)
+tools = { "conda:clang" = "23.1.6" }
+run = """
+python3 vita/scripts/llvm-spike.py
+cmake -S vita -B out/build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release -DOG_VITA_CLANG="$(command -v clang)"
+cmake --build out/build/vita -j6
+vita/tools/vita3k-run.sh out/build/vita/bench.vpk --timeout 600 --log ux0:data/opengoal/bench.log
+grep -E "check:|RESULT" out/vita/run/OGVT00004/bench.log
+grep -q "RESULT: OK" out/vita/run/OGVT00004/bench.log
+"""
+
 [tasks."vita:run"]
 description = "Run a Vita test app or a VPK in Vita3K, unattended, and collect its log and screenshots"
 usage = '''

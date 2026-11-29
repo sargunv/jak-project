@@ -79,9 +79,23 @@ bool have_cc() {
 #endif
 }
 
+std::string run_capture(const std::string& cmd);
+
 //! The same compiler for goal2c's LLVM IR (a clang), optimizing as the C.
 std::string ll_cc() {
   return fmt::format("\"{}\" -O2 -Werror -Wno-override-module", GOAL2C_TEST_CC);
+}
+
+//! Can the C compiler build LLVM IR (is it a clang)? The IR's checks are skipped otherwise.
+bool have_ll_cc() {
+#ifdef _WIN32
+  return false;
+#else
+  static const bool ok =
+      run_capture(fmt::format("\"{}\" --version 2>&1", GOAL2C_TEST_CC)).find("clang") !=
+      std::string::npos;
+  return ok;
+#endif
 }
 
 struct Case {
@@ -277,6 +291,9 @@ void transpile_and_reference(Compiler& compiler, const Goal2CFile& f) {
   ASSERT_TRUE(fs::exists(ll_file));
   // and the IR must compile, in its three variants
   for (const char* variant : {"", "-mixed", "-gpr32"}) {
+    if (!have_ll_cc()) {
+      break;
+    }
     auto ll = out_dir() / (std::string(f.obj) + variant + ".ll");
     auto ll_out = run_capture(fmt::format("{} -c -x ir \"{}\" -o \"{}\" 2>&1; echo EXIT=$?",
                                           ll_cc(), ll.string(), ll.string() + ".check.o"));
@@ -352,13 +369,19 @@ TEST_F(Goal2CTests, Math) {
   ASSERT_NE(built.find("EXIT=0"), std::string::npos) << cmd << "\n" << built;
   const auto ll_exe = (out_dir() / "math_harness_ll").string();
   const auto ll_obj = (out_dir() / "math.ll.harness.o").string();
+  std::vector<std::pair<const char*, std::string>> harnesses = {{"goal2c", exe}};
+  if (have_ll_cc()) {
+    harnesses.emplace_back("goal2ll", ll_exe);
+  }
   cmd = fmt::format(
       "{} -c -x ir \"{}\" -o \"{}\" && {} -O2 -Wall -Wextra -Werror -I\"{}\" "
       "-DG2C_TABLE=g2c_math_funcs -DG2C_LINK=g2c_math_link \"{}\" \"{}\" -o \"{}\" 2>&1; "
       "echo EXIT=$?",
       ll_cc(), ll_file.string(), ll_obj, cc(), runtime_dir().string(), harness_c, ll_obj, ll_exe);
-  built = run_capture(cmd);
-  ASSERT_NE(built.find("EXIT=0"), std::string::npos) << cmd << "\n" << built;
+  if (have_ll_cc()) {
+    built = run_capture(cmd);
+    ASSERT_NE(built.find("EXIT=0"), std::string::npos) << cmd << "\n" << built;
+  }
 
   // 3) cases
   auto cases = load_cases(file_util::get_jak_project_dir() / "test" / "goal2c" / "math_cases.txt");
@@ -381,7 +404,7 @@ TEST_F(Goal2CTests, Math) {
   }
 
   // 5) run the harnesses and compare
-  for (const auto& [label, harness] : {std::pair{"goal2c", exe}, std::pair{"goal2ll", ll_exe}}) {
+  for (const auto& [label, harness] : harnesses) {
     auto out = run_capture(fmt::format("\"{}\" < \"{}\"", harness, in_file.string()));
     std::istringstream hs(out);
     std::string line;
@@ -483,7 +506,7 @@ class MixedFixture : public ::testing::Test {
  public:
   static void SetUpTestSuite() {
 #if defined(__aarch64__) && !defined(_WIN32)
-    if (!have_cc()) {
+    if (!have_cc() || (kLLVM && !have_ll_cc())) {
       return;
     }
     // Goal2LLMixedTests: the files built from goal2c's LLVM IR (<obj>-mixed.ll) instead
@@ -518,7 +541,7 @@ class MixedFixture : public ::testing::Test {
     GTEST_SKIP() << "mixed mode is only ported to arm64";
 #else
     if (!shared) {
-      GTEST_SKIP() << "no C compiler (" << GOAL2C_TEST_CC << ")";
+      GTEST_SKIP() << "no C compiler (" << GOAL2C_TEST_CC << "), or for LLVM IR no clang";
     }
 #endif
   }
