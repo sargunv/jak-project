@@ -23,11 +23,11 @@ come after Jak 1.
   `mise run desktop:goal2c-suite` passes: every frame's DMA chain and game state
   match goalc's code for a minute after a jump to each level, and over 3 minutes
   of recorded play from boot.
-- goal2c also writes LLVM IR. The IR runs the same 788 functions in the desktop
-  game with identical frames, and the phase 0 bench builds both routes into one
-  VPK, links clang's objects with VitaSDK, and runs in Vita3K with both
-  agreeing. LLVM's code is 43% smaller over math.gc, vector.gc and res.gc. Speed
-  on a Vita is still to measure.
+- goal2c also writes LLVM IR. The suite passes from the IR too (all of Jak 1 but
+  the same 11), and the phase 0 bench builds both routes into one VPK, links
+  clang's objects with VitaSDK, and runs in Vita3K with both agreeing. LLVM's
+  code is 43% smaller over math.gc, vector.gc and res.gc. Speed on a Vita is
+  still to measure.
 - Nothing of the game runs on the Vita yet.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
