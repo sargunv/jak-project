@@ -735,10 +735,21 @@ define internal i32 @g2c_umod32(i32 %a, i32 %b) alwaysinline nounwind {{
 )",
                    arm64 ? "%a" : "0", arm64 ? "%a" : "0");
   // float -> int32, truncating: in range, fptosi; outside, x86 gives INT_MIN, arm64 saturates
-  // and gives 0 for NaN. For one float (T = float, I = i32) and four (<4 x float>, <4 x i32>).
+  // and gives 0 for NaN (fptosi.sat). For one float (T = float, I = i32) and four (<4 x float>, <4
+  // x i32>).
   auto f2i = [&](const std::string& name, const std::string& T, const std::string& I,
                  const std::string& B, const std::string& lo, const std::string& hi,
                  const std::string& imin, const std::string& imax, const std::string& zero) {
+    if (arm64) {
+      // exactly llvm.fptosi.sat, which ARMv7's vcvt.s32.f32 does in one instruction
+      std::string sfx = T == "float" ? "i32.f32" : "v4i32.v4f32";
+      return fmt::format(
+          "define internal {I} @{name}({T} %f) alwaysinline nounwind {{\n"
+          "  %r = call {I} @llvm.fptosi.sat.{sfx}({T} %f)\n  ret {I} %r\n}}\n",
+          fmt::arg("I", I), fmt::arg("name", name), fmt::arg("T", T), fmt::arg("sfx", sfx));
+    }
+    (void)imax;
+    (void)zero;
     std::string r = fmt::format(R"(define internal {I} @{name}({T} %f) alwaysinline nounwind {{
   %ge = fcmp oge {T} %f, {lo}
   %lt = fcmp olt {T} %f, {hi}
@@ -747,21 +758,8 @@ define internal i32 @g2c_umod32(i32 %a, i32 %b) alwaysinline nounwind {{
 )",
                                 fmt::arg("I", I), fmt::arg("name", name), fmt::arg("T", T),
                                 fmt::arg("B", B), fmt::arg("lo", lo), fmt::arg("hi", hi));
-    if (arm64) {
-      r += fmt::format(R"(  %nan = fcmp uno {T} %f, %f
-  %pos = fcmp ogt {T} %f, {zf}
-  %sat = select {B} %pos, {I} {imax}, {I} {imin}
-  %out = select {B} %nan, {I} {zero}, {I} %sat
-)",
-                       fmt::arg("T", T), fmt::arg("B", B), fmt::arg("I", I), fmt::arg("imax", imax),
-                       fmt::arg("imin", imin), fmt::arg("zero", zero),
-                       fmt::arg("zf", T == "float" ? "0.0" : "zeroinitializer"));
-    } else {
-      r += fmt::format("  %out = select {B} %in, {I} %i, {I} {imin}\n", fmt::arg("B", B),
-                       fmt::arg("I", I), fmt::arg("imin", imin));
-    }
-    r += fmt::format("  %r = select {B} %in, {I} %i, {I} %out\n  ret {I} %r\n}}\n",
-                     fmt::arg("B", B), fmt::arg("I", I));
+    r += fmt::format("  %r = select {B} %in, {I} %i, {I} {imin}\n  ret {I} %r\n}}\n",
+                     fmt::arg("B", B), fmt::arg("I", I), fmt::arg("imin", imin));
     return r;
   };
   auto splat = [](const std::string& t, const std::string& v) {
@@ -915,7 +913,9 @@ LLFileResult emit_file_llvm(FileEnv* env,
   out += "declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)\n";
   out += "declare ptr @llvm.frameaddress.p0(i32)\n";
   out += "declare <16 x i16> @llvm.smax.v16i16(<16 x i16>, <16 x i16>)\n";
-  out += "declare <16 x i16> @llvm.smin.v16i16(<16 x i16>, <16 x i16>)\n\n";
+  out += "declare <16 x i16> @llvm.smin.v16i16(<16 x i16>, <16 x i16>)\n";
+  out += "declare i32 @llvm.fptosi.sat.i32.f32(float)\n";
+  out += "declare <4 x i32> @llvm.fptosi.sat.v4i32.v4f32(<4 x float>)\n\n";
 
   std::vector<std::string> sym_names(state.symbols.size());
   for (auto& [name, idx] : state.symbols) {
