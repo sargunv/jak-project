@@ -297,6 +297,9 @@ void CFunctionWriter::begin_ir(int ir_idx) {
 void CFunctionWriter::reg_set(const RegVal* dest, const RegVal* src) {
   auto d = var(dest);
   auto s = var(src);
+  if (d == s) {
+    return;  // a move to itself (clang's -Wself-assign rejects it in C)
+  }
   if (is_gpr(dest) && is_gpr(src)) {
     line(fmt::format("{} = {};", d, s));
   } else if (is_float(dest) && is_float(src)) {
