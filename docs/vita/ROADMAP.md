@@ -14,9 +14,10 @@ come after Jak 1.
 - The phase 0 memory and executable memory spikes run in Vita3K. Their results
   below are provisional until they run on a Vita.
 - The desktop reference builds natively on an Apple Silicon Mac (arm64),
-  `goalc-test` passes there (1692 tests), and Jak 1's data builds from an ISO.
-  `mise run desktop:smoke` boots Jak 1 without a display and starts play at a
-  continue point in each of 13 levels, unattended.
+  `goalc-test` passes there (1734 tests with CI's filter, the 42 goal2c ones
+  included), and Jak 1's data builds from an ISO. `mise run desktop:smoke` boots
+  Jak 1 without a display and starts play at a continue point in each of 13
+  levels, unattended.
 - goal2c, jak-vita's GOAL to C backend, is in goalc. On the desktop, Jak 1 runs
   in mixed mode with engine/math, geometry, collide and camera in C (788
   functions), and every frame matches goalc's code over a minute of play after a
@@ -27,6 +28,59 @@ come after Jak 1.
   agreeing. LLVM's code is 43% smaller over math.gc, vector.gc and res.gc. Speed
   on a Vita is still to measure.
 - Nothing of the game runs on the Vita yet.
+- The Android build still compiles with the goal2c hooks: `android:native`
+  builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
+  the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
+  goal2c adds or touches were compiled. Linux and Windows are still unchecked.
+
+## Next
+
+1. Run `spike`, `spike_ext` and the bench on a Vita (steps at the end of
+   [the bench's results](#goal2cs-c-against-its-llvm-ir-phase-0) and in the
+   README's [On a Vita](README.md#on-a-vita)). Their numbers replace the Vita3K
+   ones here, and the bench's timings settle LLVM IR against C. If the two are
+   close, first give the C a fairer chance: NEON intrinsics or vector types for
+   `g2c_q` in `goal2c_rt.h`.
+2. Decide how mixed mode treats `draw-bones`' uninitialized blerc weights (see
+   batch A below), then move jak-vita's batches into C one at a time, in
+   `all_objs.json` order. res-h and level-h must be translated during `(mi)`
+   (`GOAL2C_EMIT_DIR`, `GOAL2C_EMIT_ONLY`); the kernel batch needs care with
+   catch frames.
+3. A check from recorded play (`GOAL2C_RECORD`), longer than the pad script.
+   Recording with a window needs jak-vita's display changes in `kmachine.cpp`.
+4. Once the backend is chosen, phase 2's 32-bit values, in the IR if LLVM wins.
+5. For phase 3: the ARMv7 kernel assembly, a Vita preset for the runtime, and a
+   memory plan (extended mode, a smaller GOAL memory, DXT textures).
+6. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+
+## How the plan changed
+
+- **Mixed mode runs on arm64, not x86-64.** The plan had the backend target
+  x86-64 for the desktop check, as jak-vita does on Linux. This Mac has no
+  Rosetta 2, and Colima's Linux VM runs x86-64 only through QEMU, too slow to
+  build in. So jak-vita's trampolines and native suspend are ported to goalc's
+  arm64 backend. That also checks the C under an ABI closer to the Vita's.
+- **One translator, two outputs.** The LLVM IR emitter sits beside goal2c's C
+  emitter, reads the same goalc IR and keeps the same runtime ABI and per-file
+  tables. Mixed mode, the bench and goalc-test run either one, so decision 2 can
+  wait for hardware numbers, and could even differ per file.
+- **Phase 0 ran in Vita3K first.** The spikes and the bench work there, and the
+  numbers are provisional until a Vita runs them. So far LLVM leads: 0.57 of C's
+  code size, and NEON vector math, which gcc only gives with
+  `-funsafe-math-optimizations`.
+- **Frames, not game state.** As in jak-vita, the check hashes each frame's DMA
+  chain. It catches any change in what's drawn, but not code whose effect isn't
+  drawn yet (flipping float multiplies in camera state code changed no frame).
+- **Uninitialized stack data** stops batch A: a difference the hardware ignores,
+  not a wrong translation. Next step 2 decides how to handle it.
+- **Memory is tighter than the plan assumed.** GOAL memory plus two large
+  levels' renderer data doesn't fit the normal 240 MB, so phase 3 plans on
+  extended mode.
+- **Denormals flush in all float math in Vita3K**, VFP included, not only in
+  NEON. Replays compared with the desktop must expect it; the bench's `--fz`
+  reproduces it there.
+- **Executable memory works in Vita3K** (16 MB), so decision 4's later step,
+  code compiled on the host and sent to the Vita, stays possible.
 
 ## Done
 

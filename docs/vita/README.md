@@ -5,7 +5,9 @@ to the Android port. The plan is
 [issue #3](https://github.com/sargunv/jak-project/issues/3): compile GOAL ahead
 of time to 32-bit ARM, port the runtime, and draw with vitaGL. Nothing of the
 game runs on the Vita yet. What's here so far is the toolchain, the emulator set
-up for unattended runs, and the phase 0 spikes.
+up for unattended runs, the desktop reference on macOS, goal2c (GOAL to C and to
+LLVM IR) checked in the desktop game in mixed mode, and the phase 0 spikes and
+bench, run in Vita3K.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -356,4 +358,5 @@ memory calls.
 
 The bench (`bench.vpk`, "OpenGOAL bench") sets the CPU to 444 MHz, shows nothing
 on screen and exits by itself after a minute or less; its results are in
-`ux0:data/opengoal/bench.log`.
+`ux0:data/opengoal/bench.log`. `spike.vpk` and `spike_ext.vpk` also exit by
+themselves and write `spike.log` and `spike_ext.log` there.
