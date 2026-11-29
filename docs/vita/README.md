@@ -32,6 +32,7 @@ mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
 | `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump            |
 | `goalc/c_backend/`              | goal2c: goalc's IR to C (`CBackend`), its runtime header, tools |
 | `game/goal2c/`                  | Mixed mode, frame fingerprints and level jumps in the runtime   |
+| `test/goal2c/`                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)          |
 
 ## Setup
 
