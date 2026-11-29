@@ -149,7 +149,7 @@ uint64_t g2c_host_call(uint32_t fn, int nargs, const uint64_t* args);
       a, b, c, d, e, g, h, i))
 #endif
 
-/* ---- conversiones de bits ---- */
+/* ---- bit conversions ---- */
 /* (break): GOAL's exception for the debugger, a breakpoint like goalc's code (brk / int3). */
 static inline void g2c_break(void) {
 #if defined(__clang__)
@@ -170,15 +170,15 @@ static inline uint32_t g2c_f_to_bits(float f) {
   return u;
 }
 
-/* ---- memoria GOAL (memcpy: seguro con accesos no alineados en ARM; gcc lo optimiza) ---- */
-/* Dirección real = base + dirección GOAL, sumada como uintptr_t (no como u32): en el PC, el
-   código GOAL que corre en la pila x86 nativa pasa direcciones de pila "rsp - base" de 64
-   bits, y goalc x86 las suma enteras a r15. En la Vita uintptr_t es de 32 bits y todo vive en
-   la memoria GOAL, así que equivale a truncar a 32 bits.
-   Se calcula como entero y se convierte a puntero (no como g2c_mem + a): una dirección GOAL
-   puede apuntar fuera del bloque g2c_mem (p. ej. la pila de C de goal2c, g2c_stk), y con
-   aritmética de punteros el compilador podría suponer que nunca toca otros objetos. */
-#ifndef G2C_ADDR /* la app de comprobación (goalc/c_backend/check) lo redefine */
+/* ---- GOAL memory (memcpy: safe for unaligned accesses on ARM; compilers optimize it) ---- */
+/* Real address = base + GOAL address, added as uintptr_t (not u32): on the desktop, GOAL code
+   running on the native stack passes 64-bit stack addresses "sp - base", and goalc adds them
+   whole to the base. On the Vita uintptr_t is 32 bits and everything lives in GOAL memory, so
+   it's the same as truncating to 32 bits.
+   It's computed as an integer and converted to a pointer (not as g2c_mem + a): a GOAL address
+   can point outside the g2c_mem block (e.g. goal2c's C stack area, g2c_stk), and with pointer
+   arithmetic the compiler could assume it never touches other objects. */
+#ifndef G2C_ADDR /* the check app (goalc/c_backend/check) redefines it */
 #define G2C_ADDR(a) ((uint8_t*)((uintptr_t)g2c_mem + (uintptr_t)(a)))
 #endif
 #define G2C_DEF_LOAD(name, T)           \
@@ -322,7 +322,7 @@ static inline g2c_q g2c_q_from_gpr(g2c_gpr x) { /* movq xmm, r64: parte alta a c
   r.d[1] = 0;
   return r;
 }
-static inline g2c_q g2c_q_set_f0(g2c_q q, float x) { /* movss reg,reg: solo el elemento 0 */
+static inline g2c_q g2c_q_set_f0(g2c_q q, float x) { /* movss reg,reg: only element 0 */
   q.f[0] = x;
   return q;
 }
@@ -478,7 +478,7 @@ static inline g2c_q g2c_packuswb(g2c_q a, g2c_q b) { /* vpackuswb a, b */
   }
   return r;
 }
-/* desplazamientos con inmediato (vpslld & co.): cuentas fuera de rango como en x86 */
+/* shifts by an immediate (vpslld & co.): out-of-range counts as in x86 */
 static inline g2c_q g2c_pw_sll(g2c_q a, unsigned n) {
   g2c_q r;
   for (int i = 0; i < 4; i++)

@@ -2,12 +2,9 @@
  * @file CBackend.cpp
  * goal2c: goalc's IR -> C. See CBackend.h. From jak-vita (ISC), by Diego and contributors.
  *
- * Original notes (Spanish):
- *
- * La semántica de cada instrucción replica la del backend x86 de goalc (IR.cpp), que es
- * la referencia con la que se valida (test/goal2c). Donde x86 tiene comportamiento que en C
- * sería indefinido (división por cero, float fuera de rango, desplazamientos >= 64), se usan
- * helpers de goal2c_rt.h.
+ * Each instruction follows the semantics of goalc's backend (IR.cpp), the reference it's
+ * validated against (test/goal2c). Where that backend does something that would be undefined in
+ * C (division by zero, out-of-range floats, shifts >= 64), the C uses goal2c_rt.h's helpers.
  */
 #include "CBackend.h"
 
@@ -47,7 +44,7 @@ SpecialRegs special_regs(emitter::InstructionSet isa) {
 }
 
 std::string escape_c_comment(std::string s) {
-  // ni "*/" (cerraría el comentario) ni "/*" (gcc avisa de comentario anidado)
+  // neither "*/" (it would end the comment) nor "/*" (gcc warns about nested comments)
   for (const char* bad : {"*/", "/*"}) {
     size_t pos = 0;
     while ((pos = s.find(bad, pos)) != std::string::npos) {
@@ -95,9 +92,9 @@ CFunctionWriter::CFunctionWriter(const FunctionEnv* env, FileState* file)
 }
 
 void CFunctionWriter::check_constraints() const {
-  // Los registros con significado propio (pp, rsp, r14, r15) solo se reconocen si la restricción
-  // es "en toda la función" (rlet / self). Una restricción puntual a uno de ellos dejaría una
-  // variable C normal (a cero) donde GOAL lee el registro: mejor no traducir la función.
+  // The registers with a meaning of their own (pp, sp, st, off) are only recognized when the
+  // constraint covers the whole function (rlet / self). A constraint at one instruction would
+  // leave a plain C variable (zero) where GOAL reads the register: better not to translate it.
   for (auto& c : const_cast<FunctionEnv*>(m_env)->constraints()) {
     auto r = c.desired_register;
     auto sr = special_regs(m_file->isa);
@@ -134,7 +131,7 @@ std::string CFunctionWriter::ctype(const RegVal* rv) const {
     case RegClass::VECTOR_FLOAT:
       return "g2c_q";
     default:
-      unsupported("clase de registro inválida");
+      unsupported("invalid register class");
   }
 }
 
@@ -147,32 +144,32 @@ std::string CFunctionWriter::var(const RegVal* rv) {
     }
   }
   if (constraint.has_value()) {
-    // En C una variable rlet es una variable más: el registro concreto da igual. Salvo los
-    // registros con significado propio en GOAL, cuyo valor no existe en el C.
+    // In C an rlet variable is just a variable: which register doesn't matter. Except for the
+    // registers with a meaning of their own in GOAL, whose value doesn't exist in the C.
     auto reg = *constraint;
     auto sr = special_regs(m_file->isa);
     if (reg == sr.pp) {
-      // r13 = pp, el proceso actual (with-pp, y self en los behaviors). En C es la variable
-      // global G2C_PP del runtime: leerla y escribirla es leer y escribir el registro.
+      // pp, the current process (with-pp, and self in behaviors). In C it's the runtime's
+      // G2C_PP: reading and writing it reads and writes the register.
       if (!is_gpr(rv)) {
-        unsupported("pp en un registro que no es GPR");
+        unsupported("pp in a register that isn't a GPR");
       }
       return "G2C_PP";
     }
-    // rsp, r14 (st) y r15 (base): GOAL solo los LEE (comprobar la pila en suspend, with-sp,
-    // calcular direcciones). En C son expresiones de solo lectura: si algún código intentara
-    // escribirlas, su C no compilaría y se vería enseguida.
+    // sp, st and off (the base): GOAL only READS them (the stack check in suspend, with-sp,
+    // address math). In C they're read-only expressions: code that wrote them wouldn't compile,
+    // which would show right away.
     if (!is_gpr(rv)) {
-      unsupported("rsp/r14/r15 en un registro que no es GPR");
+      unsupported("sp/st/off in a register that isn't a GPR");
     }
     if (reg == sr.sp) {
-      return "G2C_SP_REG";  // marco de C actual: está en la misma pila que el proceso
+      return "G2C_SP_REG";  // the current C frame: on the same stack as the process
     }
     if (reg == sr.off) {
-      return "G2C_BASE_REG";  // base de la memoria GOAL
+      return "G2C_BASE_REG";  // the base of GOAL memory
     }
     if (reg == sr.st) {
-      return "((g2c_gpr)" + symbol("#f") + ")";  // tabla de símbolos: #f está en su inicio
+      return "((g2c_gpr)" + symbol("#f") + ")";  // the symbol table: #f is at its start
     }
     // any other special register (arm64: exec-off, lr) has no C meaning
     if (emitter::reg_info(m_file->isa).get_info(reg).special) {
@@ -182,9 +179,9 @@ std::string CFunctionWriter::var(const RegVal* rv) {
   }
   auto id = rv->ireg().id;
   if (rv->forced_on_stack()) {
-    // (& var): en goalc vive siempre en un hueco de la pila y se lee/escribe ahí. En C es una
-    // variable local cuya dirección escapa (ver finish), así que el compilador la mantiene en
-    // memoria y la relee tras cualquier escritura a través de un puntero o llamada.
+    // (& var): in goalc it always lives in a stack slot and is read and written there. In C it's
+    // a local whose address escapes (see finish), so the compiler keeps it in memory and reads
+    // it again after any write through a pointer or any call.
     m_addr_taken.insert(id);
   }
   auto t = ctype(rv);
@@ -232,11 +229,11 @@ std::string CFunctionWriter::symbol(const std::string& name) {
 std::string CFunctionWriter::static_addr(const StaticObject* obj) {
   auto it = m_file->static_idx.find(obj);
   if (it == m_file->static_idx.end()) {
-    unsupported("objeto estático que no pertenece al fichero");
+    unsupported("static object that doesn't belong to the file");
   }
   m_file->used_statics.insert(it->second);
-  // el runtime da el comienzo del objeto; goalc apunta a start + get_addr_offset()
-  // (p. ej. +4 en los basic, detrás de la etiqueta de tipo)
+  // the runtime gives the object's start; goalc points at start + get_addr_offset()
+  // (e.g. +4 for a basic, after its type tag)
   auto off = obj->get_addr_offset();
   return fmt::format("(g2c_gpr)(g2c_static[{}] + {}u) /* {} */", it->second, off,
                      escape_c_comment(obj->print()));
@@ -251,8 +248,8 @@ std::string CFunctionWriter::function_addr(const FunctionEnv* fe) {
   } else {
     idx = it->second;
   }
-  // como un estático: el runtime da su dirección en el objeto cargado (en la Vita el cargador
-  // deja ahí el puntero C nativo; en el modo mixto es el código x86, parcheado si se traduce)
+  // like a static: the runtime gives its address in the loaded object (on the Vita the loader
+  // puts the native C pointer there; in mixed mode it's goalc's code, patched if translated)
   return fmt::format("(g2c_gpr)g2c_fn[{}]", idx);
 }
 
@@ -280,8 +277,8 @@ bool CFunctionWriter::has_q_signature() const {
 
 std::string CFunctionWriter::stack_addr(int slot) {
   m_uses_stack = true;
-  // goalc x86: rsp + 8 * slot - r15. Aquí el área de pila es un array local alineado a 16 (como
-  // la pila de goalc), y la dirección GOAL es su dirección real menos la base.
+  // goalc: sp + 8 * slot - off. Here the stack area is a local array aligned to 16 (like
+  // goalc's stack), and its GOAL address is its real address minus the base.
   return fmt::format("(g2c_gpr)((uintptr_t)(g2c_stk + {}) - (uintptr_t)g2c_mem)", slot * 8);
 }
 
@@ -305,34 +302,34 @@ void CFunctionWriter::reg_set(const RegVal* dest, const RegVal* src) {
   } else if (is_float(dest) && is_float(src)) {
     line(fmt::format("{} = {};", d, s));
   } else if (is_float(dest) && is_gpr(src)) {
-    // movd xmm, r32: toma los 32 bits bajos
+    // movd xmm, r32: takes the low 32 bits
     line(fmt::format("{} = g2c_bits_to_f((uint32_t){});", d, s));
   } else if (is_gpr(dest) && is_float(src)) {
-    // movd r32, xmm + movsx: goalc extiende el signo (como mfc1 en la PS2)
+    // movd r32, xmm + movsx: goalc sign-extends (like mfc1 on the PS2)
     line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)(int32_t)g2c_f_to_bits({});", d, s));
   } else if (is_q(dest) && is_q(src)) {
     line(fmt::format("{} = {};", d, s));
   } else if (is_float(dest) && is_q(src)) {
-    // movss reg, reg: el elemento 0
+    // movss reg, reg: element 0
     line(fmt::format("{} = {}.f[0];", d, s));
   } else if (is_q(dest) && is_float(src)) {
-    // movss reg, reg: solo el elemento 0, el resto de dest se conserva
+    // movss reg, reg: only element 0, the rest of dest is kept
     line(fmt::format("{} = g2c_q_set_f0({}, {});", d, d, s));
   } else if (is_q(dest) && is_gpr(src)) {
-    // movq xmm, r64: 64 bits bajos, la parte alta a cero
+    // movq xmm, r64: the low 64 bits, the upper half zeroed
     line(fmt::format("{} = g2c_q_from_gpr({});", d, s));
   } else if (is_gpr(dest) && is_q(src)) {
-    // movq r64, xmm: 64 bits bajos
+    // movq r64, xmm: the low 64 bits
     line(fmt::format("{} = (g2c_gpr){}.d[0];", d, s));
   } else {
-    unsupported("reg_set entre clases no soportadas");
+    unsupported("reg_set between unsupported classes");
   }
 }
 
 std::string CFunctionWriter::finish(const std::string& c_name) {
-  // Firma: los parámetros y el retorno de 128 bits (en goalc x86 van en xmm1..xmm8 y xmm0)
-  // son g2c_q por valor; el resto, g2c_gpr. Un float como parámetro viaja en un GPR (como en
-  // GOAL), así que un registro FLOAT como parámetro no debería aparecer.
+  // Signature: 128-bit parameters and return (xmm1..xmm8 and xmm0 in goalc x86, v1..v8 and v0
+  // on arm64) are g2c_q by value; the rest are g2c_gpr. A float parameter travels in a GPR (as
+  // in GOAL), so a FLOAT register as a parameter shouldn't appear.
   param_is_q.clear();
   for (auto* p : params) {
     if (is_q(p)) {
@@ -340,15 +337,15 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
     } else if (is_gpr(p)) {
       param_is_q.push_back(false);
     } else {
-      unsupported("parámetro que no es GPR ni de 128 bits");
+      unsupported("parameter that is neither a GPR nor 128 bits");
     }
   }
   ret_is_q = return_reg && is_q(return_reg);
   if (return_reg && !ret_is_q && !is_gpr(return_reg)) {
-    unsupported("retorno que no es GPR ni de 128 bits");
+    unsupported("return that is neither a GPR nor 128 bits");
   }
   std::string out;
-  // static: cada fichero solo exporta su tabla de funciones y su función de enlace
+  // static: each file only exports its function table and its link function
   out += fmt::format("static {} {}(", ret_is_q ? "g2c_q" : "g2c_gpr", c_name);
   for (size_t i = 0; i < params.size(); i++) {
     out += fmt::format("{}{} a{}", i ? ", " : "", param_is_q[i] ? "g2c_q" : "g2c_gpr", i);
@@ -361,17 +358,17 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
   if (m_uses_stack) {
     int bytes = std::max(16, m_env->stack_slots_used_for_stack_vars() * 8);
     out += fmt::format("  uint8_t g2c_stk[{}] __attribute__((aligned(16)));\n", bytes);
-    // El C solo usa la dirección de g2c_stk convertida a entero; sin esto el compilador puede
-    // no reservarle sitio real en el marco y las llamadas lo machacan. El asm vacío hace que
-    // la dirección escape: el array existe toda la función y cualquier llamada puede tocarlo.
+    // The C only uses g2c_stk's address as an integer; without this the compiler may not give
+    // it real room in the frame, and calls overwrite it. The empty asm makes the address
+    // escape: the array exists for the whole function and any call may touch it.
     out += "  __asm__ volatile(\"\" : : \"r\"(g2c_stk) : \"memory\");\n";
   }
-  // declaraciones (todas al principio: los goto no pueden saltarse inicializaciones)
+  // declarations (all at the start: a goto can't jump over an initialization)
   for (auto& [id, t] : m_vars) {
     out += fmt::format("  {} {}{} = {};\n", t, var_prefix(t), id, t == "g2c_q" ? "{{0}}" : "0");
   }
   for (int id : m_addr_taken) {
-    // la dirección escapa: vive en memoria toda la función (ver var())
+    // the address escapes: it lives in memory for the whole function (see var())
     out += fmt::format("  __asm__ volatile(\"\" : : \"r\"(&{}{}) : \"memory\");\n",
                        var_prefix(m_vars.at(id)), id);
   }
@@ -382,7 +379,7 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
   int last_ir = -1;
   for (auto& [ir_idx, text] : m_body) {
     if (ir_idx != last_ir) {
-      // marcador de comienzo de instrucción: etiqueta (si es destino) y el IR como comentario
+      // start of an instruction: a label (if it's a target) and the IR as a comment
       if (m_label_targets.count(ir_idx)) {
         out += fmt::format("L{}:;\n", ir_idx);
       }
@@ -393,11 +390,11 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
       out += "  " + text + "\n";
     }
   }
-  // destino = fin de la función (índice == número de instrucciones)
+  // target = the end of the function (index == number of instructions)
   int end_idx = (int)m_env->code().size();
   for (int target : m_label_targets) {
     if (target > end_idx) {
-      unsupported(fmt::format("etiqueta fuera de la función ({})", target));
+      unsupported(fmt::format("label outside the function ({})", target));
     }
   }
   if (m_label_targets.count(end_idx)) {
@@ -413,14 +410,14 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
 }
 
 ///////////////////////////
-// fichero completo
+// whole file
 ///////////////////////////
 
 std::string function_goal_name(FunctionEnv* fe) {
   if (fe->method_of_type_name != "#f" && fe->method_id.has_value()) {
     return fmt::format("(method {} {})", *fe->method_id, fe->method_of_type_name);
   }
-  // deftype crea el inspect con este nombre y lo instala como método GOAL_INSPECT_METHOD
+  // deftype creates the inspect method with this name and installs it as GOAL_INSPECT_METHOD
   const std::string auto_inspect = "autogenerated-inspect-method-of-";
   if (fe->name().rfind(auto_inspect, 0) == 0) {
     return fmt::format("(method {} {})", GOAL_INSPECT_METHOD,
@@ -464,9 +461,9 @@ TranslatedFunction translate_function(FunctionEnv* fe,
 }
 
 /*!
- * Envoltorio con firma uniforme para las funciones con argumentos o retorno de 128 bits, para
- * el runtime de PC (x86 -> C): recibe los 8 GPR y los 8 xmm de argumentos de GOAL en arrays
- * y deja el retorno de 128 bits en *qr. En la Vita no se usa (la llamada es directa).
+ * A wrapper with one signature for the functions with 128-bit arguments or return, for desktop
+ * mixed mode (GOAL -> C): takes GOAL's 8 GPR and 8 vector arguments in arrays and leaves the
+ * 128-bit return in *qr. Not used on the Vita (the call is direct).
  */
 std::string q_wrapper(const std::string& c_name, const TranslatedFunction& tf) {
   std::string call = c_name + "(";
@@ -517,7 +514,7 @@ FileResult emit_file(FileEnv* env,
   for (auto& fe_ptr : env->functions()) {
     FunctionEnv* fe = fe_ptr.get();
     if (fe == top) {
-      continue;  // el código top-level del fichero se queda en el runtime por ahora
+      continue;  // the file's top level stays in goalc's code for now
     }
     auto goal_name = function_goal_name(fe);
     auto c_name = mangle(goal_name);
@@ -535,8 +532,8 @@ FileResult emit_file(FileEnv* env,
       if (tf.has_q) {
         functions += q_wrapper(c_name, tf);
       } else if (nargs > 6) {
-        // desde x86 solo hay trampolín directo para 6 argumentos; con más, el runtime de PC
-        // pasa los 8 registros GOAL en un array
+        // jak-vita's x86 trampoline passes 6 arguments directly; with more, the desktop
+        // runtime passes GOAL's 8 registers in an array
         functions += fmt::format("static g2c_gpr {}__arr(const uint64_t* a) {{\n  return {}(",
                                  c_name, c_name);
         for (int i = 0; i < nargs; i++) {
@@ -554,40 +551,40 @@ FileResult emit_file(FileEnv* env,
     } catch (Unsupported& e) {
       state = state_backup;
       result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
-      functions += fmt::format("/* NO TRADUCIDA: {} -- {} */\n\n", escape_c_comment(goal_name),
+      functions += fmt::format("/* NOT TRANSLATED: {} -- {} */\n\n", escape_c_comment(goal_name),
                                escape_c_comment(e.what()));
     }
   }
 
-  // tamaños de segmento del objeto generado. Cabecera v3 (generate_header_v3): "GOAL",
-  // u16 major, u16 minor, u32 versión, u32 nº segmentos, link_seg[3]{offset,size} y
-  // code_seg[3]{offset,size}: el size del segmento seg está en 40 + 8 * seg + 4.
+  // segment sizes of the generated object. v3 header (generate_header_v3): "GOAL",
+  // u16 major, u16 minor, u32 version, u32 segment count, link_seg[3]{offset,size} and
+  // code_seg[3]{offset,size}: segment seg's size is at 40 + 8 * seg + 4.
   u32 seg_sizes[3] = {0, 0, 0};
   if (object_data.size() >= 64 && memcmp(object_data.data(), "GOAL", 4) == 0) {
     for (int seg = 0; seg < 3; seg++) {
       memcpy(&seg_sizes[seg], object_data.data() + 40 + 8 * seg + 4, 4);
     }
   } else {
-    throw std::runtime_error("goal2c: objeto generado sin cabecera v3");
+    throw std::runtime_error("goal2c: generated object without a v3 header");
   }
 
   auto file_c = mangle(obj_name);
   std::string out;
   out += fmt::format("/* Generated by goal2c from {}. Do not edit. */\n", obj_name);
   out += "#include \"goal2c_rt.h\"\n\n";
-  // el IR de goalc deja registros que se escriben y no se leen: no es un error aquí
+  // goalc's IR leaves registers that are written and never read: not an error here
   out += "#pragma GCC diagnostic ignored \"-Wunused-but-set-variable\"\n";
   out += "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n\n";
-  // tabla de símbolos: nombre -> dirección GOAL, rellenada al enlazar
+  // symbol table: name -> GOAL address, filled in when linking
   std::vector<std::string> sym_names(state.symbols.size());
   for (auto& [name, idx] : state.symbols) {
     sym_names.at(idx) = name;
   }
   out += fmt::format("static uint32_t g2c_sym[{}];\n", std::max<size_t>(1, sym_names.size()));
-  // estáticos: índice = posición en FileEnv::statics()
+  // statics: index = position in FileEnv::statics()
   out +=
       fmt::format("static uint32_t g2c_static[{}];\n", std::max<size_t>(1, env->statics().size()));
-  // objetos función del fichero cuya dirección se usa (lambdas): índice -> dirección GOAL
+  // the file's function objects whose address is used (lambdas): index -> GOAL address
   out +=
       fmt::format("static uint32_t g2c_fn[{}];\n", std::max<size_t>(1, state.func_addr_idx.size()));
   out += fmt::format("void {}_link(void) {{\n", file_c);
@@ -599,7 +596,7 @@ FileResult emit_file(FileEnv* env,
     auto it = statics.find(obj);
     if (it == statics.end() || it->second.second < 0) {
       throw std::runtime_error(
-          fmt::format("goal2c: no se conoce la ubicación del estático {} de {}", i, obj_name));
+          fmt::format("goal2c: unknown location of static {} of {}", i, obj_name));
     }
     out += fmt::format("  g2c_static[{}] = g2c_rt_static(\"{}\", {}, {});\n", i, obj_name,
                        it->second.first, it->second.second);
@@ -607,8 +604,8 @@ FileResult emit_file(FileEnv* env,
   for (auto& [fe, idx] : state.func_addr_idx) {
     auto it = func_locs.find(fe);
     if (it == func_locs.end() || it->second.offset < 0) {
-      throw std::runtime_error(fmt::format(
-          "goal2c: no se conoce la ubicación de la función {} de {}", fe->name(), obj_name));
+      throw std::runtime_error(
+          fmt::format("goal2c: unknown location of function {} of {}", fe->name(), obj_name));
     }
     out += fmt::format("  g2c_fn[{}] = g2c_rt_static(\"{}\", {}, {}); /* {} */\n", idx, obj_name,
                        it->second.seg, it->second.offset, escape_c_comment(fe->name()));
@@ -617,7 +614,7 @@ FileResult emit_file(FileEnv* env,
   out += functions;
   out += fmt::format("const g2c_func_entry {}_funcs[] = {{\n", file_c);
   for (auto& e : table) {
-    // {nombre, fn, nargs, fn_arr, fn_q, flags, seg, offset, length}
+    // {name, fn, nargs, fn_arr, fn_q, flags, seg, offset, length}
     out += fmt::format(
         "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
         (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
@@ -642,14 +639,14 @@ using goal2c::unsupported;
 
 void IR::do_codegen_c(CFunctionWriter& w) {
   (void)w;
-  unsupported("instrucción IR no soportada: " + print());
+  unsupported("unsupported IR instruction: " + print());
 }
 
 void IR_ValueReset::do_codegen_c(CFunctionWriter& w) {
-  // En la primera instrucción marca los parámetros (en orden). Después no genera código.
+  // At the first instruction it marks the parameters (in order). After that it emits nothing.
   if (w.current_ir == 0) {
     for (auto* rv : m_args) {
-      // self de los behaviors va en la lista pero no es un argumento: llega en r13 (pp)
+      // a behavior's self is in the list but isn't an argument: it comes in pp
       if (w.is_pp(rv)) {
         continue;
       }
@@ -668,7 +665,7 @@ void IR_Nop::do_codegen_c(CFunctionWriter& w) {
 
 void IR_LoadConstant64::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
-    unsupported("load-constant a registro no GPR");
+    unsupported("load-constant to a register that isn't a GPR");
   }
   w.line(fmt::format("{} = (g2c_gpr){};", w.var(m_dest), goal2c::hex64(m_value)));
 }
@@ -678,18 +675,18 @@ void IR_LoadSymbolPointer::do_codegen_c(CFunctionWriter& w) {
   if (w.is_gpr(m_dest)) {
     w.line(fmt::format("{} = {};", w.var(m_dest), sym));
   } else if (w.is_float(m_dest)) {
-    // goalc x86 (solo #f): movq xmm, s7 -> los 32 bits bajos como float
+    // goalc x86 (#f only): movq xmm, s7 -> the low 32 bits as a float
     w.line(fmt::format("{} = g2c_bits_to_f((uint32_t){});", w.var(m_dest), sym));
   } else if (w.is_q(m_dest)) {
     w.line(fmt::format("{} = g2c_q_from_gpr({});", w.var(m_dest), sym));
   } else {
-    unsupported("puntero a símbolo en registro de clase desconocida");
+    unsupported("symbol pointer in a register of unknown class");
   }
 }
 
 void IR_GetSymbolValue::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
-    unsupported("valor de símbolo a registro no GPR");
+    unsupported("symbol value to a register that isn't a GPR");
   }
   auto sym = w.symbol(m_src->name());
   if (m_sext) {
@@ -701,7 +698,7 @@ void IR_GetSymbolValue::do_codegen_c(CFunctionWriter& w) {
 
 void IR_SetSymbolValue::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_src)) {
-    unsupported("set! de símbolo desde registro no GPR");
+    unsupported("set! of a symbol from a register that isn't a GPR");
   }
   w.line(fmt::format("g2c_st_u32({}, (uint32_t){});", w.symbol(m_dest->name()), w.var(m_src)));
 }
@@ -712,7 +709,7 @@ void IR_RegSet::do_codegen_c(CFunctionWriter& w) {
 
 void IR_Return::do_codegen_c(CFunctionWriter& w) {
   if (w.return_reg && w.return_reg->ireg().id != m_return_reg->ireg().id) {
-    unsupported("varios registros de retorno distintos");
+    unsupported("several different return registers");
   }
   w.return_reg = m_return_reg;
   if (m_value->ireg().id != m_return_reg->ireg().id) {
@@ -732,7 +729,7 @@ void IR_ConditionalBranch::do_codegen_c(CFunctionWriter& w) {
   std::string cond;
   if (condition.is_float) {
     if (condition.is_signed) {
-      unsupported("comparación de float con signo (no la genera goalc)");
+      unsupported("signed float comparison (goalc doesn't generate it)");
     }
     const char* macro = nullptr;
     switch (condition.kind) {
@@ -755,7 +752,7 @@ void IR_ConditionalBranch::do_codegen_c(CFunctionWriter& w) {
         macro = "G2C_FGE";
         break;
       default:
-        unsupported("condición inválida");
+        unsupported("invalid condition");
     }
     cond = fmt::format("{}({}, {})", macro, a, b);
   } else {
@@ -780,7 +777,7 @@ void IR_ConditionalBranch::do_codegen_c(CFunctionWriter& w) {
         op = ">=";
         break;
       default:
-        unsupported("condición inválida");
+        unsupported("invalid condition");
     }
     if (condition.is_signed) {
       cond = fmt::format("(g2c_sgpr){} {} (g2c_sgpr){}", a, op, b);
@@ -823,7 +820,7 @@ void IR_IntegerMath::do_codegen_c(CFunctionWriter& w) {
       w.line(fmt::format("{} = (g2c_gpr)((g2c_sgpr){} >> ({} & G2C_SHIFT_MASK));", d, d,
                          (int)m_shift_amount));
       break;
-    // x86 enmascara la cuenta de desplazamiento a 6 bits
+    // the shift count is masked to 6 bits, as goalc's backends do
     case IntegerMathKind::SHLV_64:
       w.line(fmt::format("{} = {} << ({} & G2C_SHIFT_MASK);", d, d, arg()));
       break;
@@ -834,7 +831,7 @@ void IR_IntegerMath::do_codegen_c(CFunctionWriter& w) {
       w.line(fmt::format("{} = (g2c_gpr)((g2c_sgpr){} >> ({} & G2C_SHIFT_MASK));", d, d, arg()));
       break;
     case IntegerMathKind::IMUL_32:
-      // multiplicación de 32 bits; la PS2 extiende el signo del resultado
+      // 32-bit multiply; the PS2 sign-extends the result
       w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)(int32_t)((uint32_t){} * (uint32_t){});", d, d,
                          arg()));
       break;
@@ -849,7 +846,7 @@ void IR_IntegerMath::do_codegen_c(CFunctionWriter& w) {
       w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)g2c_imod32((int32_t){}, (int32_t){});", d, d,
                          arg()));
       break;
-    // goalc extiende el signo también en la división sin signo (como PCSX2)
+    // goalc sign-extends unsigned division too (like PCSX2)
     case IntegerMathKind::UDIV_32:
       w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)(int32_t)g2c_udiv32((uint32_t){}, (uint32_t){});",
                          d, d, arg()));
@@ -859,7 +856,7 @@ void IR_IntegerMath::do_codegen_c(CFunctionWriter& w) {
                          d, d, arg()));
       break;
     default:
-      unsupported("operación entera desconocida");
+      unsupported("unknown integer operation");
   }
 }
 
@@ -890,34 +887,34 @@ void IR_FloatMath::do_codegen_c(CFunctionWriter& w) {
       w.line(fmt::format("{} = __builtin_sqrtf({});", d, a));
       break;
     default:
-      unsupported("operación float desconocida");
+      unsupported("unknown float operation");
   }
 }
 
 void IR_FloatToInt::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest) || !w.is_float(m_src)) {
-    unsupported("float->int con clases inesperadas");
+    unsupported("float->int with unexpected classes");
   }
   w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)g2c_f2i({});", w.var(m_dest), w.var(m_src)));
 }
 
 void IR_IntToFloat::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_float(m_dest) || !w.is_gpr(m_src)) {
-    unsupported("int->float con clases inesperadas");
+    unsupported("int->float with unexpected classes");
   }
-  // cvtsi2ss con origen de 32 bits
+  // cvtsi2ss from 32 bits
   w.line(fmt::format("{} = (float)(int32_t){};", w.var(m_dest), w.var(m_src)));
 }
 
 void IR_StaticVarLoad::do_codegen_c(CFunctionWriter& w) {
   if (w.is_q(m_dest)) {
-    // goalc x86: loadvf_rip enlazado al comienzo del estático (16 bytes)
+    // goalc x86: loadvf_rip linked to the start of the static (16 bytes)
     w.line(fmt::format("{} = g2c_ld_q({});", w.var(m_dest), w.static_addr(m_src)));
     return;
   }
   auto* sf = dynamic_cast<const StaticFloat*>(m_src);
   if (!sf || !w.is_float(m_dest)) {
-    unsupported("carga estática que no es un float");
+    unsupported("static load that isn't a float");
   }
   u32 bits;
   memcpy(&bits, &sf->value, 4);
@@ -943,7 +940,7 @@ void IR_LoadConstOffset::do_codegen_c(CFunctionWriter& w) {
         fn = "g2c_ld_u64";
         break;
       default:
-        unsupported("load de tamaño no soportado");
+        unsupported("load of unsupported size");
     }
     if (m_info.sign_extend) {
       w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr){}({});", d, fn, addr));
@@ -956,7 +953,7 @@ void IR_LoadConstOffset::do_codegen_c(CFunctionWriter& w) {
   } else if (w.is_q(m_dest) && m_info.size == 16 && !m_info.sign_extend) {
     w.line(fmt::format("{} = g2c_ld_q({});", d, addr));
   } else {
-    unsupported("load a registro no soportado");
+    unsupported("load to an unsupported register");
   }
 }
 
@@ -978,46 +975,46 @@ void IR_StoreConstOffset::do_codegen_c(CFunctionWriter& w) {
         w.line(fmt::format("g2c_st_u64({}, (uint64_t){});", addr, v));
         break;
       default:
-        unsupported("store de tamaño no soportado");
+        unsupported("store of unsupported size");
     }
   } else if (w.is_float(m_value) && m_size == 4) {
     w.line(fmt::format("g2c_st_f32({}, {});", addr, v));
   } else if (w.is_q(m_value) && m_size == 16) {
     w.line(fmt::format("g2c_st_q({}, {});", addr, v));
   } else {
-    unsupported("store desde registro no soportado");
+    unsupported("store from an unsupported register");
   }
 }
 
 void IR_StaticVarAddr::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
-    unsupported("dirección estática a registro no GPR");
+    unsupported("static address to a register that isn't a GPR");
   }
   w.line(fmt::format("{} = {};", w.var(m_dest), w.static_addr(m_src)));
 }
 
 void IR_FunctionCall::do_codegen_c(CFunctionWriter& w) {
-  // goalc x86: add freg, r15; call freg. En goal2c se usa G2C_CALLn (goal2c_rt.h): en la
-  // Vita lee el puntero C nativo del objeto función (G2C_NATIVE_FN) y llama con la aridad
-  // del llamante, como en GOAL (los argumentos sobrantes se ignoran; con AAPCS y SysV el
-  // llamante limpia la pila). En el modo mixto de PC pasa por el runtime.
+  // goalc: add freg, off; call freg. goal2c uses G2C_CALLn (goal2c_rt.h): on the Vita it reads
+  // the native C pointer of the function object (G2C_NATIVE_FN) and calls with the caller's
+  // arity, as GOAL does (extra arguments are ignored; with AAPCS and SysV the caller cleans the
+  // stack). In desktop mixed mode it goes through the runtime.
   if (!w.is_gpr(m_func)) {
-    unsupported("llamada con la función en un registro no GPR");
+    unsupported("call with the function in a register that isn't a GPR");
   }
   if (m_args.size() > 8) {
-    unsupported("llamada con más de 8 argumentos");
+    unsupported("call with more than 8 arguments");
   }
   bool any_q = w.is_q(m_ret);
   for (auto* a : m_args) {
     if (w.is_q(a)) {
       any_q = true;
     } else if (!w.is_gpr(a)) {
-      unsupported("llamada con argumento que no es GPR ni de 128 bits");
+      unsupported("call with an argument that is neither a GPR nor 128 bits");
     }
   }
   if (!any_q) {
     if (!w.is_gpr(m_ret)) {
-      unsupported("llamada con retorno que no es GPR ni de 128 bits");
+      unsupported("call with a return that is neither a GPR nor 128 bits");
     }
     std::string args = w.var(m_func);
     for (auto* a : m_args) {
@@ -1027,13 +1024,13 @@ void IR_FunctionCall::do_codegen_c(CFunctionWriter& w) {
     return;
   }
 
-  // Con argumentos o retorno de 128 bits (goalc x86: xmm1..xmm8 por orden de aparición entre
-  // los de 128 bits, retorno en xmm0). En la Vita: llamada directa con la firma exacta, como
-  // la que tiene la función C llamada (los g2c_q van por valor). En el modo mixto: el runtime
-  // carga los xmm (g2c_host_call_q).
+  // With 128-bit arguments or return (goalc x86: xmm1..xmm8 in order among the 128-bit ones,
+  // return in xmm0). On the Vita: a direct call with the exact signature of the C function
+  // called (g2c_q by value). In mixed mode: the runtime loads the vector registers
+  // (g2c_host_call_q).
   bool ret_q = w.is_q(m_ret);
   if (!ret_q && !w.is_gpr(m_ret)) {
-    unsupported("llamada con retorno que no es GPR ni de 128 bits");
+    unsupported("call with a return that is neither a GPR nor 128 bits");
   }
   std::string sig, args, gprs, qs;
   for (size_t i = 0; i < m_args.size(); i++) {
@@ -1050,7 +1047,7 @@ void IR_FunctionCall::do_codegen_c(CFunctionWriter& w) {
   if (gprs.empty()) {
     gprs = "0";
   }
-  // sin argumentos de 128 bits: puntero nulo (el runtime pone los xmm a cero)
+  // no 128-bit arguments: a null pointer (the runtime zeroes the vector registers)
   std::string qarr = qs.empty() ? "0" : fmt::format("(const g2c_q[8]){{{}}}", qs);
   auto ret = w.var(m_ret);
   w.line("#ifdef G2C_PC_MIXED");
@@ -1072,25 +1069,25 @@ void IR_FunctionCall::do_codegen_c(CFunctionWriter& w) {
 }
 
 void IR_FunctionAddr::do_codegen_c(CFunctionWriter& w) {
-  // goalc x86: lea rip-relativo al objeto función (otra función del mismo fichero) - r15
+  // goalc x86: rip-relative lea of the function object (another function of the file) - r15
   if (!w.is_gpr(m_dest)) {
-    unsupported("dirección de función a registro no GPR");
+    unsupported("function address to a register that isn't a GPR");
   }
   w.line(fmt::format("{} = {};", w.var(m_dest), w.function_addr(m_src)));
 }
 
 void IR_RegValAddr::do_codegen_c(CFunctionWriter& w) {
-  // goalc x86: lea dst, [rsp + hueco de la variable]; sub dst, r15. Aquí la variable es una
-  // local de C con la dirección expuesta (ver CFunctionWriter::var).
+  // goalc x86: lea dst, [rsp + the variable's slot]; sub dst, r15. Here the variable is a C
+  // local with its address exposed (see CFunctionWriter::var).
   if (!w.is_gpr(m_dest)) {
-    unsupported("dirección de variable a registro no GPR");
+    unsupported("variable address to a register that isn't a GPR");
   }
   auto src = w.var(m_src);
   w.line(fmt::format("{} = (g2c_gpr)((uintptr_t)&{} - (uintptr_t)g2c_mem);", w.var(m_dest), src));
 }
 
 ///////////////////////////
-// vectores y enteros de 128 bits (ensamblador en línea de GOAL: .add.vf, .pextlw, ...)
+// vectors and 128-bit integers (GOAL inline assembly: .add.vf, .pextlw, ...)
 ///////////////////////////
 
 void IR_RegSetAsm::do_codegen_c(CFunctionWriter& w) {
@@ -1113,7 +1110,7 @@ void IR_AsmFWait::do_codegen_c(CFunctionWriter& w) {
 
 void IR_GetSymbolValueAsm::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
-    unsupported("valor de símbolo (asm) a registro no GPR");
+    unsupported("symbol value (asm) to a register that isn't a GPR");
   }
   auto sym = w.symbol(m_sym_name);
   if (m_sext) {
@@ -1126,7 +1123,7 @@ void IR_GetSymbolValueAsm::do_codegen_c(CFunctionWriter& w) {
 namespace {
 void need_q(CFunctionWriter& w, const RegVal* r, const char* what) {
   if (!w.is_q(r)) {
-    unsupported(std::string(what) + ": operando que no es de 128 bits");
+    unsupported(std::string(what) + ": operand that isn't 128 bits");
   }
 }
 }  // namespace
@@ -1159,7 +1156,7 @@ void IR_VFMath3Asm::do_codegen_c(CFunctionWriter& w) {
       fn = "g2c_qf_div";
       break;
     default:
-      unsupported("operación vf desconocida");
+      unsupported("unknown vf operation");
   }
   w.line(fmt::format("{} = {}({}, {});", w.var(m_dst), fn, w.var(m_src1), w.var(m_src2)));
 }
@@ -1197,7 +1194,7 @@ void IR_SplatVF::do_codegen_c(CFunctionWriter& w) {
       ctrl = 0b11111111;
       break;
     default:
-      unsupported("splat sin elemento");
+      unsupported("splat without an element");
   }
   w.line(fmt::format("{} = g2c_q_swizzle({}, 0x{:x}u);", w.var(m_dst), w.var(m_src), ctrl));
 }
@@ -1282,7 +1279,7 @@ void IR_Int128Math3Asm::do_codegen_c(CFunctionWriter& w) {
       fn = "g2c_paddb";
       break;
     default:
-      unsupported("operación int128 desconocida");
+      unsupported("unknown int128 operation");
   }
   w.line(fmt::format("{} = {}({}, {});", w.var(m_dst), fn, w.var(m_src1), w.var(m_src2)));
 }
@@ -1291,7 +1288,7 @@ void IR_Int128Math2Asm::do_codegen_c(CFunctionWriter& w) {
   need_q(w, m_dst, "int128");
   need_q(w, m_src, "int128");
   if (!m_imm.has_value()) {
-    unsupported("int128 sin inmediato");
+    unsupported("int128 without an immediate");
   }
   const char* fn = nullptr;
   switch (m_kind) {
@@ -1323,14 +1320,14 @@ void IR_Int128Math2Asm::do_codegen_c(CFunctionWriter& w) {
       fn = "g2c_pshufhw";
       break;
     default:
-      unsupported("operación int128 desconocida");
+      unsupported("unknown int128 operation");
   }
   w.line(fmt::format("{} = {}({}, {}u);", w.var(m_dst), fn, w.var(m_src), (unsigned)*m_imm));
 }
 
 void IR_GetStackAddr::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
-    unsupported("dirección de pila a registro no GPR");
+    unsupported("stack address to a register that isn't a GPR");
   }
   w.line(fmt::format("{} = {};", w.var(m_dest), w.stack_addr(m_slot)));
 }
