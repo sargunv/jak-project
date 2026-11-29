@@ -61,6 +61,9 @@
 #include <csignal>
 #include <dlfcn.h>
 #include <unistd.h>
+#ifndef __APPLE__
+#include <ucontext.h>
+#endif
 
 extern "C" {
 // GOAL -> C. Entered by `br x9` from an entry stub with x8 = C function, x10 = &g_pp.
