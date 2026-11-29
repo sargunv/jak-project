@@ -41,7 +41,9 @@ BIN = ROOT / "build" / "Release" / "bin"
 LIB = OUT / ("libgoal2c_jak1.dylib" if platform.system() == "Darwin" else "libgoal2c_jak1.so")
 FINGERPRINT = re.compile(r"\[fingerprint\] (\d+) ([0-9a-f]+) strict ([0-9a-f]+)")
 JUMP = re.compile(r"\[jump\] frame (\d+)")
-REPLACED = re.compile(r"\[goal2c\] ([^:]+): (\d+) functions in C .*?, (\d+) stay")
+REPLACED = re.compile(
+    r"\[goal2c\] ([^:]+): (\d+) functions in C .*?, (\d+) stay.*?\((\d+) write pp\)"
+)
 FATAL = re.compile(r"\[die\]|\[goal2c\] signal|Segmentation fault|SIGSEGV|unhandled exception")
 
 
@@ -61,10 +63,12 @@ def objects(selectors: list[str]) -> list[tuple[str, str]]:
 
 def translate(objs: list[tuple[str, str]]) -> bool:
     OUT.mkdir(parents=True, exist_ok=True)
+    # the library gets every .c here: start from the objects asked for
+    for pattern in ("*.c", "*.c.o", "*.c.mismatch"):
+        for old in OUT.glob(pattern):
+            old.unlink()
     forms = ["(mi)"]
     for obj, src in objs:
-        for old in (OUT / f"{obj}.c", OUT / f"{obj}.c.mismatch"):
-            old.unlink(missing_ok=True)
         forms.append(f'(asm-file "{src}" :goal2c "{OUT.relative_to(ROOT)}/{obj}.c")')
     cmd = [str(BIN / "goalc/goalc"), "-g", "jak1", "--proj-path", str(ROOT), "--disable-ansi"]
     cmd += ["-c", "(begin " + " ".join(forms) + ")"]
@@ -133,10 +137,12 @@ def frames(log: pathlib.Path) -> tuple[list[tuple[str, str]], int | None]:
     return fps, int(jump.group(1)) if jump else None
 
 
-def check(jump: str, seconds: float, timeout: float) -> bool:
+def check(jump: str, seconds: float, timeout: float, replay: str) -> bool:
     logs = OUT / "check"
     logs.mkdir(parents=True, exist_ok=True)
     common = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump}
+    if replay:
+        common["GOAL2C_REPLAY"] = str(pathlib.Path(replay).resolve())
     runs = {
         "goalc": logs / f"{jump}-goalc.log",
         "mixed": logs / f"{jump}-mixed.log",
@@ -172,11 +178,12 @@ def check(jump: str, seconds: float, timeout: float) -> bool:
             ok = False
     mixed_text = runs["mixed"].read_text(errors="replace")
     replaced = REPLACED.findall(mixed_text)
-    in_c = sum(int(n) for _, n, _ in replaced)
-    kept = sum(int(k) for _, _, k in replaced)
+    in_c = sum(int(n) for _, n, _, _ in replaced)
+    kept = sum(int(k) for _, _, k, _ in replaced)
+    pp = sum(int(w) for _, _, _, w in replaced)
     print(
         f"check: mixed mode ran {in_c} functions in C from {len(replaced)} objects; {kept} stayed"
-        " in goalc's code (debug segment, which loads only with -debug, or they write pp)"
+        f" in goalc's code: {pp} write pp, the rest are in the debug segment (-debug only)"
     )
     for warn in re.findall(r"\[goal2c\] .*differs from the translated one.*", mixed_text):
         print(f"  {warn}")
@@ -213,6 +220,11 @@ def main() -> int:
     ap.add_argument("--jump", default="beach-start", help="continue point (level-info.gc)")
     ap.add_argument("--seconds", type=float, default=60, help="game time to compare after it")
     ap.add_argument("--timeout", type=float, default=300, help="real seconds for the runs")
+    ap.add_argument(
+        "--replay",
+        default=str(ROOT / "vita/scripts/goal2c-route.txt"),
+        help="pad script played after the jump ('' for none: the player stands still)",
+    )
     args = ap.parse_args()
     if "translate" in args.steps:
         objs = objects(args.objs)
@@ -223,7 +235,7 @@ def main() -> int:
             return 1
     if "lib" in args.steps and not build_lib():
         return 1
-    if "check" in args.steps and not check(args.jump, args.seconds, args.timeout):
+    if "check" in args.steps and not check(args.jump, args.seconds, args.timeout, args.replay):
         return 1
     return 0
 

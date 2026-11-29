@@ -17,6 +17,10 @@ come after Jak 1.
   `goalc-test` passes there (1692 tests), and Jak 1's data builds from an ISO.
   `mise run desktop:smoke` boots Jak 1 without a display and starts play at a
   continue point in each of 13 levels, unattended.
+- goal2c, jak-vita's GOAL to C backend, is in goalc. On the desktop, Jak 1 runs
+  in mixed mode with engine/math, geometry, collide and camera in C (759
+  functions), and every frame matches goalc's code over a minute of play after a
+  level jump.
 - Nothing of the game runs on the Vita yet.
 
 ## Done
@@ -54,14 +58,40 @@ Desktop reference (macOS, arm64):
       2 isn't installed on this Mac (installing it needs an administrator), and
       jak-vita's mixed mode only builds for Linux x86-64 anyway
       (`__linux__ && __x86_64__`), so macOS x86-64 wouldn't run it.
-- [ ] Where mixed mode runs. Colima's Linux VM runs x86-64 containers here, but
-      through QEMU, since Rosetta for Linux also needs Rosetta 2: configuring
-      took about 3 minutes (75 s native) and the build managed 20 of its 1405
-      steps in a minute, so it was stopped. Options: install Rosetta 2, which
-      also gives Colima Rosetta for Linux; build on an x86-64 Linux machine; or
-      port jak-vita's call ramps and catch frames to goalc's arm64 backend and
-      run mixed mode natively, which also exercises an ABI closer to the Vita's
-      ARMv7.
+- [x] Where mixed mode runs: natively on arm64. jak-vita's call trampolines are
+      ported to goalc's arm64 backend (below), which also exercises an ABI
+      closer to the Vita's ARMv7. Colima's Linux VM would have run x86-64 only
+      through QEMU (Rosetta for Linux needs Rosetta 2): configuring took about 3
+      minutes (75 s native) and the build managed 20 of its 1405 steps in a
+      minute.
+
+Ahead-of-time backend (goal2c, from jak-vita):
+
+- [x] `(asm-file <src> :goal2c <out.c>)` translates a file's functions to C, and
+      writes goalc's object for it, which must match the game's.
+- [x] Register constraints checked against the backend that compiled the IR, so
+      goal2c runs from goalc's arm64 backend.
+- [x] `G2C_SEM_ARM64`: the C follows the edge cases of goalc's arm64 backend
+      (NaN compares, `fmin`/`fmax`, saturating float to int, remainder by zero).
+      The default stays goalc's x86 backend's, as in jak-vita.
+- [x] Mixed mode on arm64 (macOS; Linux arm64 should work, not tried): C entry
+      objects outside the heaps, GOAL to C and C to GOAL trampolines with
+      128-bit arguments, lambdas patched in place.
+- [x] Deterministic runs and frame fingerprints, level jumps, pad scripts:
+      `mise run desktop:goal2c`.
+- [x] engine/math (15 objects, 315 functions), engine/geometry, engine/collide
+      and engine/camera (62 objects, 1063 functions) in C, frames identical to
+      goalc's code at `beach-start`, `village1-hut`, `misty-start` and
+      `training-start`.
+- [ ] Functions that write pp (30 of those 1063: `suspend`, `with-proc`) in C:
+      port jak-vita's native `thread-suspend` (stack saved outside the process)
+      to arm64.
+- [ ] The rest of Jak 1. jak-vita has 9637 of 9648 functions in C on x86-64,
+      validated batch by batch with recorded play.
+- [ ] jak-vita's in-runtime case tests (`Goal2CTests`) in goalc-test.
+- [ ] A textual LLVM IR emitter beside the C one, for phase 0's comparison. The
+      hook is `IR::do_codegen_c`; a second emitter adds its own hook and reuses
+      the file walk and the runtime table (`goalc/c_backend/CBackend.h`).
 
 Phase 0 spikes:
 
@@ -139,6 +169,34 @@ before the runtime, the renderer's buffers and audio. Ways to make room, to
 weigh in phase 3: extended memory mode, a smaller GOAL memory (the PS2 retail
 console had 32 MB in all; 128 MB is the devkit size), DXT textures (decision 5),
 and dropping CPU copies of data once it's on the GPU.
+
+### goal2c in mixed mode (desktop, arm64)
+
+Method: `mise run desktop:goal2c <folders> --jump <place>` on an M-series Mac
+mini. Two runs of gk without a display, in deterministic mode: goalc's code
+only, and mixed mode. Both jump to the continue point 600 frames after boot,
+then follow `vita/scripts/goal2c-route.txt` (run, jump, punch, spin, crouch).
+Each frame's DMA chain is hashed, masking fields the hardware ignores.
+
+| C code                          | Functions in C | Place            | Frames compared | Differ | Strict hash differs |
+| ------------------------------- | -------------: | ---------------- | --------------: | -----: | ------------------: |
+| engine/math                     |            272 | `beach-start`    |            4486 |      0 |                   0 |
+| math, geometry, collide, camera |            759 | `misty-start`    |            4577 |      0 |                   0 |
+| math, geometry, collide, camera |            759 | `beach-start`    |            4521 |      0 |                   0 |
+| math, geometry, collide, camera |            759 | `village1-hut`   |            4622 |      0 |                   0 |
+| math, geometry, collide, camera |            759 | `training-start` |            4366 |      0 |                   1 |
+
+Functions in C count the ones loaded: functions in the debug segment (inspect
+methods, `defun-debug`) only load with `-debug`, which the check doesn't use,
+and the 30 that write pp stay in goalc's code. A run takes 12 to 14 s (the game
+runs about 6 times faster than real time without a display). The check does
+catch a wrong translation: with `g2c_qf_mul` swapped for `g2c_qf_add` in
+matrix.c, frame 1 differs. Built with goalc's x86 edge cases instead
+(`--sem x86`), engine/math still matches, but one frame's strict hash differs.
+Those two were measured standing still, before the pad script. The strict hash
+also covers fields the hardware ignores (the 4th word of STQ, dead stacks),
+which the original code leaves uninitialized, so C and goalc may leave different
+garbage there.
 
 ## Notes
 

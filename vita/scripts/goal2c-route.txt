@@ -1,0 +1,35 @@
+# Pad script for the goal2c mixed-mode check (GOAL2C_REPLAY, see scripted_pad in
+# game/goal2c/goal2c_jak1.cpp). Frames count from when *target* exists, and the script repeats.
+# With a level jump (600 frames in), the pad rests until the jump.
+# Format: <frames> <buttons, + between, - for none> <left stick x> <left stick y>
+# Stick: 128 is the center; y 0 is forward, 255 back; x 0 is left, 255 right.
+# Buttons: x jumps, square punches, circle spins, r1 crouches.
+900 - 128 128
+90 - 128 0
+10 x 128 0
+40 - 128 0
+10 x 128 0
+8 - 128 0
+10 x 128 0
+60 - 128 0
+20 square 128 128
+40 - 128 128
+20 circle 128 128
+40 - 128 128
+90 - 0 128
+60 - 255 60
+30 r1 128 128
+10 r1+x 128 128
+60 - 128 128
+60 - 128 255
+20 - 128 0
+10 r1+square 128 0
+50 - 128 0
+10 square 128 0
+40 - 200 0
+10 x 200 0
+40 - 128 128
+20 circle 60 200
+60 - 60 200
+120 - 128 0
+30 - 128 128

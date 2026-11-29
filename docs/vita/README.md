@@ -11,21 +11,27 @@ up for unattended runs, and the phase 0 spikes.
 
 [jak-vita](https://github.com/Diegoio68/jak-vita) (ISC, like OpenGOAL) is a
 community port of Jak 1 to the Vita through C. Its `vita/` app and logging were
-the starting point for `vita/`, and the files that reuse its code say so.
+the starting point for `vita/`, its goal2c backend (GOAL to C) and desktop mixed
+mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
+`12cf2c50`), and the files that reuse its code say so.
 
 ## Layout
 
-| Path                            | What                                                           |
-| ------------------------------- | -------------------------------------------------------------- |
-| `vita/CMakeLists.txt`           | The Vita test apps, a CMake project of their own on VitaSDK    |
-| `vita/hello/`                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)  |
-| `vita/spike/`                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`) |
-| `vita/common/`                  | Logging to stdout and `ux0:data/opengoal/<app>.log`            |
-| `vita/tools/versions.sh`        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s     |
-| `vita/tools/setup-*.sh`         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)     |
-| `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots         |
-| `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                        |
-| `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play       |
+| Path                            | What                                                            |
+| ------------------------------- | --------------------------------------------------------------- |
+| `vita/CMakeLists.txt`           | The Vita test apps, a CMake project of their own on VitaSDK     |
+| `vita/hello/`                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)   |
+| `vita/spike/`                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)  |
+| `vita/common/`                  | Logging to stdout and `ux0:data/opengoal/<app>.log`             |
+| `vita/tools/versions.sh`        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s      |
+| `vita/tools/setup-*.sh`         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)      |
+| `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots          |
+| `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                         |
+| `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play        |
+| `vita/scripts/goal2c-mixed.py`  | Runs goal2c's C in the desktop game and compares every frame    |
+| `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump            |
+| `goalc/c_backend/`              | goal2c: goalc's IR to C (`CBackend`), its runtime header, tools |
+| `game/goal2c/`                  | Mixed mode, frame fingerprints and level jumps in the runtime   |
 
 ## Setup
 
@@ -101,10 +107,93 @@ title screen (`GAMEPLAY: enter title` in its output) in about 3 seconds.
 Why native arm64 and not x86-64 under Rosetta: Rosetta 2 isn't installed on this
 Mac (x86-64 binaries fail with "Bad CPU type") and installing it needs an
 administrator. jak-vita's mixed mode (goal2c code swapped in beside goalc's
-x86-64 code) is written for Linux x86-64 only (`__linux__ && __x86_64__`: ELF
-assembly, `ucontext`, `dlopen`), so macOS x86-64 wouldn't run it either. Without
-Rosetta, Colima's Linux VM runs x86-64 containers through QEMU, which is too
-slow to build the project. See [ROADMAP.md](ROADMAP.md) for the options.
+x86-64 code) was written for Linux x86-64 only, so macOS x86-64 wouldn't run it
+either; this fork ports it to arm64 instead (below). Without Rosetta, Colima's
+Linux VM runs x86-64 containers through QEMU, which is too slow to build the
+project.
+
+## goal2c and mixed mode
+
+goal2c compiles GOAL ahead of time to C, for the Vita. It's jak-vita's backend:
+it walks goalc's IR for each function before register allocation, so each
+virtual register becomes a C local and the C compiler allocates registers. On
+the desktop, mixed mode checks it: the game runs with some objects' functions
+swapped for their C translation, from a shared library, and the rest in goalc's
+code.
+
+```sh
+mise run desktop:goal2c                     # engine/math, compared at beach-start
+mise run desktop:goal2c engine/geometry --jump misty-start --seconds 120
+```
+
+`desktop:goal2c` runs `vita/scripts/goal2c-mixed.py`, which:
+
+1. Compiles the game (`(mi)`), then translates each object with
+   `(asm-file "<src>" :goal2c "out/goal2c/jak1/<obj>.c")`. goalc also writes the
+   object it generated, `<obj>.c.o`, which must be the game's
+   `out/jak1/obj/<obj>.o` byte for byte, since the C finds statics and lambdas
+   at their offsets in the loaded object. Files that differ are set aside.
+2. Builds the C with `goalc/c_backend/tools/build_pc_lib.py` into
+   `out/goal2c/jak1/libgoal2c_jak1.dylib`.
+3. Boots the game twice without a display, with goalc's code only and in mixed
+   mode, both with `GOAL2C_FINGERPRINT=1` and `GOAL2C_JUMP=<place>`. After the
+   jump the player follows `vita/scripts/goal2c-route.txt` (run, jump, punch,
+   spin, crouch; `--replay ''` stands still). It compares the hash of every
+   frame's DMA chain until `--seconds` of game time after the jump. Logs are in
+   `out/goal2c/jak1/check/`.
+
+The runtime's switches, all off by default and only for Jak 1
+(`game/goal2c/goal2c_jak1.h`):
+
+- `GOAL2C_LIB=<library>`: mixed mode. After an object links, its functions are
+  replaced with the library's C. An object that differs from the translated one
+  stays in goalc's code. The log says `[goal2c] <obj>: N functions in C`.
+- `GOAL2C_FINGERPRINT=1`: deterministic mode, and
+  `[fingerprint] <frame> <hash> strict <hash>` in the log each frame.
+- `GOAL2C_JUMP=<place>`: with the above, start play at that continue point
+  `GOAL2C_JUMP_FRAME` frames (600) after boot.
+- `GOAL2C_REPLAY=<file>`: pad 0 from a script, with frames counted from when
+  `*target*` exists (format in `goal2c_jak1.cpp`). `GOAL2C_RECORD=<file>`
+  records pad 0 in that format, in deterministic mode.
+- `GOAL2C_FN_GOAL=<name>,...`: keep these functions in goalc's code, to bisect a
+  mismatch. `GOAL2C_FINGERPRINT_DUMP=<frame>` writes that frame's DMA transfers
+  to `fingerprint_<frame>_<c or goalc>.bin`, to compare with `cmp`.
+
+Deterministic mode: `__read-ee-timer` reads a virtual clock that advances 1/60 s
+a frame, the EE waits for IOP loads (`RpcBusy`) so each finishes on the same
+frame, and the sound info the game reads (`*sound-iop-info*`, the stream
+position cutscenes follow) is computed from the game's stream commands instead
+of the audio actually played. Run without `-debug`: debug text changes every
+frame. The masked hash leaves out fields the hardware ignores that the original
+code leaves uninitialized (the 4th word of STQ) and the dead process stacks; the
+strict hash keeps them, for information.
+
+How mixed mode works on arm64 (`game/goal2c/goal2c_jak1.cpp`):
+
+- GOAL to C: each C function gets a function object in a zone outside GOAL's
+  heaps (`0x4e00000` up to the debug heap, so the heap matches an all-goalc run
+  and the DMA chains can be compared). Its code jumps to a trampoline that saves
+  `x20` (pp) for the C code and reloads it on return. GOAL passes up to 8
+  arguments in `x0`-`x7` and AAPCS64 preserves what GOAL needs, so no argument
+  shuffling. 128-bit arguments (`v1`-`v8`) go through a wrapper that takes
+  arrays.
+- C to GOAL: the call sets `x20`-`x22` and `x27` and goes through a pad in GOAL
+  memory, so GOAL code sees a return address there (catch frames keep it as a
+  32-bit GOAL address). It saves `q8`-`q15` whole: GOAL keeps only their low 32
+  bits.
+- Functions with a symbol or a method are replaced there. Lambdas (states,
+  behaviors) are patched in place with a jump to their C entry.
+- Functions that write pp (`suspend`, `with-proc`) stay in goalc's code for now.
+  jak-vita runs them in C with a native `thread-suspend` that saves the stack
+  outside the process (C frames don't fit the 256-byte save area); that isn't
+  ported to arm64 yet.
+
+The C follows the edge cases of goalc's arm64 backend when built with
+`G2C_SEM_ARM64`, which `build_pc_lib.py` sets on arm64: float compares with NaN,
+`fmin`/`fmax`, float to int conversion that saturates (NaN gives 0) and the
+remainder of a division by zero. jak-vita follows goalc's x86 backend there, and
+that stays the default. Both pass the engine/math check; with x86 edge cases one
+frame's strict hash differed.
 
 ## Develop
 
