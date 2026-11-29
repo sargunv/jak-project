@@ -18,10 +18,11 @@ come after Jak 1.
   included), and Jak 1's data builds from an ISO. `mise run desktop:smoke` boots
   Jak 1 without a display and starts play at a continue point in each of 13
   levels, unattended.
-- goal2c, jak-vita's GOAL to C backend, is in goalc. On the desktop, Jak 1 runs
-  in mixed mode with engine/math, geometry, collide and camera in C (788
-  functions), and every frame matches goalc's code over a minute of play after a
-  level jump.
+- goal2c, jak-vita's GOAL to C backend, is in goalc. On the desktop, all of Jak
+  1 runs in mixed mode in C (10022 functions) except 11 kernel functions, and
+  `mise run desktop:goal2c-suite` passes: every frame's DMA chain and game state
+  match goalc's code for a minute after a jump to each level, and over 3 minutes
+  of recorded play from boot.
 - goal2c also writes LLVM IR. The IR runs the same 788 functions in the desktop
   game with identical frames, and the phase 0 bench builds both routes into one
   VPK, links clang's objects with VitaSDK, and runs in Vita3K with both
@@ -41,17 +42,24 @@ come after Jak 1.
    ones here, and the bench's timings settle LLVM IR against C. If the two are
    close, first give the C a fairer chance: NEON intrinsics or vector types for
    `g2c_q` in `goal2c_rt.h`.
-2. Decide how mixed mode treats `draw-bones`' uninitialized blerc weights (see
-   batch A below), then move jak-vita's batches into C one at a time, in
-   `all_objs.json` order. res-h and level-h must be translated during `(mi)`
-   (`GOAL2C_EMIT_DIR`, `GOAL2C_EMIT_ONLY`); the kernel batch needs care with
-   catch frames.
-3. A check from recorded play (`GOAL2C_RECORD`), longer than the pad script.
-   Recording with a window needs jak-vita's display changes in `kmachine.cpp`.
-4. Once the backend is chosen, phase 2's 32-bit values, in the IR if LLVM wins.
-5. For phase 3: the ARMv7 kernel assembly, a Vita preset for the runtime, and a
-   memory plan (extended mode, a smaller GOAL memory, DXT textures).
-6. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+2. Native versions of the 11 kernel functions, for ARMv7 as well as arm64:
+   jak-vita's plan (`docs/notas/diseno_kernel_arm.md` there) is three primitives
+   (a minimal setjmp/longjmp that saves AAPCS's callee-saved registers, running
+   a function on a given stack, and the stack copy of the native suspend) with
+   the 11 in C on top, and goal2c recognizing `enter-state`'s and `deactivate`'s
+   stack patterns. Check them on the desktop first, replacing goalc's in mixed
+   mode under the suite, then in a Vita3K kernel test app.
+3. Recorded play for the mechanics. The pad script doesn't get Jak onto the
+   zoomer or the flut flut, and doesn't fight the bosses; the suite's progress
+   places only load those levels with their tasks closed. Recording needs a
+   window: jak-vita's `game_display()` changes in `kmachine.cpp` for
+   `GOAL2C_RECORD`, and a player.
+4. Decide on `draw-bones`' blerc weights: jak-vita zeroes them in `bones.gc`,
+   which would let the DMA hash check them too.
+5. Once the backend is chosen, phase 2's 32-bit values, in the IR if LLVM wins.
+6. For phase 3: a Vita preset for the runtime and a memory plan (extended mode,
+   a smaller GOAL memory, DXT textures).
+7. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
 
 ## How the plan changed
 
@@ -68,11 +76,21 @@ come after Jak 1.
   numbers are provisional until a Vita runs them. So far LLVM leads: 0.57 of C's
   code size, and NEON vector math, which gcc only gives with
   `-funsafe-math-optimizations`.
-- **Frames, not game state.** As in jak-vita, the check hashes each frame's DMA
-  chain. It catches any change in what's drawn, but not code whose effect isn't
-  drawn yet (flipping float multiplies in camera state code changed no frame).
-- **Uninitialized stack data** stops batch A: a difference the hardware ignores,
-  not a wrong translation. Next step 2 decides how to handle it.
+- **Frames and game state.** jak-vita's check hashes each frame's DMA chain,
+  which misses code whose effect isn't drawn yet. The check now also hashes the
+  game state each frame (the process tree with positions, states and animation,
+  the camera, game-info), chosen fields rather than whole heaps, since the game
+  leaves uninitialized bytes in its heaps.
+- **Uninitialized data is the main source of false differences.** C frames leave
+  different garbage on the stack than goalc's, and the game reads some (blerc
+  weights sent to the renderer, generic merc after the camera's line of sight
+  code at robocave). Without touching goal_src: the fingerprint masks what the
+  renderer ignores, deterministic runs zero the DMA buffers after each frame and
+  the dead process stack on each resume, and both runs share the native suspend.
+  jak-vita's `bones.gc` change stays out until the user decides.
+- **Batches at once.** jak-vita moved Jak 1 over in nine batches. Here, once the
+  runtime fixes were in (the stack scrub, the callee-saved registers across a
+  throw), engine and levels went in together and the suite bisected the rest.
 - **Memory is tighter than the plan assumed.** GOAL memory plus two large
   levels' renderer data doesn't fit the normal 240 MB, so phase 3 plans on
   extended mode.
@@ -147,19 +165,30 @@ Ahead-of-time backend (goal2c, from jak-vita):
       saved outside the process. In the runs below, 262144 suspensions in the
       first 30 s or so, up to 162 suspended at once, stacks up to 1984 bytes
       (GOAL's save area is 256).
-- [ ] jak-vita's batch A (engine/gfx, draw, dma, ps2, engine, data, physics; 181
-      objects with the ones above, 2283 functions, 1506 loaded in C). Frames
-      differ from frame 24 at `misty-start`, as in jak-vita: `draw-bones` fills
-      only the model's blerc weights of a 40-float stack array
-      (`new 'stack-no-clear`), and `pc-merc-draw-request` copies all 40 into the
-      DMA chain, so the rest is stack garbage, which C and goalc frames leave
-      differently. The renderer doesn't read it. With jak-vita's fix (bones.gc
-      zeroes the 40 weights) applied locally, every frame matches. To decide:
-      take that goal_src change (it changes no rendering, but touches desktop
-      game code), or mask the blerc weights of merc packets in the fingerprint
-      (simpler to keep, but then blerc math goes unchecked).
-- [ ] The rest of Jak 1. jak-vita has 9637 of 9648 functions in C on x86-64,
-      validated batch by batch with recorded play.
+- [x] All of Jak 1 in C but the kernel's 11 below: 512 objects (kernel, engine,
+      levels and the PC port's `goal_src/jak1/pc`), 10022 functions translated,
+      4200 to 4900 of them loaded at each place (the levels loaded there, no
+      debug segment). Every check of the suite passes (below). Getting there
+      took, beyond jak-vita's batches: masks in the DMA hash for what pc-port
+      merc packets and shadow constants leave uninitialized (`draw-bones`' blerc
+      weights past the model's), zeroed DMA buffers and a scrubbed process stack
+      in deterministic runs, `x19`-`x28` saved across C to GOAL calls (a throw
+      past C frames), and `(break)` translated.
+- [x] The kernel functions that stay in goalc's code, as in jak-vita (they work
+      on the stack and registers directly, so C can't express them): the
+      asm-funcs `return-from-thread`, `return-from-thread-dead`,
+      `reset-and-call`, `thread-suspend` and `thread-resume` (on the desktop the
+      native suspend replaces these two), `new` of `catch-frame`,
+      `throw-dispatch` and `set-to-run-bootstrap`; and three with `.push` or
+      `.add` on the stack pointer: `deactivate` of `process`, `enter-state` and
+      `compute-alignment!` (`method 9 align-control`). The Vita needs native
+      versions of all 11 (next steps).
+- [x] A game-state fingerprint next to the DMA one, compared in every check
+      (README, "goal2c and mixed mode").
+- [x] `mise run desktop:goal2c-suite`: translate all of Jak 1, then a jump to a
+      continue point of each of the 21 levels and 6 places with the progress
+      their mechanics need, 60 s of game time each, and jak-vita's recorded play
+      from boot (180 s), two at a time.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
       math.gc's C against goalc's code in a harness (79 cases), and 13 engine
       files' cases printed by the runtime with goalc's code and then in mixed
@@ -173,7 +202,8 @@ Ahead-of-time backend (goal2c, from jak-vita):
       `desktop:goal2c --llvm` matches every frame with engine/math at
       `beach-start` (272 functions) and math, geometry, collide and camera at
       `misty-start` and `village1-hut` (788 functions, the native suspend
-      included). goalc-test: 1734 tests pass in 61 s.
+      included). goalc-test: 1734 tests pass in 61 s (232 s with the Mac loaded
+      by other jobs, after the suite's changes).
 
 Phase 0 spikes:
 
@@ -188,7 +218,9 @@ Phase 0 spikes:
 
 - [ ] Phase 0: spikes on hardware (memory, executable memory, LLVM against C).
 - [ ] Phase 1: the ahead-of-time backend on desktop, in mixed mode, until all of
-      Jak 1 runs translated and passes replays and level jumps.
+      Jak 1 runs translated and passes replays and level jumps. Done but for
+      native versions of the 11 kernel functions and recorded play of the
+      vehicle and boss mechanics.
 - [ ] Phase 2: 32-bit values by type, validated the same way.
 - [ ] Phase 3: Vita runtime. Jak 1 boots without a display and reaches a level.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
@@ -257,39 +289,73 @@ and dropping CPU copies of data once it's on the GPU.
 
 ### goal2c in mixed mode (desktop, arm64)
 
-Method: `mise run desktop:goal2c <folders> --jump <place>` on an M-series Mac
-mini. Two runs of gk without a display, in deterministic mode: goalc's code
-only, and mixed mode. Both jump to the continue point 600 frames after boot,
-then follow `vita/scripts/goal2c-route.txt` (run, jump, punch, spin, crouch).
-Each frame's DMA chain is hashed, masking fields the hardware ignores.
+Method: `mise run desktop:goal2c-suite` on an M-series Mac mini shared with
+other jobs (load average about 35 during the run). Each check is two runs of gk
+without a display, in deterministic mode: goalc's code (with the library loaded
+and every object kept in goalc's code) and mixed mode, with all 512 objects
+translated (10022 functions; the 11 kernel functions above stay in goalc's
+code). A level check jumps to the continue point 600 frames after `*target*`
+appears, then follows `vita/scripts/goal2c-route.txt` (run, jump, punch, spin,
+crouch). `+progress` checks close tasks and set power cells first, as jak-vita
+did for the zoomer, the flut flut and the final boss; the pad script doesn't get
+Jak onto the vehicles, so those levels' code runs but not their vehicle
+mechanics. `boot+jak-vita-route` plays jak-vita's recorded play from boot. Each
+frame's DMA chain (masking fields the renderer ignores) and game state are
+hashed; a check passes when every frame's two hashes match.
 
-| C code                          | Functions in C | Place            | Frames compared | Differ |
-| ------------------------------- | -------------: | ---------------- | --------------: | -----: |
-| engine/math                     |            272 | `beach-start`    |            4486 |      0 |
-| math, geometry, collide, camera |            788 | `misty-start`    |            4336 |      0 |
-| math, geometry, collide, camera |            788 | `beach-start`    |            4485 |      0 |
-| math, geometry, collide, camera |            788 | `village1-hut`   |            4243 |      0 |
-| math, geometry, collide, camera |            788 | `training-start` |            4538 |      0 |
+| Check                       | Functions in C | Frames compared | Game time compared | Result | Took |
+| --------------------------- | -------------: | --------------: | -----------------: | ------ | ---: |
+| `training-start`            |           4620 |            4261 |             61.0 s | same   | 30 s |
+| `village1-hut`              |           4893 |            4361 |             62.6 s | same   | 33 s |
+| `beach-start`               |           4893 |            4325 |             62.0 s | same   | 25 s |
+| `jungle-start`              |           4804 |            4330 |             62.1 s | same   | 29 s |
+| `jungle-tower`              |           4885 |            4331 |             62.1 s | same   | 20 s |
+| `misty-start`               |           4988 |            4204 |             60.0 s | same   | 27 s |
+| `firecanyon-start`          |           4721 |            4314 |             61.9 s | same   | 18 s |
+| `village2-start`            |           4929 |            4260 |             61.0 s | same   | 74 s |
+| `sunken-start`              |           5155 |            4230 |             60.5 s | same   | 65 s |
+| `sunkenb-start`             |           4947 |            4297 |             61.6 s | same   | 34 s |
+| `swamp-start`               |           5125 |            4409 |             63.5 s | same   | 22 s |
+| `rolling-start`             |           5062 |            4296 |             61.6 s | same   | 21 s |
+| `ogre-start`                |           5077 |            4270 |             61.1 s | same   | 37 s |
+| `village3-start`            |           4955 |            4294 |             61.5 s | same   | 40 s |
+| `snow-start`                |           5114 |            4446 |             64.1 s | same   | 22 s |
+| `maincave-start`            |           4943 |            4233 |             60.5 s | same   | 28 s |
+| `darkcave-start`            |           4869 |            4312 |             61.8 s | same   | 26 s |
+| `robocave-start`            |           4878 |            4246 |             60.7 s | same   | 36 s |
+| `lavatube-start`            |           4882 |            4231 |             60.5 s | same   | 18 s |
+| `citadel-start`             |           5117 |            4423 |             63.7 s | same   | 28 s |
+| `finalboss-start`           |           5184 |            4234 |             60.5 s | same   | 17 s |
+| `misty-bike+progress`       |           4988 |            4289 |             61.5 s | same   | 54 s |
+| `firecanyon-start+progress` |           4721 |            4333 |             62.2 s | same   | 25 s |
+| `lavatube-start+progress`   |           4882 |            4286 |             61.4 s | same   | 48 s |
+| `ogre-race+progress`        |           5077 |            4286 |             61.4 s | same   | 39 s |
+| `snow-flut-flut+progress`   |           5114 |            4314 |             61.9 s | same   | 23 s |
+| `finalboss-fight+progress`  |           5184 |            4243 |             60.7 s | same   | 20 s |
+| `boot+jak-vita-route`       |           5010 |           10883 |            181.4 s | same   | 45 s |
+
+All 28 of 28 checks pass: 126941 frames compared in 472 s (two checks at a
+time), after about 50 s to translate and build the library (8 min 41 s for the
+task).
 
 Functions in C count the ones loaded: functions in the debug segment (inspect
-methods, `defun-debug`) only load with `-debug`, which the check doesn't use,
-and the rest are in C (with the native suspend). A run takes 12 to 14 s (the
-game runs about 6 times faster than real time without a display). The check does
-catch a wrong translation: with `g2c_qf_mul` swapped for `g2c_qf_add` in
-matrix.c, frame 1 differs. Built with goalc's x86 edge cases instead
-(`--sem x86`), engine/math still matches, so the check doesn't exercise those
-edge cases yet. Those two were measured standing still, before the pad script.
-Flipping every float multiply to an add in the 30 functions that write pp
-(mostly camera state code) changed no frame at `misty-start`, though a trap
-there shows the code runs: what the check sees depends on what the jump and the
-route exercise, and a still camera doesn't interpolate.
+methods, `defun-debug`) only load with `-debug`, which the check doesn't use
+(its text changes every frame), so those are translated but not run. The game
+runs about 6 times faster than real time without a display, mixed mode a bit
+slower than goalc's code (the trampolines).
 
-The strict hash also covers fields the hardware ignores (the 4th word of STQ,
-dead stacks), which the original code leaves uninitialized. In mixed mode it
-differed in 0 or 1 frames per run, varying from run to run at the same place;
-goalc's code against itself (`--twice`) differed in none, in 3 runs. Likely
-cause, not confirmed: goalc code now finds garbage left by C and libc code in
-the vector lanes it doesn't set.
+How much the check catches: one float multiply changed to an add in `atan0`'s C
+shows in the game state at frame 1 and in the DMA chain at frame 4; with
+`g2c_qf_mul` swapped for `g2c_qf_add` in matrix.c, frame 1 differs. Flipping all
+104 float multiplies in the camera functions that write pp changes neither hash
+at `misty-start`: those branches don't run there. Built with goalc's x86 edge
+cases (`--sem x86`), engine/math still matched, so the edge cases aren't
+exercised.
+
+The strict hash (with the fields the renderer ignores) differs between goalc's
+code and mixed mode in hundreds of frames per check (578 of 2512 at
+`misty-start` with batch A in C): that's the uninitialized data the masks are
+for.
 
 ### goal2c's C against its LLVM IR (phase 0)
 
