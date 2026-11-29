@@ -110,7 +110,12 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
     std::string uniformName = "tex_T" + std::to_string(i);
     GLint texLoc = glGetUniformLocation(m_program, uniformName.c_str());
     if (texLoc != -1) {
+#ifdef __vita__
+      // the Vita has 16 texture units (vitagl_compat.h)
+      glUniform1i(texLoc, i == 20 ? OG_VITA_TEXTURE20_UNIT : i);
+#else
       glUniform1i(texLoc, i);
+#endif
     }
   }
   // assuming that the bones uniform block is always using binding point 1

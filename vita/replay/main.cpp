@@ -99,6 +99,8 @@ int run(bool shacccg) {
   // The shaders are in the VPK, at the same path as in the repository.
   file_util::setup_project_path(fs::path("app0:"), true);
 
+  // vitaGL keeps each shader libshacccg compiles there, and loads it from there next time
+  vglSetShaderCachePath("ux0:data/opengoal/shader_cache");
   constexpr int MB = 1024 * 1024;
   if (vglInitWithCustomSizes(4 * MB, kWidth, kHeight, 64 * MB, 96 * MB, 16 * MB, 1 * MB,
                              SCE_GXM_MULTISAMPLE_NONE)) {

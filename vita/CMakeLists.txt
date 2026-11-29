@@ -108,6 +108,33 @@ else()
   message(STATUS "bench: not built (run mise run vita:bench)")
 endif()
 
+# vitaGL for the renderer, built from source at the commit of the vitaGL package
+# (vita/tools/versions.sh), with uniform blocks for merc's bones, libshacccg's error messages in
+# glGetShaderInfoLog, and compiled shaders cached in ux0:data/opengoal/shader_cache, so a Vita
+# compiles each shader once. The other apps use the package.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/tools/versions.sh" og_vitagl_pins REGEX "^VITAGL_")
+foreach(line ${og_vitagl_pins})
+  if(line MATCHES "^(VITAGL_[A-Z_0-9]+)=(.*)$")
+    set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+  endif()
+endforeach()
+string(REPLACE "$VITAGL_COMMIT" "${VITAGL_COMMIT}" VITAGL_SRC_URL "${VITAGL_SRC_URL}")
+include(ExternalProject)
+ExternalProject_Add(og_vitagl_build
+  URL "${VITAGL_SRC_URL}"
+  URL_HASH SHA256=${VITAGL_SRC_SHA256}
+  DOWNLOAD_EXTRACT_TIMESTAMP ON
+  CONFIGURE_COMMAND ""
+  BUILD_IN_SOURCE ON
+  BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}"
+                make -j6 NO_DEBUG=1 HAVE_GLSL_UBOS=1 HAVE_SHARK_LOG=1 HAVE_SHADER_CACHE=1
+  INSTALL_COMMAND ""
+  BUILD_BYPRODUCTS "<SOURCE_DIR>/libvitaGL.a")
+ExternalProject_Get_Property(og_vitagl_build SOURCE_DIR)
+add_library(og_vitagl STATIC IMPORTED)
+set_target_properties(og_vitagl PROPERTIES IMPORTED_LOCATION "${SOURCE_DIR}/libvitaGL.a")
+add_dependencies(og_vitagl og_vitagl_build)
+
 # replay: draws a desktop frame capture with the renderer on vitaGL (OGVT00005), see
 # vita/replay/main.cpp. Builds the renderer and the parts of common it needs, with fmt, zstd and
 # imgui's core, from the repository.
@@ -157,8 +184,9 @@ target_compile_definitions(replay PRIVATE ZSTD_DISABLE_ASM __BYTE_ORDER=1234
                                           IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_compile_options(replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>
                                       -mfpu=neon -Wno-unused-parameter -Wno-sign-compare)
+add_dependencies(replay og_vitagl_build)
 target_link_libraries(replay
-  vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub
+  og_vitagl vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub
   SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceAppUtil_stub
   SceSysmodule_stub SceIofilemgr_stub SceCtrl_stub ScePower_stub m)
 # libstdc++'s std::thread (the loader's thread) finds pthreads through weak symbols, so link all
