@@ -142,6 +142,9 @@ mise run desktop:goal2c engine/geometry --jump misty-start --seconds 120
    frame's DMA chain until `--seconds` of game time after the jump. Logs are in
    `out/goal2c/jak1/check/`.
 
+`--steps check --twice` compares two runs of goalc's code instead, to check that
+the runs are deterministic.
+
 The runtime's switches, all off by default and only for Jak 1
 (`game/goal2c/goal2c_jak1.h`):
 
@@ -192,8 +195,8 @@ The C follows the edge cases of goalc's arm64 backend when built with
 `G2C_SEM_ARM64`, which `build_pc_lib.py` sets on arm64: float compares with NaN,
 `fmin`/`fmax`, float to int conversion that saturates (NaN gives 0) and the
 remainder of a division by zero. jak-vita follows goalc's x86 backend there, and
-that stays the default. Both pass the engine/math check; with x86 edge cases one
-frame's strict hash differed.
+that stays the default. Both pass the engine/math check, which doesn't hit those
+edge cases.
 
 ## Develop
 

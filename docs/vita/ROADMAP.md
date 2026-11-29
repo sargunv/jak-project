@@ -178,13 +178,13 @@ only, and mixed mode. Both jump to the continue point 600 frames after boot,
 then follow `vita/scripts/goal2c-route.txt` (run, jump, punch, spin, crouch).
 Each frame's DMA chain is hashed, masking fields the hardware ignores.
 
-| C code                          | Functions in C | Place            | Frames compared | Differ | Strict hash differs |
-| ------------------------------- | -------------: | ---------------- | --------------: | -----: | ------------------: |
-| engine/math                     |            272 | `beach-start`    |            4486 |      0 |                   0 |
-| math, geometry, collide, camera |            759 | `misty-start`    |            4577 |      0 |                   0 |
-| math, geometry, collide, camera |            759 | `beach-start`    |            4521 |      0 |                   0 |
-| math, geometry, collide, camera |            759 | `village1-hut`   |            4622 |      0 |                   0 |
-| math, geometry, collide, camera |            759 | `training-start` |            4366 |      0 |                   1 |
+| C code                          | Functions in C | Place            | Frames compared | Differ |
+| ------------------------------- | -------------: | ---------------- | --------------: | -----: |
+| engine/math                     |            272 | `beach-start`    |            4486 |      0 |
+| math, geometry, collide, camera |            759 | `misty-start`    |            4577 |      0 |
+| math, geometry, collide, camera |            759 | `beach-start`    |            4521 |      0 |
+| math, geometry, collide, camera |            759 | `village1-hut`   |            4622 |      0 |
+| math, geometry, collide, camera |            759 | `training-start` |            4366 |      0 |
 
 Functions in C count the ones loaded: functions in the debug segment (inspect
 methods, `defun-debug`) only load with `-debug`, which the check doesn't use,
@@ -192,11 +192,15 @@ and the 30 that write pp stay in goalc's code. A run takes 12 to 14 s (the game
 runs about 6 times faster than real time without a display). The check does
 catch a wrong translation: with `g2c_qf_mul` swapped for `g2c_qf_add` in
 matrix.c, frame 1 differs. Built with goalc's x86 edge cases instead
-(`--sem x86`), engine/math still matches, but one frame's strict hash differs.
-Those two were measured standing still, before the pad script. The strict hash
-also covers fields the hardware ignores (the 4th word of STQ, dead stacks),
-which the original code leaves uninitialized, so C and goalc may leave different
-garbage there.
+(`--sem x86`), engine/math still matches, so the check doesn't exercise those
+edge cases yet. Those two were measured standing still, before the pad script.
+
+The strict hash also covers fields the hardware ignores (the 4th word of STQ,
+dead stacks), which the original code leaves uninitialized. In mixed mode it
+differed in 0 or 1 frames per run, varying from run to run at the same place;
+goalc's code against itself (`--twice`) differed in none, in 3 runs. Likely
+cause, not confirmed: goalc code now finds garbage left by C and libc code in
+the vector lanes it doesn't set.
 
 ## Notes
 

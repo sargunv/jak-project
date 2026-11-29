@@ -137,7 +137,7 @@ def frames(log: pathlib.Path) -> tuple[list[tuple[str, str]], int | None]:
     return fps, int(jump.group(1)) if jump else None
 
 
-def check(jump: str, seconds: float, timeout: float, replay: str) -> bool:
+def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool) -> bool:
     logs = OUT / "check"
     logs.mkdir(parents=True, exist_ok=True)
     common = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump}
@@ -149,7 +149,7 @@ def check(jump: str, seconds: float, timeout: float, replay: str) -> bool:
     }
     procs = {
         "goalc": start_gk(runs["goalc"], common),
-        "mixed": start_gk(runs["mixed"], {**common, "GOAL2C_LIB": str(LIB)}),
+        "mixed": start_gk(runs["mixed"], common if twice else {**common, "GOAL2C_LIB": str(LIB)}),
     }
     need = int(seconds * 60)
     start = time.monotonic()
@@ -206,7 +206,7 @@ def check(jump: str, seconds: float, timeout: float, replay: str) -> bool:
     if after < need:
         print(f"check: FAIL, only {after} frames after the jump, {need} needed")
         return False
-    if in_c == 0:
+    if in_c == 0 and not twice:
         print("check: FAIL, no function ran in C")
         return False
     print("check: ok" if ok else "check: FAIL")
@@ -225,6 +225,11 @@ def main() -> int:
         default=str(ROOT / "vita/scripts/goal2c-route.txt"),
         help="pad script played after the jump ('' for none: the player stands still)",
     )
+    ap.add_argument(
+        "--twice",
+        action="store_true",
+        help="compare two runs of goalc's code instead, to check that the runs are deterministic",
+    )
     args = ap.parse_args()
     if "translate" in args.steps:
         objs = objects(args.objs)
@@ -235,7 +240,9 @@ def main() -> int:
             return 1
     if "lib" in args.steps and not build_lib():
         return 1
-    if "check" in args.steps and not check(args.jump, args.seconds, args.timeout, args.replay):
+    if "check" in args.steps and not check(
+        args.jump, args.seconds, args.timeout, args.replay, args.twice
+    ):
         return 1
     return 0
 
