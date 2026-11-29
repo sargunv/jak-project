@@ -19,6 +19,9 @@ lockfile_mode = "merge"
 "core:java" = "zulu-25.38.201.0"
 "core:python" = "3.14.10"
 "github:jdx/fnox" = "1.50.0"
+# The Vulkan loader and headers, for the screenshot layer that vita:run loads into Vita3K
+"conda:libvulkan-headers" = "1.4.357.0"
+"conda:libvulkan-loader" = "1.4.357.0"
 # The version upstream's CI checks C++ formatting with (.github/workflows/linting.yaml)
 "pipx:clang-format" = "18.1.8"
 
@@ -26,6 +29,10 @@ lockfile_mode = "merge"
 ANDROID_HOME = "{{ env.ANDROID_HOME | default(value=env.HOME ~ '/Android/Sdk') }}"
 ANDROID_NDK_VERSION = "30.0.16248370"
 ANDROID_NDK_HOME = "{{ env.ANDROID_HOME }}/ndk/{{ env.ANDROID_NDK_VERSION }}"
+# Where vita:setup installs the pinned VitaSDK and Vita3K (vita/tools/versions.sh)
+OG_VITA_HOME = "{{ env.OG_VITA_HOME | default(value=env.HOME ~ '/.local/share/opengoal-vita') }}"
+VITASDK = "{{ env.OG_VITA_HOME }}/vitasdk"
+VITA3K_HOME = "{{ env.OG_VITA_HOME }}/vita3k"
 
 [tasks.check]
 run = "hk check --all"
@@ -111,6 +118,42 @@ adb shell am start -n dev.sargunv.pocketgoal/.GameActivity --es game "${usage_ga
 [tasks."android:logcat"]
 description = "Follow the app's logs"
 run = "adb logcat -s OpenGOAL:V SDL:V DEBUG:V AndroidRuntime:E libc:F"
+
+# ---- vita ----------------------------------------------------------------------
+# The PS Vita port (docs/vita/README.md). The SDK and emulator live in $OG_VITA_HOME.
+
+[tasks."vita:setup"]
+description = "Install the pinned VitaSDK, its libraries and Vita3K"
+run = """
+vita/tools/setup-sdk.sh
+VULKAN_HEADERS_DIR="$(mise where conda:libvulkan-headers)" \
+VULKAN_LOADER_DIR="$(mise where conda:libvulkan-loader)" \
+  vita/tools/setup-vita3k.sh
+"""
+
+[tasks."vita:build"]
+description = "Build the Vita test apps (hello, spike) into out/build/vita/*.vpk"
+run = """
+cmake -S vita -B out/build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/vita -j6
+"""
+
+[tasks."vita:run"]
+description = "Run a Vita test app or a VPK in Vita3K, unattended, and collect its log and screenshots"
+usage = '''
+arg "[app]" default="hello" help="hello, spike, spike_ext, or the path to a .vpk"
+flag "--timeout <seconds>" default="60" help="Stop Vita3K after this long"
+flag "--screenshot-at <seconds>" default="4" help="Screenshot the window this long after Vita3K starts (0: none)"
+flag "--log <path>" help="A file on the emulated memory card to copy back, like ux0:data/opengoal/hello.log (default: the test app's)"
+'''
+run = """
+app="${usage_app}"
+if [[ $app == *.vpk ]]; then vpk=$app; log="${usage_log:-}"; else vpk="out/build/vita/$app.vpk"; log="${usage_log:-ux0:data/opengoal/$app.log}"; fi
+args=(--timeout "${usage_timeout}")
+[[ -n $log ]] && args+=(--log "$log")
+[[ ${usage_screenshot_at} != 0 ]] && args+=(--screenshot-at "${usage_screenshot_at}")
+vita/tools/vita3k-run.sh "$vpk" "${args[@]}"
+"""
 
 [tasks."secrets:push"]
 description = "Set the repository's Actions secrets (signing keys) from fnox.toml"
