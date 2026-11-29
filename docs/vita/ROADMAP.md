@@ -189,7 +189,8 @@ Ahead-of-time backend (goal2c, from jak-vita):
 - [x] `mise run desktop:goal2c-suite`: translate all of Jak 1, then a jump to a
       continue point of each of the 21 levels and 6 places with the progress
       their mechanics need, 60 s of game time each, and jak-vita's recorded play
-      from boot (180 s), two at a time.
+      from boot (180 s), two at a time. It passes from the C and from the LLVM
+      IR.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
       math.gc's C against goalc's code in a harness (79 cases), and 13 engine
       files' cases printed by the runtime with goalc's code and then in mixed
@@ -338,6 +339,11 @@ hashed; a check passes when every frame's two hashes match.
 All 28 of 28 checks pass: 126941 frames compared in 472 s (two checks at a
 time), after about 50 s to translate and build the library (8 min 41 s for the
 task).
+
+The same suite from goal2c's LLVM IR (`mise run desktop:goal2c-suite --llvm`,
+all 512 objects built from `<obj>-mixed.ll`): all 28 pass, 125591 frames
+compared in 951 s, with the Mac's load average near 70; translating to both and
+building the IR took 3 min 7 s.
 
 Functions in C count the ones loaded: functions in the debug segment (inspect
 methods, `defun-debug`) only load with `-debug`, which the check doesn't use
