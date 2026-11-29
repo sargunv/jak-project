@@ -25,7 +25,7 @@ enum class Mask {
   xyzw = 15
 };
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__vita__)
 #define REALLY_INLINE __attribute__((always_inline))
 #elif __APPLE__
 #define REALLY_INLINE __attribute__((always_inline))

@@ -25,11 +25,12 @@ set(VITA_VERSION "00.01")
 
 # vita_create_vpk is a macro that appends to these, so each app starts from its own flags.
 macro(og_vita_app target title_id name)
-  cmake_parse_arguments(app "" "" "SFO_FLAGS" ${ARGN})
+  cmake_parse_arguments(app "" "" "SFO_FLAGS;FILES" ${ARGN})
   vita_create_self(${target}.self ${target} UNSAFE)
   set(VITA_MKSFOEX_FLAGS "${app_SFO_FLAGS}")
   set(VITA_PACK_VPK_FLAGS "")
-  vita_create_vpk(${target}.vpk ${title_id} ${target}.self VERSION ${VITA_VERSION} NAME "${name}")
+  vita_create_vpk(${target}.vpk ${title_id} ${target}.self VERSION ${VITA_VERSION} NAME "${name}"
+                  FILE ${app_FILES})
 endmacro()
 
 # hello: vitaGL draws a test pattern for 10 seconds (OGVT00001)
@@ -106,3 +107,69 @@ if(EXISTS "${OG_BENCH_DIR}/bench_data.h" AND OG_VITA_CLANG)
 else()
   message(STATUS "bench: not built (run mise run vita:bench)")
 endif()
+
+# replay: draws a desktop frame capture with the renderer on vitaGL (OGVT00005), see
+# vita/replay/main.cpp. Builds the renderer and the parts of common it needs, with fmt, zstd and
+# imgui's core, from the repository.
+set(og_root "${CMAKE_CURRENT_SOURCE_DIR}/..")
+file(GLOB og_renderer_sources
+  "${og_root}/game/graphics/opengl_renderer/*.cpp"
+  "${og_root}/game/graphics/opengl_renderer/*/*.cpp"
+  "${og_root}/game/graphics/texture/*.cpp")
+# the ImGui debug windows need the display, input and kernel
+list(FILTER og_renderer_sources EXCLUDE REGEX "opengl_renderer/debug_gui.cpp$")
+file(GLOB og_zstd_sources
+  "${og_root}/third-party/zstd/lib/common/*.c"
+  "${og_root}/third-party/zstd/lib/compress/*.c"
+  "${og_root}/third-party/zstd/lib/decompress/*.c")
+set(og_common_sources
+  common/custom_data/TFrag3Data.cpp
+  common/dma/dma.cpp
+  common/dma/dma_copy.cpp
+  common/dma/gs.cpp
+  common/global_profiler/GlobalProfiler.cpp
+  common/log/log.cpp
+  common/math/geometry.cpp
+  common/util/Assert.cpp
+  common/texture/texture_slots.cpp
+  common/util/compress.cpp
+  common/util/diff.cpp
+  common/util/FileUtil.cpp
+  common/util/string_util.cpp
+  common/util/Timer.cpp
+  common/versions/versions.cpp
+  game/tools/filter_menu/filter_menu.cpp
+  third-party/fmt/src/format.cc
+  third-party/lzokay/lzokay.cpp
+  third-party/imgui/imgui.cpp
+  third-party/imgui/imgui_draw.cpp
+  third-party/imgui/imgui_tables.cpp
+  third-party/imgui/imgui_widgets.cpp
+  third-party/imgui/imgui_stdlib.cpp)
+list(TRANSFORM og_common_sources PREPEND "${og_root}/")
+add_executable(replay replay/main.cpp replay/stubs.cpp common/log.cpp ${og_renderer_sources} ${og_common_sources}
+                      ${og_zstd_sources})
+target_include_directories(replay PRIVATE "${og_root}" "${og_root}/third-party/fmt/include"
+                                          "${og_root}/third-party/zstd/lib")
+set_source_files_properties(${og_zstd_sources} PROPERTIES COMPILE_OPTIONS "-w")
+# fpng (FileUtil.cpp) wants the byte order spelled out
+target_compile_definitions(replay PRIVATE ZSTD_DISABLE_ASM __BYTE_ORDER=1234
+                                          IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+target_compile_options(replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>
+                                      -mfpu=neon -Wno-unused-parameter -Wno-sign-compare)
+target_link_libraries(replay
+  vitaGL vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub
+  SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceAppUtil_stub
+  SceSysmodule_stub SceIofilemgr_stub SceCtrl_stub ScePower_stub m)
+# libstdc++'s std::thread (the loader's thread) finds pthreads through weak symbols, so link all
+# of it
+target_link_options(replay PRIVATE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive)
+file(GLOB og_shader_files RELATIVE "${og_root}"
+  "${og_root}/game/graphics/opengl_renderer/shaders/*")
+set(og_shader_vpk_files "")
+foreach(f ${og_shader_files})
+  list(APPEND og_shader_vpk_files "${og_root}/${f}" "${f}")
+endforeach()
+# extended memory (ATTRIBUTE2=12): the levels' textures aren't compressed yet
+og_vita_app(replay OGVT00005 "OpenGOAL replay" SFO_FLAGS "-d ATTRIBUTE2=12"
+            FILES ${og_shader_vpk_files})

@@ -1130,6 +1130,7 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     m_small_profiler.draw(m_render_state.load_status_debug, stats);
   }
 
+#ifndef __vita__  // the subtitle editor needs the REPL
   if (settings.draw_subtitle_editor_window) {
     g_current_renderer = "subtitle-editor-window";
     if (m_subtitle_editor == nullptr) {
@@ -1137,6 +1138,7 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     }
     m_subtitle_editor->draw_window();
   }
+#endif
 
   if (settings.draw_filters_window) {
     g_current_renderer = "filters-window";
