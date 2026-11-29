@@ -89,6 +89,8 @@ class OpenGLRenderer {
   // names, to compare one kind of renderer at a time (render-replay --only, the Vita's replay app).
   // Texture uploads stay on. Returns how many renderers are on.
   int enable_only(const std::vector<std::string>& names);
+  // The background renderers' single-draw mode (the Vita's default), see SharedRenderState
+  void set_no_multidraw(bool on) { m_render_state.no_multidraw = on; }
 
  private:
   void setup_frame(const RenderOptions& settings);

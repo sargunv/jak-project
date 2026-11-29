@@ -12,6 +12,12 @@
  * Draws a frame capture (FrameCapture.h) again: the desktop's render-replay and the Vita's replay
  * app share this.
  */
+// One line per background tree of an fr3 file: a hash of the vertices and indices the loader
+// unpacks, to compare the 32-bit Vita's unpacking with the desktop's.
+std::vector<std::string> fr3_unpack_hashes(const std::string& fr3_path);
+// The same hash of vertices as fr3_unpack_hashes, for vertices read back from the GPU
+u64 preloaded_vertex_hash(const tfrag3::PreloadedVertex* vertices, size_t count);
+
 class FrameReplay {
  public:
   explicit FrameReplay(FrameCapture capture);

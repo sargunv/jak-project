@@ -1,15 +1,23 @@
 /*!
  * @file vitagl_compat.cpp
- * The parts of vitagl_compat.h that keep state: primitive restart for indexed draws.
+ * The parts of vitagl_compat.h that keep state: indexed draws that sce_gxm can't take as they are.
  *
- * sce_gxm has no primitive restart, and the renderers mark the ends of strips and fans with
- * UINT32_MAX. Handed to sce_gxm, that index reads far outside the vertex buffer (Vita3K crashes
- * copying the vertices it names). So each draw whose indices contain a restart is drawn as a
- * triangle list instead (index_lowering.h):
- * - indices in a buffer uploaded once (GL_STATIC_DRAW) are lowered once per draw range, into a
- *   buffer of their own that later draws of the same range reuse;
- * - indices uploaded every frame (GL_STREAM_DRAW, GL_DYNAMIC_DRAW, glBufferSubData) are lowered
- *   at each draw and handed to vitaGL as client memory, which it copies.
+ * - Primitive restart: sce_gxm has none, and the renderers mark the ends of strips and fans with
+ *   UINT32_MAX. Handed to sce_gxm, that index reads far outside the vertex buffer (Vita3K crashes
+ *   copying the vertices it names).
+ * - Indices past 65535: the background's vertex buffers hold up to ~420,000 vertices (a Geyser
+ *   Rock tie tree). sce_gxm draws them with 32-bit indices, but 16-bit ones halve the index data
+ *   and an emulator copies only the vertices a batch names. (Tie came out garbled in Vita3K
+ *   builds before 4477, which overwrote vertex data copied from such buffers before the GPU read
+ *   it; vita/tools/versions.sh pins a later one.)
+ *
+ * So a draw with either is drawn as a triangle list (index_lowering.h) in batches of 16-bit
+ * indices, each batch with its vertex attributes moved to start at the batch's lowest vertex
+ * (move_attribs).
+ * - Indices in a GL_STATIC_DRAW buffer (which the loader may fill in pieces) are lowered once per
+ *   draw range, into a buffer of their own that later draws of the same range reuse.
+ * - Indices uploaded every frame (GL_STREAM_DRAW, GL_DYNAMIC_DRAW) are lowered at each draw and
+ *   handed to vitaGL as client memory, which it copies.
  */
 
 #ifdef __vita__
@@ -21,6 +29,10 @@
 
 #include "game/graphics/index_lowering.h"
 
+#ifdef OG_VITA_GL_TRACE
+void og_vita_gl_trace(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+#endif
+
 // vitaGL's name for a buffer is a pointer to its vbo struct (source/shared.h), whose first member
 // is the data. Reading the indices from there needs no copy of every index buffer.
 struct og_vitagl_vbo_head {
@@ -29,6 +41,8 @@ struct og_vitagl_vbo_head {
 };
 
 namespace {
+
+using index_lowering::Batch;
 
 struct BufferInfo {
   uint32_t generation = 0;
@@ -55,17 +69,20 @@ struct RangeKeyHash {
 };
 
 struct LoweredRange {
-  uint32_t generation;
-  GLuint buffer;  // 0 when the range has no restart and draws as it is
-  GLsizei count;  // indices in `buffer`
+  uint32_t generation = 0;
+  bool as_is = false;  // no restart and no index past 65535: draw the original
+  GLuint buffer = 0;   // the 16-bit triangle list
+  std::vector<Batch> batches;
 };
 
 std::unordered_map<GLuint, BufferInfo> g_buffers;
 std::unordered_map<RangeKey, LoweredRange, RangeKeyHash> g_lowered;
 size_t g_lowered_indices = 0;
-// Past this many lowered indices kept in buffers (16 MB of GPU memory), start over.
+// Past this many lowered indices kept in buffers (8 MB of GPU memory), start over.
 constexpr size_t kMaxLoweredIndices = 4 * 1024 * 1024;
-std::vector<uint32_t> g_scratch;
+std::vector<uint32_t> g_tris;
+std::vector<uint16_t> g_u16;
+std::vector<Batch> g_batches;
 
 GLuint bound_element_buffer() {
   GLint name = 0;
@@ -83,21 +100,160 @@ void clear_lowered() {
   g_lowered_indices = 0;
 }
 
-void draw_lowered_client(const uint32_t* indices, GLsizei count, GLenum mode) {
-  g_scratch.clear();
-  index_lowering::to_triangles((int)mode, indices, (size_t)count, &g_scratch);
-  if (g_scratch.empty()) {
+// Whether the indices need lowering: a restart, or an index past 65535.
+bool needs_lowering(const uint32_t* indices, GLsizei count) {
+  for (GLsizei i = 0; i < count; i++) {
+    if (indices[i] > 0xFFFF) {
+      return true;  // includes the restart index
+    }
+  }
+  return false;
+}
+
+// Lowers to g_u16 and g_batches.
+void lower(GLenum mode, const uint32_t* indices, GLsizei count) {
+  g_tris.clear();
+  g_u16.clear();
+  g_batches.clear();
+  index_lowering::to_triangles((int)mode, indices, (size_t)count, &g_tris);
+  index_lowering::to_u16_batches(g_tris.data(), g_tris.size(), &g_u16, &g_batches);
+}
+
+// The enabled vertex attributes of the bound vertex array, to point them at a batch's base vertex.
+// That can't be done with the attributes' offsets: vitaGL passes a buffer's attribute offsets to
+// sce_gxm, which holds them in 16 bits. Instead each attribute's buffer is replaced by a view: a
+// vitaGL buffer of our own whose data pointer is into the original buffer, at the base vertex.
+// Views are never given data or deleted, so vitaGL never frees what they point into.
+struct Attrib {
+  GLuint index;
+  GLint buffer, size, type, normalized, stride;
+  uintptr_t offset;
+  GLuint view;
+};
+std::vector<Attrib> g_attribs;
+std::vector<GLuint> g_views;  // reused across draws: sce_gxm takes the pointer at each draw
+
+void read_attribs() {
+  g_attribs.clear();
+  for (GLuint i = 0; i < 16; i++) {
+    GLint enabled = 0;
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+    if (!enabled) {
+      continue;
+    }
+    Attrib a{i, 0, 0, 0, 0, 0, 0, 0};
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a.buffer);
+    if (!a.buffer) {
+      continue;  // client memory: not used by the renderer
+    }
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a.size);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a.type);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &a.normalized);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a.stride);
+    void* pointer = nullptr;
+    glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer);
+    a.offset = (uintptr_t)pointer;
+    g_attribs.push_back(a);
+  }
+  // one view per buffer and stride
+  size_t views = 0;
+  for (size_t i = 0; i < g_attribs.size(); i++) {
+    for (size_t j = 0; j < i && !g_attribs[i].view; j++) {
+      if (g_attribs[j].buffer == g_attribs[i].buffer &&
+          g_attribs[j].stride == g_attribs[i].stride) {
+        g_attribs[i].view = g_attribs[j].view;
+      }
+    }
+    if (!g_attribs[i].view) {
+      if (views == g_views.size()) {
+        GLuint view;
+        glGenBuffers(1, &view);
+        g_views.push_back(view);
+      }
+      g_attribs[i].view = g_views[views++];
+    }
+  }
+}
+
+void move_attribs(uint32_t base) {
+  for (auto& a : g_attribs) {
+    const auto* original = reinterpret_cast<const og_vitagl_vbo_head*>(a.buffer);
+    auto* view = reinterpret_cast<og_vitagl_vbo_head*>(a.view);
+    const uint32_t skip = base * (uint32_t)a.stride;
+    view->ptr = static_cast<uint8_t*>(original->ptr) + skip;
+    view->size = original->size - (int32_t)skip;
+    glBindBuffer(GL_ARRAY_BUFFER, a.view);
+    glVertexAttribPointer(a.index, a.size, a.type, (GLboolean)a.normalized, a.stride,
+                          (const void*)a.offset);
+  }
+}
+
+void restore_attribs() {
+  for (auto& a : g_attribs) {
+    glBindBuffer(GL_ARRAY_BUFFER, a.buffer);
+    glVertexAttribPointer(a.index, a.size, a.type, (GLboolean)a.normalized, a.stride,
+                          (const void*)a.offset);
+  }
+}
+
+// Draws batches of 16-bit triangles: from the bound element buffer when `indices` is null (the
+// batches' first index is an offset in it), else from client memory.
+void draw_batches(const std::vector<Batch>& batches, const uint16_t* indices) {
+  bool moved = false;
+  GLint array_buffer = 0;
+  for (auto& b : batches) {
+    if (b.base != 0 || moved) {
+      if (!moved) {
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &array_buffer);
+        read_attribs();
+        moved = true;
+      }
+      move_attribs(b.base);
+    }
+    const void* src = indices ? (const void*)(indices + b.first) : (const void*)(b.first * 2);
+    glDrawElements(GL_TRIANGLES, (GLsizei)b.count, GL_UNSIGNED_SHORT, src);
+  }
+  if (moved) {
+    restore_attribs();
+    glBindBuffer(GL_ARRAY_BUFFER, array_buffer);
+  }
+}
+
+// Lowers and draws indices from client memory, with no element buffer bound during the draws.
+void draw_lowered_client(GLenum mode, const uint32_t* indices, GLsizei count) {
+  lower(mode, indices, count);
+  if (g_batches.empty()) {
     return;
   }
   const GLuint bound = bound_element_buffer();
   if (bound) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
   }
-  glDrawElements(GL_TRIANGLES, (GLsizei)g_scratch.size(), GL_UNSIGNED_INT, g_scratch.data());
+  draw_batches(g_batches, g_u16.data());
   if (bound) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, bound);
   }
 }
+
+#ifdef OG_VITA_GL_TRACE
+// The highest index against the vertices attribute 0's buffer holds: an index past them reads
+// memory outside the buffer.
+void trace_vertex_range(const uint32_t* indices, GLsizei count) {
+  uint32_t top = 0;
+  for (GLsizei i = 0; i < count; i++) {
+    if (indices[i] != index_lowering::kRestart && indices[i] > top) {
+      top = indices[i];
+    }
+  }
+  GLint vbo = 0, stride = 0;
+  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &vbo);
+  glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+  const int size = vbo ? reinterpret_cast<const og_vitagl_vbo_head*>(vbo)->size : -1;
+  const int vertices = stride > 0 && size > 0 ? size / stride : -1;
+  og_vita_gl_trace("indices: top %u, %d vertices (stride %d)%s", top, vertices, (int)stride,
+                   vertices >= 0 && top >= (uint32_t)vertices ? " OUT OF RANGE" : "");
+}
+#endif
 
 }  // namespace
 
@@ -115,9 +271,8 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
 
 void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
-    auto& info = g_buffers[bound_element_buffer()];
-    info.generation++;
-    info.dynamic = true;
+    // the loader fills static buffers in pieces: that's still one upload
+    g_buffers[bound_element_buffer()].generation++;
   }
   glBufferSubData(target, offset, size, data);
 }
@@ -135,8 +290,8 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   if (!buffer) {
     // client memory
     const auto* src = static_cast<const uint32_t*>(indices);
-    if (index_lowering::has_restart(src, count)) {
-      draw_lowered_client(src, count, mode);
+    if (needs_lowering(src, count)) {
+      draw_lowered_client(mode, src, count);
     } else {
       glDrawElements(mode, count, type, indices);
     }
@@ -153,10 +308,13 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   const auto* src =
       reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(head->ptr) + offset);
   const BufferInfo& info = g_buffers[buffer];
+#ifdef OG_VITA_GL_TRACE
+  trace_vertex_range(src, count);
+#endif
 
   if (info.dynamic) {
-    if (index_lowering::has_restart(src, count)) {
-      draw_lowered_client(src, count, mode);
+    if (needs_lowering(src, count)) {
+      draw_lowered_client(mode, src, count);
     } else {
       glDrawElements(mode, count, type, indices);
     }
@@ -172,37 +330,37 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
       }
       g_lowered.erase(it);
     }
-    LoweredRange range{info.generation, 0, 0};
-    if (index_lowering::has_restart(src, count)) {
-      g_scratch.clear();
-      index_lowering::to_triangles((int)mode, src, (size_t)count, &g_scratch);
-      range.count = (GLsizei)g_scratch.size();
-      if (range.count) {
-        if (g_lowered_indices + g_scratch.size() > kMaxLoweredIndices) {
+    LoweredRange range;
+    range.generation = info.generation;
+    if (needs_lowering(src, count)) {
+      lower(mode, src, count);
+      range.batches = g_batches;
+      if (!g_u16.empty()) {
+        if (g_lowered_indices + g_u16.size() > kMaxLoweredIndices) {
           clear_lowered();
         }
         glGenBuffers(1, &range.buffer);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, range.buffer);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, g_scratch.size() * 4, g_scratch.data(),
-                     GL_STATIC_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, g_u16.size() * 2, g_u16.data(), GL_STATIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
-        g_lowered_indices += g_scratch.size();
+        g_lowered_indices += g_u16.size();
       }
     } else {
-      range.count = count;
+      range.as_is = true;
     }
-    it = g_lowered.emplace(key, range).first;
+    it = g_lowered.emplace(key, std::move(range)).first;
   }
 
   const LoweredRange& range = it->second;
+  if (range.as_is) {
+    glDrawElements(mode, count, type, indices);
+    return;
+  }
   if (!range.buffer) {
-    if (range.count == count) {
-      glDrawElements(mode, count, type, indices);
-    }
     return;
   }
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, range.buffer);
-  glDrawElements(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, nullptr);
+  draw_batches(range.batches, nullptr);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
 }
 

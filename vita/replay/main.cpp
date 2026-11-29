@@ -34,7 +34,7 @@ using vita_log::log;
 
 // The newlib heap: what the renderer, the loader's level data and the capture get
 // (VitaSDK reads this symbol).
-unsigned int _newlib_heap_size_user = 300 * 1024 * 1024;
+unsigned int _newlib_heap_size_user = 276 * 1024 * 1024;
 
 namespace {
 
@@ -124,6 +124,18 @@ int run(bool can_compile) {
     }
   }
 
+  // unpack-hashes: log what the loader unpacks from each level, to compare with render-replay
+  // --unpack-hashes on the desktop, and stop
+  if (file_exists((std::string(kData) + "/replay/unpack-hashes").c_str())) {
+    for (auto& name : FrameReplay(std::move(capture)).levels()) {
+      const std::string path = std::string(kData) + "/out/jak1/fr3/" + name + ".fr3";
+      for (auto& line : fr3_unpack_hashes(path)) {
+        log("unpack: %s %s", name.c_str(), line.c_str());
+      }
+    }
+    return 0;
+  }
+
   if (!can_compile) {
     log("replay: without libshacccg.suprx vitaGL can't compile shaders; checking the data only");
     int result = check_levels(FrameReplay(std::move(capture)));
@@ -135,7 +147,7 @@ int run(bool can_compile) {
   file_util::setup_project_path(fs::path("app0:"), true);
 
   constexpr int MB = 1024 * 1024;
-  if (vglInitWithCustomSizes(4 * MB, kWidth, kHeight, 16 * MB, 96 * MB, 16 * MB, 1 * MB,
+  if (vglInitWithCustomSizes(4 * MB, kWidth, kHeight, 40 * MB, 96 * MB, 16 * MB, 1 * MB,
                              SCE_GXM_MULTISAMPLE_NONE)) {
     log("replay: vitaGL lowered the resolution below %dx%d", kWidth, kHeight);
   }
@@ -148,6 +160,12 @@ int run(bool can_compile) {
   log("replay: creating the renderer (compiles the shaders), heap %u MB used", heap_mb());
   OpenGLRenderer renderer(texture_pool, loader, version);
   log("replay: renderer created, heap %u MB used", heap_mb());
+  // multidraw: draw the background with glMultiDrawElements's stand-in instead of an index list
+  // made each frame (vita:replay --multidraw), to compare the two
+  if (file_exists((std::string(kData) + "/replay/multidraw").c_str())) {
+    renderer.set_no_multidraw(false);
+    log("replay: multidraw on");
+  }
   // only.txt: draw only these kinds of renderers (render-replay --only), one per line
   const std::string only_path = std::string(kData) + "/replay/only.txt";
   if (file_exists(only_path.c_str())) {
@@ -163,6 +181,43 @@ int run(bool can_compile) {
   log("replay: loading levels, heap %u MB used", heap_mb());
   replay.prepare(*loader, *texture_pool);
   log("replay: levels loaded, heap %u MB used", heap_mb());
+  // gpu-hashes: hash the tie vertex buffers as vitaGL holds them (its buffer name points at the
+  // data), to compare with render-replay --unpack-hashes
+  if (file_exists((std::string(kData) + "/replay/gpu-hashes").c_str())) {
+    struct VboHead {
+      void* ptr;
+      int32_t size;
+    };
+    for (auto& name : replay.levels()) {
+      auto* level = loader->get_tfrag3_level(name);
+      if (!level) {
+        continue;
+      }
+      for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
+        for (size_t i = 0; i < level->tie_data[geo].size(); i++) {
+          auto* head = reinterpret_cast<const VboHead*>(level->tie_data[geo][i].vertex_buffer);
+          const size_t count = head->size / sizeof(tfrag3::PreloadedVertex);
+          auto& cpu_indices = level->level->tie_trees[geo][i].unpacked.indices;
+          auto* ihead = reinterpret_cast<const VboHead*>(level->tie_data[geo][i].index_buffer);
+          u64 h1 = 1469598103934665603ull, h2 = 1469598103934665603ull;
+          for (size_t k = 0; k < cpu_indices.size() * 4; k++) {
+            h1 = (h1 ^ ((const u8*)cpu_indices.data())[k]) * 1099511628211ull;
+          }
+          for (int k = 0; k < ihead->size; k++) {
+            h2 = (h2 ^ ((const u8*)ihead->ptr)[k]) * 1099511628211ull;
+          }
+          log("gpu: %s tie %d %u: %u cpu indices %016llx, gpu %d bytes %016llx", name.c_str(), geo,
+              (unsigned)i, (unsigned)cpu_indices.size(), (unsigned long long)h1, (int)ihead->size,
+              (unsigned long long)h2);
+          log("gpu: %s tie %d %u: %u vertices %016llx at %p", name.c_str(), geo, (unsigned)i,
+              (unsigned)count,
+              (unsigned long long)preloaded_vertex_hash(
+                  static_cast<const tfrag3::PreloadedVertex*>(head->ptr), count),
+              head->ptr);
+        }
+      }
+    }
+  }
   // Vita3K loses what an open file holds when it crashes: close the renderer's log here, and
   // start another for the frames
   lg::finish();
@@ -180,6 +235,7 @@ int run(bool can_compile) {
 
   const SceUInt64 start = sceKernelGetProcessTimeWide();
   uint32_t frame = 0;
+  bool shot_ready = false;
   for (;;) {
     replay.render(renderer, options);
     vglSwapBuffers(GL_FALSE);
@@ -188,7 +244,10 @@ int run(bool can_compile) {
       log("replay: first frame drawn");
     }
     // vita:replay takes its screenshot once this is in the log
-    if (frame == kShotFrame) {
+    // (or after 5 s of frames, when the frames are slow)
+    if (!shot_ready && (frame == kShotFrame ||
+                        (frame >= 2 && sceKernelGetProcessTimeWide() - start >= 5000000ull))) {
+      shot_ready = true;
       log("replay: %u frames drawn, ready for the screenshot", (unsigned)frame);
     }
     SceCtrlData pad{};

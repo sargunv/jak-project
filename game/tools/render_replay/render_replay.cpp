@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
   int frames = 3;
 
   CLI::App app{"Draw an OpenGOAL frame capture"};
-  app.add_option("capture", capture_path, "The .fcap file")->required();
+  app.add_option("capture", capture_path, "The .fcap file");
   app.add_option("-o,--output", output, "Screenshot to write (PNG)");
   app.add_option("--width", width, "Internal resolution width");
   app.add_option("--height", height, "Internal resolution height");
@@ -65,7 +65,19 @@ int main(int argc, char** argv) {
       "--only", only,
       "Draw only these kinds of bucket renderers (tfrag, tie, shrub, tex, merc, generic, "
       "sprite, ocean, other) or bucket renderers by name (l0-tfrag-tie)");
+  bool no_multidraw = false;
+  app.add_flag("--no-multidraw", no_multidraw,
+               "One draw per background draw, from an index list made each frame, as on the Vita");
+  std::string unpack_hashes;
+  app.add_option("--unpack-hashes", unpack_hashes,
+                 "Print hashes of an fr3 file's unpacked background trees and exit");
   CLI11_PARSE(app, argc, argv);
+  if (!unpack_hashes.empty()) {
+    for (auto& line : fr3_unpack_hashes(unpack_hashes)) {
+      printf("%s\n", line.c_str());
+    }
+    return 0;
+  }
 
   lg::initialize();
   if (!file_util::setup_project_path(
@@ -115,6 +127,7 @@ int main(int argc, char** argv) {
       file_util::get_jak_project_dir() / "out" / game_version_names[version] / "fr3",
       level_count(version));
   OpenGLRenderer renderer(texture_pool, loader, version);
+  renderer.set_no_multidraw(no_multidraw);
   if (!only.empty()) {
     lg::info("render-replay: {} bucket renderers on", renderer.enable_only(only));
   }

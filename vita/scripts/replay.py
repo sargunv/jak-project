@@ -128,10 +128,19 @@ def levels_of(out: pathlib.Path) -> list[str]:
     raise SystemExit("couldn't find the capture's levels in render-replay's log")
 
 
-def vita(out: pathlib.Path, seconds: int, only: list[str]) -> dict:
+def vita(out: pathlib.Path, seconds: int, only: list[str], multidraw: bool) -> dict:
     # A Vita3K state folder of its own (vita3k-run.sh's OG_VITA3K_STATE), so other runs at the
     # same time don't touch its memory card
     home = pathlib.Path(os.environ["VITA3K_HOME"])
+    # Vita3K builds before 4477 garble draws from large vertex buffers (vita/tools/versions.sh)
+    pins = (ROOT / "vita/tools/versions.sh").read_text()
+    pinned = next(
+        line.split("=")[1] for line in pins.splitlines() if line.startswith("VITA3K_BUILD=")
+    )
+    stamp = home / ".opengoal-vita-stamp"
+    installed = stamp.read_text().strip() if stamp.exists() else "none"
+    if installed != pinned:
+        print(f"warning: Vita3K {installed} in {home}, {pinned} pinned: run mise run vita:setup")
     state = pathlib.Path(os.environ.get("OG_VITA3K_STATE", home / "home-replay"))
     fs = state / "Library/Application Support/Vita3K/Vita3K/fs"
     ux0 = fs / "ux0"
@@ -146,6 +155,9 @@ def vita(out: pathlib.Path, seconds: int, only: list[str]) -> dict:
     (data / "out/jak1/fr3").mkdir(parents=True, exist_ok=True)
     shutil.copy(out / "capture.fcap", data / "replay/capture.fcap")
     shutil.copy(out / "levels.txt", data / "replay/levels.txt")
+    (data / "replay/multidraw").unlink(missing_ok=True)
+    if multidraw:
+        (data / "replay/multidraw").write_text("")
     only_txt = data / "replay/only.txt"
     only_txt.unlink(missing_ok=True)
     if only:
@@ -185,6 +197,11 @@ def main() -> int:
         "--seconds", type=int, default=120, help="how long the app may take to draw in Vita3K"
     )
     parser.add_argument(
+        "--multidraw",
+        action="store_true",
+        help="on the Vita, draw the background as the desktop does (many small draws)",
+    )
+    parser.add_argument(
         "--only",
         default="",
         help="draw only these kinds of renderers, comma-separated (tfrag,tie,shrub,merc,generic,"
@@ -213,7 +230,7 @@ def main() -> int:
         levels = (out / "levels.txt").read_text().split()
         render_replay(out, f"desktop-{'-'.join(only)}.png", VITA_RES, levels, only)
     if "vita" in steps:
-        report["vita"] = vita(out, args.seconds, only)
+        report["vita"] = vita(out, args.seconds, only, args.multidraw)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     print(f"Output in {out.relative_to(ROOT)}")

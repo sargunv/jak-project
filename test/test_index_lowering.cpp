@@ -42,3 +42,20 @@ TEST(IndexLowering, TrianglesRestartTheirCount) {
   const std::vector<uint32_t> none = {0, 1, 2};
   EXPECT_FALSE(has_restart(none.data(), none.size()));
 }
+
+TEST(IndexLowering, U16BatchesRebaseAndSplit) {
+  const std::vector<uint32_t> tris = {100000, 100001, 100002, 100003, 100004, 100005,
+                                      200000, 200001, 200002, 0,      70000,  70001};
+  std::vector<uint16_t> out;
+  std::vector<Batch> batches;
+  to_u16_batches(tris.data(), tris.size(), &out, &batches);
+  ASSERT_EQ(batches.size(), 2u);
+  EXPECT_EQ(batches[0].first, 0u);
+  EXPECT_EQ(batches[0].count, 6u);
+  EXPECT_EQ(batches[0].base, 100000u);
+  EXPECT_EQ(batches[1].first, 6u);
+  EXPECT_EQ(batches[1].count, 3u);
+  EXPECT_EQ(batches[1].base, 200000u);
+  // the last triangle spans 70001 vertices and is dropped
+  EXPECT_EQ(out, (std::vector<uint16_t>{0, 1, 2, 3, 4, 5, 0, 1, 2}));
+}

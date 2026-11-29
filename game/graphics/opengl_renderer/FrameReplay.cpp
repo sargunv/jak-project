@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <type_traits>
 
+#include "common/custom_data/Tfrag3Data.h"
 #include "common/log/log.h"
+#include "common/util/FileUtil.h"
+#include "common/util/compress.h"
 
 #include "fmt/ranges.h"
 
@@ -60,4 +64,84 @@ void FrameReplay::render(OpenGLRenderer& renderer, RenderOptions options) {
   options.offset_of_s7 = m_capture.offset_of_s7;
   options.pmode_alp_register = m_capture.pmode_alp;
   renderer.render(DmaFollower(memory_base(), m_capture.dma_offset), options);
+}
+
+namespace {
+u64 fnv1a(const void* data, size_t size, u64 h = 1469598103934665603ull) {
+  const auto* p = static_cast<const u8*>(data);
+  for (size_t i = 0; i < size; i++) {
+    h = (h ^ p[i]) * 1099511628211ull;
+  }
+  return h;
+}
+
+u64 hash_vector(const std::vector<u32>& v) {
+  return fnv1a(v.data(), v.size() * sizeof(u32));
+}
+
+// field by field: the struct has padding
+template <typename V>
+u64 hash_vector(const std::vector<V>& v) {
+  u64 h = 1469598103934665603ull;
+  for (auto& x : v) {
+    h = fnv1a(&x.x, sizeof(x.x), h);
+    h = fnv1a(&x.y, sizeof(x.y), h);
+    h = fnv1a(&x.z, sizeof(x.z), h);
+    h = fnv1a(&x.s, sizeof(x.s), h);
+    h = fnv1a(&x.t, sizeof(x.t), h);
+    if constexpr (std::is_same_v<V, tfrag3::PreloadedVertex>) {
+      h = fnv1a(&x.color_index, sizeof(x.color_index), h);
+      h = fnv1a(&x.nor, sizeof(x.nor), h);
+      h = fnv1a(&x.r, 4, h);
+    } else {
+      h = fnv1a(&x.color_index, sizeof(x.color_index), h);
+      h = fnv1a(x.rgba_base, 3, h);
+    }
+  }
+  return h;
+}
+}  // namespace
+
+u64 preloaded_vertex_hash(const tfrag3::PreloadedVertex* vertices, size_t count) {
+  return hash_vector(std::vector<tfrag3::PreloadedVertex>(vertices, vertices + count));
+}
+
+std::vector<std::string> fr3_unpack_hashes(const std::string& fr3_path) {
+  std::vector<std::string> result;
+  auto data = file_util::read_binary_file(fr3_path);
+  auto decompressed = compression::decompress_zstd(data.data(), data.size());
+  Serializer ser(decompressed.data(), decompressed.size());
+  tfrag3::Level level;
+  level.serialize(ser);
+  for (int geo = 0; geo < tfrag3::TFRAG_GEOS; geo++) {
+    for (size_t i = 0; i < level.tfrag_trees[geo].size(); i++) {
+      auto& tree = level.tfrag_trees[geo][i];
+      tree.unpack();
+      result.push_back(
+          fmt::format("tfrag {} {}: {} vertices {:016x}, {} indices {:016x}", geo, i,
+                      tree.unpacked.vertices.size(), hash_vector(tree.unpacked.vertices),
+                      tree.unpacked.indices.size(), hash_vector(tree.unpacked.indices)));
+      tree.unpacked = {};
+    }
+  }
+  for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
+    for (size_t i = 0; i < level.tie_trees[geo].size(); i++) {
+      auto& tree = level.tie_trees[geo][i];
+      tree.unpack();
+      result.push_back(
+          fmt::format("tie {} {}: {} vertices {:016x}, {} indices {:016x}", geo, i,
+                      tree.unpacked.vertices.size(), hash_vector(tree.unpacked.vertices),
+                      tree.unpacked.indices.size(), hash_vector(tree.unpacked.indices)));
+      tree.unpacked = {};
+    }
+  }
+  for (size_t i = 0; i < level.shrub_trees.size(); i++) {
+    auto& tree = level.shrub_trees[i];
+    tree.unpack();
+    result.push_back(fmt::format("shrub {}: {} vertices {:016x}, {} indices {:016x}", i,
+                                 tree.unpacked.vertices.size(), hash_vector(tree.unpacked.vertices),
+                                 tree.indices.size(), hash_vector(tree.indices)));
+    tree.unpacked = {};
+  }
+  return result;
 }
