@@ -28,7 +28,8 @@ Steps, all by default (run them one at a time with --steps):
     python3 vita/scripts/goal2c-mixed.py --jump robocave-start --bisect
 
 --suite runs translate and lib, then every level jump and replay (SUITE_PLACES, SUITE_MECHANICS,
-SUITE_REPLAYS). --bisect finds the object whose C makes the last check at --jump differ.
+SUITE_DEBUG, SUITE_REPLAYS). --bisect finds the object whose C makes the last check at --jump
+differ.
 
 Exit status: 0 when every step passed. Logs go to out/goal2c/jak1/check/.
 """
@@ -175,6 +176,11 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+# --debug: the runs boot with -debug, so the objects' debug segments load and their translated
+# functions (inspect methods, defun-debug...) run too. Without a display the debug text doesn't
+# reach the DMA chain, so both hashes are compared as usual.
+DEBUG = {"on": False}
+
 # Each gk run gets its own config folder here, removed when the run ends. A killed check leaves
 # its folder behind: those older than a day are removed when a check starts.
 CONFIGS = OUT / "check" / "config"
@@ -195,7 +201,9 @@ def start_gk(log: pathlib.Path, env_extra: dict[str, str]) -> tuple[subprocess.P
     config = tempfile.mkdtemp(prefix="gk-", dir=CONFIGS)
     cmd = [str(BIN / "game/gk"), "--disable-ansi", "--no-display", "--game", "jak1"]
     cmd += [f"--port={free_port()}", "--proj-path", str(ROOT), "--config-path", config]
-    cmd += ["--", "-boot", "-fakeiso"]  # no -debug: debug text changes every frame
+    cmd += ["--", "-boot", "-fakeiso"]
+    if DEBUG["on"]:
+        cmd.append("-debug")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOAL2C_")}
     env.update(env_extra)
     with open(log, "w") as f:
@@ -574,6 +582,8 @@ SUITE_MECHANICS = {
     "snow-flut-flut": {"GOAL2C_PROGRESS": "17,103,105"},
     "finalboss-fight": {"GOAL2C_PROGRESS": "17,103,105", "GOAL2C_CELLS": "100"},
 }
+# with -debug (--debug): the debug segments' functions run too
+SUITE_DEBUG = ["village1-hut", "misty-start", "citadel-start"]
 SUITE_REPLAYS = sorted((ROOT / "vita/scripts/replays").glob("*.txt"))  # played from boot
 
 
@@ -589,6 +599,9 @@ def suite(args) -> int:
     for place, progress in SUITE_MECHANICS.items():
         name = place + "+progress"
         jobs.append((name, [*base, "--jump", place, "--tag", name], progress))
+    for place in SUITE_DEBUG:
+        cmd = [*base, "--jump", place, "--debug", "--tag", place + "-debug"]
+        jobs.append((place + "+debug", cmd, {}))
     for replay in SUITE_REPLAYS:
         cmd = [*base, "--jump", "", "--replay", str(replay), "--seconds", str(args.replay_seconds)]
         jobs.append(("boot+" + replay.stem, cmd, {}))
@@ -691,6 +704,11 @@ def main() -> int:
     )
     ap.add_argument("--tag", default="", help="name of the check's logs (default: the place)")
     ap.add_argument(
+        "--debug",
+        action="store_true",
+        help="boot with -debug, so the translated functions of the debug segments run too",
+    )
+    ap.add_argument(
         "--goalc-kernel",
         action="store_true",
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
@@ -700,6 +718,7 @@ def main() -> int:
     prune_configs()
     if args.goalc_kernel:
         MIXED.clear()
+    DEBUG["on"] = args.debug
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})
         SCRUB["GOAL2C_SCRUB_STACK"] = "1"

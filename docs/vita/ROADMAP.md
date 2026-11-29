@@ -202,8 +202,9 @@ Ahead-of-time backend (goal2c, from jak-vita):
 - [x] A game-state fingerprint next to the DMA one, compared in every check
       (README, "goal2c and mixed mode").
 - [x] `mise run desktop:goal2c-suite`: translate all of Jak 1, then a jump to a
-      continue point of each of the 21 levels and 6 places with the progress
-      their mechanics need, 60 s of game time each, and jak-vita's recorded play
+      continue point of each of the 21 levels, 6 places with the progress their
+      mechanics need and 3 booted with `-debug` (the debug segments' translated
+      functions run too), 60 s of game time each, and jak-vita's recorded play
       from boot (180 s), two at a time, from the LLVM IR by default (`--c` for
       the C). It has passed from both.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
@@ -315,7 +316,8 @@ point 600 frames after `*target*` appears, then follows
 `vita/scripts/goal2c-route.txt` (run, jump, punch, spin, crouch). `+progress`
 checks close tasks and set power cells first, as jak-vita did for the zoomer,
 the flut flut and the final boss; the pad script doesn't get Jak onto the
-vehicles, so those levels' code runs but not their vehicle mechanics.
+vehicles, so those levels' code runs but not their vehicle mechanics. `+debug`
+checks boot with `-debug`, so the debug segments' functions run too.
 `boot+jak-vita-route` plays jak-vita's recorded play from boot. Its sync points
 (Jak's position each second, as jak-vita recorded it on x86) stop matching at
 frame 2460, 41 s in: Jak's position differs there in the low bits of its floats,
@@ -328,37 +330,40 @@ every frame's two hashes match.
 
 | Check                       | Functions translated | Frames compared | Game time compared | Result | Took |
 | --------------------------- | -------------------: | --------------: | -----------------: | ------ | ---: |
-| `training-start`            |                 4623 |            4277 |             61.2 s | same   | 19 s |
-| `village1-hut`              |                 4896 |            4381 |             63.0 s | same   | 20 s |
-| `beach-start`               |                 4896 |            4280 |             61.3 s | same   | 21 s |
-| `jungle-start`              |                 4807 |            4340 |             62.3 s | same   | 23 s |
-| `jungle-tower`              |                 4888 |            4411 |             63.5 s | same   | 17 s |
-| `misty-start`               |                 4991 |            4384 |             63.0 s | same   | 20 s |
-| `firecanyon-start`          |                 4724 |            4270 |             61.1 s | same   | 15 s |
-| `village2-start`            |                 4932 |            4363 |             62.7 s | same   | 23 s |
-| `sunken-start`              |                 5158 |            4318 |             61.9 s | same   | 23 s |
-| `sunkenb-start`             |                 4950 |            4228 |             60.4 s | same   | 36 s |
-| `swamp-start`               |                 5128 |            4245 |             60.7 s | same   | 23 s |
-| `rolling-start`             |                 5065 |            4484 |             64.7 s | same   | 22 s |
-| `ogre-start`                |                 5080 |            4371 |             62.8 s | same   | 32 s |
-| `village3-start`            |                 4958 |            4232 |             60.5 s | same   | 23 s |
-| `snow-start`                |                 5117 |            4506 |             65.1 s | same   | 13 s |
-| `maincave-start`            |                 4946 |            4411 |             63.5 s | same   | 16 s |
-| `darkcave-start`            |                 4872 |            4369 |             62.8 s | same   | 14 s |
-| `robocave-start`            |                 4881 |            4353 |             62.5 s | same   | 18 s |
-| `lavatube-start`            |                 4885 |            4209 |             60.1 s | same   | 12 s |
-| `citadel-start`             |                 5120 |            4221 |             60.3 s | same   | 14 s |
-| `finalboss-start`           |                 5187 |            4581 |             66.3 s | same   | 13 s |
-| `misty-bike+progress`       |                 4991 |            4444 |             64.0 s | same   | 17 s |
-| `firecanyon-start+progress` |                 4724 |            4556 |             65.9 s | same   | 13 s |
-| `lavatube-start+progress`   |                 4885 |            4490 |             64.8 s | same   | 16 s |
-| `ogre-race+progress`        |                 5080 |            4489 |             64.8 s | same   | 19 s |
-| `snow-flut-flut+progress`   |                 5117 |            4411 |             63.5 s | same   | 16 s |
-| `finalboss-fight+progress`  |                 5187 |            4549 |             65.8 s | same   | 15 s |
-| `boot+jak-vita-route`       |                 5013 |           10902 |            181.7 s | same   | 34 s |
+| `training-start`            |                 4623 |            4579 |             66.3 s | same   | 14 s |
+| `village1-hut`              |                 4896 |            4300 |             61.6 s | same   | 14 s |
+| `beach-start`               |                 4896 |            4501 |             65.0 s | same   | 14 s |
+| `jungle-start`              |                 4807 |            4240 |             60.6 s | same   | 14 s |
+| `jungle-tower`              |                 4888 |            4554 |             65.9 s | same   | 12 s |
+| `misty-start`               |                 4991 |            4223 |             60.4 s | same   | 13 s |
+| `firecanyon-start`          |                 4724 |            4413 |             63.5 s | same   | 11 s |
+| `village2-start`            |                 4932 |            4463 |             64.3 s | same   | 18 s |
+| `sunken-start`              |                 5158 |            4378 |             62.9 s | same   | 16 s |
+| `sunkenb-start`             |                 4950 |            4306 |             61.7 s | same   | 21 s |
+| `swamp-start`               |                 5128 |            4446 |             64.1 s | same   | 16 s |
+| `rolling-start`             |                 5065 |            4339 |             62.3 s | same   | 13 s |
+| `ogre-start`                |                 5080 |            4411 |             63.5 s | same   | 20 s |
+| `village3-start`            |                 4958 |            4272 |             61.2 s | same   | 19 s |
+| `snow-start`                |                 5117 |            4667 |             67.8 s | same   | 13 s |
+| `maincave-start`            |                 4946 |            4511 |             65.2 s | same   | 16 s |
+| `darkcave-start`            |                 4872 |            4208 |             60.1 s | same   | 13 s |
+| `robocave-start`            |                 4881 |            4353 |             62.5 s | same   | 17 s |
+| `lavatube-start`            |                 4885 |            4332 |             62.2 s | same   | 12 s |
+| `citadel-start`             |                 5120 |            4523 |             65.3 s | same   | 13 s |
+| `finalboss-start`           |                 5187 |            4662 |             67.7 s | same   | 12 s |
+| `misty-bike+progress`       |                 4991 |            4283 |             61.4 s | same   | 14 s |
+| `firecanyon-start+progress` |                 4724 |            4393 |             63.2 s | same   | 11 s |
+| `lavatube-start+progress`   |                 4885 |            4372 |             62.8 s | same   | 12 s |
+| `ogre-race+progress`        |                 5080 |            4224 |             60.4 s | same   | 13 s |
+| `snow-flut-flut+progress`   |                 5117 |            4310 |             61.8 s | same   | 13 s |
+| `finalboss-fight+progress`  |                 5187 |            4284 |             61.4 s | same   | 12 s |
+| `village1-hut+debug`        |                 6521 |            4562 |             66.0 s | same   | 13 s |
+| `misty-start+debug`         |                 6960 |            4369 |             62.8 s | same   | 12 s |
+| `citadel-start+debug`       |                 7122 |            4422 |             63.7 s | same   | 12 s |
+| `boot+jak-vita-route`       |                 5013 |           10942 |            182.4 s | same   | 30 s |
 
-All 28 of 28 checks pass from the LLVM IR with the native kernel: 129075 frames
-compared in 292 s (two checks at a time, load average about 25), 5 min 39 s for
+All 31 of 31 checks pass from the LLVM IR with the native kernel: 142842 frames
+compared in 238 s (two checks at a time, load average about 25), 4 min 23 s for
 the task, translating and building the IR included. In each check the native
 kernel resumes threads about 4400 times a second of game time; at `misty-start`,
 by 262144 resumes it had started 645 threads, run 265076 `reset-and-call`s, 535
@@ -367,10 +372,9 @@ catches and as many throws, 753 state jumps and 310 jumps to
 (not the whole suite: the C isn't validated each time any more).
 
 Functions translated count the ones loaded: functions in the debug segment
-(inspect methods, `defun-debug`) only load with `-debug`, which the check
-doesn't use (its text changes every frame), so those are translated but not run.
-The game runs about 6 times faster than real time without a display, mixed mode
-a bit slower than goalc's code (the trampolines).
+(inspect methods, `defun-debug`) only load with `-debug`, which only the
+`+debug` checks use. The game runs about 6 times faster than real time without a
+display, mixed mode a bit slower than goalc's code (the trampolines).
 
 How much the check catches: one float multiply changed to an add in `atan0`'s C
 shows in the game state at frame 1 and in the DMA chain at frame 4; with
