@@ -1953,15 +1953,19 @@ extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
   static const bool scrub = std::getenv("GOAL2C_SCRUB_STACK") != nullptr;
   if (scrub && deterministic_mode()) {
     // GOAL2C_SCRUB_STACK: zero the dead part of the stack below where this thread's frames go
-    // back (PROCESS_STACK_SIZE below its top, past the temporary threads' cpu-thread at the
-    // bottom; on the fake scratchpad, only its stack half). Code that reads uninitialized stack
-    // ('stack-no-clear) then reads zeros, not what other processes' frames left, which differs
-    // between C and goalc frames. Seen at robocave-start: cam-los-spline-collide's C frame changed
-    // generic merc's packets later in the frame.
-    u32 lo = top - 0x6000 + 0x100;
+    // back. Only on the two stacks processes share: *dram-stack* (from PROCESS_STACK_SIZE below
+    // its top, past a temporary thread's cpu-thread there) and the fake scratchpad's stack half;
+    // a process with a stack of its own has its heap below it. Code that reads uninitialized
+    // stack ('stack-no-clear) then reads zeros, not what other processes' frames left, which
+    // differs between C and goalc frames. Seen at robocave-start: cam-los-spline-collide's C
+    // frame changed generic merc's packets later in the frame.
+    u32 lo = top;
+    u32 dram = symbol_value("*dram-stack*");  // *kernel-dram-stack* is it + 0x8000
     u32 spad = symbol_value("*fake-scratchpad-stack*");
-    if (spad && top > spad && top <= spad + 0x10000) {
-      lo = std::max(lo, spad + 0x4000);
+    if (valid_goal(dram) && top == dram + 0x8000) {
+      lo = top - 0x6000 + 0x200;
+    } else if (spad && top == spad + 0x8000) {
+      lo = spad + 0x4000;
     }
     if (lo < sp && sp <= top) {
       memset(g_ee_main_mem + lo, 0, sp - lo);

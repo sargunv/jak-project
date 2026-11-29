@@ -59,7 +59,8 @@ FATAL = re.compile(r"\[die\]|\[goal2c\] signal|Segmentation fault|SIGSEGV|unhand
 
 
 def objects(selectors: list[str]) -> list[tuple[str, str]]:
-    """(object, source) in build order for each folder (engine/math) or object name given."""
+    """(object, source) in build order for each folder (engine/math) or object name given; "pc"
+    selects the PC port's files."""
     table = json.loads((ROOT / "goal_src/jak1/build/all_objs.json").read_text())
     found = []
     for name, _, version, _, folder in table:
@@ -69,6 +70,14 @@ def objects(selectors: list[str]) -> list[tuple[str, str]]:
             src = f"goal_src/jak1/{folder}/{name}.gc"
             if (ROOT / src).exists():
                 found.append((name, src))
+    # the PC port's own files (goal_src/jak1/pc) aren't in all_objs.json: those the game builds
+    for gc in sorted((ROOT / "goal_src/jak1/pc").rglob("*.gc")):
+        folder = gc.parent.relative_to(ROOT / "goal_src/jak1").as_posix()
+        built = (ROOT / "out/jak1/obj" / f"{gc.stem}.o").exists()
+        if built and any(
+            sel in (gc.stem, folder) or folder.startswith(sel + "/") for sel in selectors
+        ):
+            found.append((gc.stem, gc.relative_to(ROOT).as_posix()))
     return found
 
 

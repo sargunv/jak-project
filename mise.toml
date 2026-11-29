@@ -87,6 +87,14 @@ flag "--llvm" help="Run goal2c's LLVM IR instead of its C"
 '''
 run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}" $([[ ${usage_llvm:-false} == true ]] && echo --llvm)'
 
+[tasks."desktop:goal2c-suite"]
+description = "Translate all of Jak 1 with goal2c and compare it with goalc's code: a jump to every level and recorded play"
+usage = '''
+flag "--llvm" help="Run goal2c's LLVM IR instead of its C"
+flag "--seconds <seconds>" default="60" help="Game time to compare after each jump"
+'''
+run = 'python3 vita/scripts/goal2c-mixed.py --suite --objs kernel engine levels pc --seconds "${usage_seconds}" $([[ ${usage_llvm:-false} == true ]] && echo --llvm)'
+
 # ---- android -----------------------------------------------------------------
 
 [tasks."android:native"]

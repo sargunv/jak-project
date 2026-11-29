@@ -20,6 +20,11 @@
  * - GOAL2C_JUMP=<continue point> (with GOAL2C_FINGERPRINT): GOAL2C_JUMP_FRAME frames (600) after
  *   *target* exists, start play there, as the REPL's (start 'play (get-continue-by-name ...)).
  * - GOAL2C_REPLAY=<script> / GOAL2C_RECORD=<file>: pad 0 from a script, or recorded to one.
+ * - GOAL2C_STATE=1 (with GOAL2C_FINGERPRINT): "[state] <frame> <hash>", a hash of the game state
+ *   (process tree, camera, game-info), and GOAL2C_STATE_DETAIL=<frame>,... to see what differs.
+ * - GOAL2C_OBJ_GOAL=<obj>,... (or all) / GOAL2C_FN_GOAL=<name>,...: keep those in goalc's code.
+ * - GOAL2C_SCRUB_STACK=1: with the native suspend, in deterministic mode, zero the dead part of
+ *   the process stack on each resume.
  *
  * Mixed mode exists on arm64 (macOS and Linux). jak-vita's x86-64 Linux trampolines aren't
  * ported yet; there GOAL2C_LIB is ignored with a warning.
