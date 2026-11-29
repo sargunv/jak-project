@@ -15,7 +15,10 @@
  * - C -> GOAL: g2c_call_goal8 sets x20 (pp), x21 (symbol table), x22 (memory base) and x27
  *   (executable view base) and calls the function object through a pad in GOAL memory, so the
  *   GOAL code sees a return address in GOAL memory (catch frames keep it as a 32-bit GOAL
- *   address). It saves q8-q15 whole, since GOAL only preserves their low 32 bits.
+ *   address). It saves q8-q15 whole, since GOAL only preserves their low 32 bits, and all of
+ *   AAPCS64's callee-saved registers (x19-x28): a throw inside the call (go in a process's init,
+ *   which throws to run-function-in-process's catch frame) unwinds C frames without restoring
+ *   what they saved, and GOAL's catch only restores GOAL's saved registers (x19, x23-x26).
  * - 128-bit arguments (v1-v8) and return (v0): g2c_q_call stores x0-x7 and q1-q8 in arrays for
  *   the function's __q wrapper; g2c_call_goal_q loads them back.
  * - Statics: the C asks for (segment, offset); the segment base comes from the header of the
@@ -136,6 +139,9 @@ g2c_call_goal8:
   stp x20, x21, [sp, #-16]!
   stp x22, x27, [sp, #-16]!
   stp x5, x19, [sp, #-16]!
+  stp x23, x24, [sp, #-16]!
+  stp x25, x26, [sp, #-16]!
+  stp x28, xzr, [sp, #-16]!
   sub sp, sp, #128
   stp q8, q9, [sp]
   stp q10, q11, [sp, #32]
@@ -157,6 +163,9 @@ g2c_call_goal8:
   ldp q12, q13, [sp, #64]
   ldp q14, q15, [sp, #96]
   add sp, sp, #128
+  ldp x28, xzr, [sp], #16
+  ldp x25, x26, [sp], #16
+  ldp x23, x24, [sp], #16
   ldp x5, x19, [sp], #16
   str x20, [x5]
   ldp x22, x27, [sp], #16
@@ -173,6 +182,8 @@ g2c_call_goal_q:
   stp x20, x21, [sp, #-16]!
   stp x22, x27, [sp, #-16]!
   stp x19, x28, [sp, #-16]!
+  stp x23, x24, [sp, #-16]!
+  stp x25, x26, [sp, #-16]!
   sub sp, sp, #128
   stp q8, q9, [sp]
   stp q10, q11, [sp, #32]
@@ -200,6 +211,8 @@ g2c_call_goal_q:
   ldp q12, q13, [sp, #64]
   ldp q14, q15, [sp, #96]
   add sp, sp, #128
+  ldp x25, x26, [sp], #16
+  ldp x23, x24, [sp], #16
   ldp x19, x28, [sp], #16
   ldp x22, x27, [sp], #16
   ldp x20, x21, [sp], #16
