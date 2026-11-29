@@ -32,6 +32,7 @@ import platform
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,8 @@ OUT = ROOT / "out" / "goal2c" / "jak1"
 BIN = ROOT / "build" / "Release" / "bin"
 LIB = OUT / ("libgoal2c_jak1.dylib" if platform.system() == "Darwin" else "libgoal2c_jak1.so")
 FINGERPRINT = re.compile(r"\[fingerprint\] (\d+) ([0-9a-f]+) strict ([0-9a-f]+)")
+STATE = re.compile(r"\[state\] (\d+) ([0-9a-f]+) \((\d+) nodes, (\d+) processes")
+STATE_NODE = re.compile(r"\[state-(?:node|global)\] (\d+) (.*) ([0-9a-f]{16})")
 JUMP = re.compile(r"\[jump\] frame (\d+)")
 REPLACED = re.compile(
     r"\[goal2c\] ([^:]+): (\d+) functions in C .*?, (\d+) stay.*?\((\d+) write pp\)"
@@ -155,30 +158,33 @@ def frames(log: pathlib.Path) -> tuple[list[tuple[str, str]], int | None]:
     return fps, int(jump.group(1)) if jump else None
 
 
-def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool) -> bool:
+def states(log: pathlib.Path) -> dict[int, str]:
+    return {int(f): h for f, h, _, _ in STATE.findall(log.read_text(errors="replace"))}
+
+
+def run_pair(
+    tag: str, env: dict[str, str], lib: bool, until_frames, timeout: float
+) -> tuple[dict[str, pathlib.Path], float]:
+    """Runs goalc's code and mixed mode (or goalc's twice) side by side until until_frames(name,
+    log) is true for both, one of them exits, or timeout. Returns the logs and the time taken."""
     logs = OUT / "check"
     logs.mkdir(parents=True, exist_ok=True)
-    common = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump}
-    if replay:
-        common["GOAL2C_REPLAY"] = str(pathlib.Path(replay).resolve())
-    runs = {
-        "goalc": logs / f"{jump}-goalc.log",
-        "mixed": logs / f"{jump}-mixed.log",
-    }
+    runs = {"goalc": logs / f"{tag}-goalc.log", "mixed": logs / f"{tag}-mixed.log"}
+    dumps = {n: {"GOAL2C_DUMP_PREFIX": f"{logs}/{tag}-{n}-"} for n in runs}
     procs = {
-        "goalc": start_gk(runs["goalc"], common),
-        "mixed": start_gk(runs["mixed"], common if twice else {**common, "GOAL2C_LIB": str(LIB)}),
+        "goalc": start_gk(runs["goalc"], {**env, **dumps["goalc"]}),
+        "mixed": start_gk(
+            runs["mixed"],
+            {**env, **dumps["mixed"], **({"GOAL2C_LIB": str(LIB)} if lib else {})},
+        ),
     }
-    need = int(seconds * 60)
     start = time.monotonic()
     try:
         while time.monotonic() - start < timeout:
             time.sleep(1)
-            enough = []
-            for name in procs:
-                fps, at = frames(runs[name])
-                enough.append(at is not None and len(fps) > at + need)
-            if all(enough) or any(p.poll() is not None for p, _ in procs.values()):
+            if all(until_frames(n, runs[n]) for n in procs) or any(
+                p.poll() is not None for p, _ in procs.values()
+            ):
                 break
     finally:
         for p, config in procs.values():
@@ -186,7 +192,135 @@ def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool) -
                 p.kill()
                 p.wait()
             shutil.rmtree(config, ignore_errors=True)
-    took = time.monotonic() - start
+    return runs, time.monotonic() - start
+
+
+def word(data: bytes, off: int) -> str:
+    """The little-endian 32-bit word at off, in hex."""
+    return data[off : off + 4][::-1].hex()
+
+
+def differing_words(a: bytes, b: bytes) -> list[int]:
+    return [o for o in range(0, min(len(a), len(b)), 4) if a[o : o + 4] != b[o : o + 4]]
+
+
+def load_state_dump(path: pathlib.Path) -> dict[int, tuple[int, bytes]]:
+    """A GOAL2C_STATE_DETAIL dump: node tag -> (address, bytes hashed)."""
+    data, out, i = path.read_bytes(), {}, 0
+    while i + 16 <= len(data):
+        tag, addr, size, _ = struct.unpack_from("<4I", data, i)
+        out[tag] = (addr, data[i + 16 : i + 16 + size])
+        i += 16 + size
+    return out
+
+
+def state_detail(
+    jump: str, env: dict[str, str], frames_: list[int], twice: bool, timeout: float
+) -> dict[tuple[str, int], int]:
+    """Runs both again with GOAL2C_STATE_DETAIL at those frames and prints what differs: the
+    nodes, and each differing word as (node type, byte offset in the node). Returns those sites
+    with the number of frames each differed in."""
+    env = {**env, "GOAL2C_STATE_DETAIL": ",".join(str(f) for f in frames_)}
+    last = max(frames_)
+
+    def reached(_name, log):
+        return f"[state] {last + 1} " in log.read_text(errors="replace")
+
+    runs, _ = run_pair(f"{jump}-detail", env, not twice, reached, timeout)
+    sites: dict[tuple[str, int], int] = {}
+    for frame in frames_:
+        nodes = {}
+        for n in runs:
+            nodes[n] = [
+                (rest, h)
+                for f, rest, h in STATE_NODE.findall(runs[n].read_text(errors="replace"))
+                if int(f) == frame
+            ]
+        a, b = nodes["goalc"], nodes["mixed"]
+        dumps = {}
+        for n in runs:
+            path = OUT / "check" / f"{jump}-detail-{n}-state_{frame}.bin"
+            dumps[n] = load_state_dump(path) if path.exists() else {}
+        shown = 0
+        for i in range(max(len(a), len(b))):
+            x = a[i] if i < len(a) else ("-", "-")
+            y = b[i] if i < len(b) else ("-", "-")
+            if x == y:
+                continue
+            if x[0] != y[0]:
+                print(f"  frame {frame}: node {i + 1} is {x[0]} (goalc), {y[0]} (mixed)")
+                break
+            kind = x[0].split()[1] if x[0].split()[0].isdigit() else x[0]
+            da, db = dumps["goalc"].get(i + 1), dumps["mixed"].get(i + 1)
+            offs = []
+            if da and db:
+                pa, pb = da[1], db[1]
+                offs = differing_words(pa, pb)
+                for o in offs:
+                    sites[(kind, o)] = sites.get((kind, o), 0) + 1
+            if shown < 8:
+                words = ", ".join(f"+{o:#x} {word(da[1], o)}/{word(db[1], o)}" for o in offs[:4])
+                print(f"  frame {frame}: {x[0]}: {len(offs)} words differ: {words}")
+                shown += 1
+        if shown == 0:
+            print(f"  frame {frame}: no node differs in the detail run")
+    return sites
+
+
+def load_dma_dump(path: pathlib.Path) -> list[tuple[int, int, int, bytes]]:
+    """A GOAL2C_FINGERPRINT_DUMP file: (transfer, address, VIF tags, data) per transfer."""
+    data, out, i = path.read_bytes(), [], 0
+    while i + 24 <= len(data):
+        idx, addr, size, _ = struct.unpack_from("<4I", data, i)
+        (tag,) = struct.unpack_from("<Q", data, i + 16)
+        out.append((idx, addr, tag, data[i + 24 : i + 24 + size]))
+        i += 24 + size
+    return out
+
+
+def dma_detail(jump: str, env: dict[str, str], frame: int, twice: bool, timeout: float) -> None:
+    """Runs both again with GOAL2C_FINGERPRINT_DUMP=frame and prints the transfers that differ
+    (unmasked: fields the masked hash leaves out show here too)."""
+    env = {**env, "GOAL2C_FINGERPRINT_DUMP": str(frame)}
+
+    def reached(_name, log):
+        return f"[fingerprint] {frame + 1} " in log.read_text(errors="replace")
+
+    run_pair(f"{jump}-dma", env, not twice, reached, timeout)
+    paths = [OUT / "check" / f"{jump}-dma-{n}-fingerprint_{frame}.bin" for n in ("goalc", "mixed")]
+    if not all(p.exists() for p in paths):
+        print(f"  dma: no dump of frame {frame}")
+        return
+    a, b = (load_dma_dump(p) for p in paths)
+    shown = 0
+    for x, y in zip(a, b, strict=False):
+        if x[1:] == y[1:] or shown >= 10:
+            continue
+        shown += 1
+        da, db = x[3], y[3]
+        offs = differing_words(da, db)
+        words = ", ".join(f"+{o:#x} {word(da, o)}/{word(db, o)}" for o in offs[:4])
+        print(
+            f"  dma frame {frame}: transfer {x[0]} at {x[1]:#x}/{y[1]:#x}, VIF1 cmd "
+            f"{(x[2] >> 56) & 0x7F:#x}, {len(da)}/{len(db)} bytes, {len(offs)} words differ: "
+            + words
+        )
+    print(f"  dma: {len(a)} and {len(b)} transfers, dumps {paths[0]} {paths[1]}")
+
+
+def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool, state: bool) -> bool:
+    common = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump}
+    if state:
+        common["GOAL2C_STATE"] = "1"
+    if replay:
+        common["GOAL2C_REPLAY"] = str(pathlib.Path(replay).resolve())
+    need = int(seconds * 60)
+
+    def enough(_name, log):
+        fps, at = frames(log)
+        return at is not None and len(fps) > at + need
+
+    runs, took = run_pair(jump, common, not twice, enough, timeout)
     ok = True
     (a, ja), (b, jb) = frames(runs["goalc"]), frames(runs["mixed"])
     for name, log in runs.items():
@@ -217,9 +351,23 @@ def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool) -
         f"frame {ja}, {n} compared ({after / 60:.1f} s of game time after the jump)"
     )
     print(f"  frames whose strict hash (with fields the hardware ignores) differs: {strict}")
+    if state:
+        sa, sb = states(runs["goalc"]), states(runs["mixed"])
+        common_frames = sorted(set(sa) & set(sb))
+        sfirst = next((f for f in common_frames if sa[f] != sb[f]), None)
+        if len(common_frames) < n:
+            print(f"check: FAIL, game state hashed in {len(common_frames)} frames of {n}")
+            ok = False
+        elif sfirst is not None:
+            print(f"check: FAIL, game state differs from frame {sfirst}")
+            state_detail(jump, common, [sfirst], twice, timeout)
+            ok = False
+        else:
+            print(f"  game state: {len(common_frames)} frames, all equal")
     if first is not None:
         print(f"check: FAIL, frame {first} differs: goalc {a[first][0]}, mixed {b[first][0]}")
         print(f"  logs: {runs['goalc']} {runs['mixed']}")
+        dma_detail(jump, common, first, twice, timeout)
         return False
     if after < need:
         print(f"check: FAIL, only {after} frames after the jump, {need} needed")
@@ -229,6 +377,86 @@ def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool) -
         return False
     print("check: ok" if ok else "check: FAIL")
     return ok
+
+
+def first_mismatch(ref: pathlib.Path, log: pathlib.Path, state: bool) -> int | None:
+    """The first frame where log's DMA hash (or game state) differs from ref's, if any."""
+    (a, _), (b, _) = frames(ref), frames(log)
+    n = min(len(a), len(b))
+    first = next((i for i in range(n) if a[i][0] != b[i][0]), None)
+    if state:
+        sa, sb = states(ref), states(log)
+        sfirst = next((f for f in sorted(set(sa) & set(sb)) if sa[f] != sb[f]), None)
+        if sfirst is not None and (first is None or sfirst < first):
+            first = sfirst
+    return first
+
+
+def bisect(jump: str, replay: str, seconds: float, state: bool, timeout: float) -> int:
+    """Finds the object whose C makes the run differ, with the other objects in goalc's code
+    (GOAL2C_OBJ_GOAL). Assumes one object is enough; says so when it isn't. Compares against the
+    goalc log of the last check at that place."""
+    ref = OUT / "check" / f"{jump}-goalc.log"
+    if not ref.exists():
+        print(f"bisect: no {ref}, run the check first")
+        return 1
+    ref_frames, _ = frames(ref)
+    limit = len(ref_frames) - 1
+    objs = sorted(p.stem for p in OUT.glob("*.c"))
+    env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump, "GOAL2C_LIB": str(LIB)}
+    if state:
+        env["GOAL2C_STATE"] = "1"
+    if replay:
+        env["GOAL2C_REPLAY"] = str(pathlib.Path(replay).resolve())
+
+    def try_sets(sets: list[list[str]]) -> list[int | None]:
+        logs = OUT / "check"
+        procs = []
+        for i, in_c in enumerate(sets):
+            log = logs / f"{jump}-bisect-{i}.log"
+            keep = ",".join(o for o in objs if o not in in_c)
+            procs.append((start_gk(log, {**env, "GOAL2C_OBJ_GOAL": keep}), log))
+        start = time.monotonic()
+        results: list[int | None] = [None] * len(sets)
+        done = [False] * len(sets)
+        try:
+            while not all(done) and time.monotonic() - start < timeout:
+                time.sleep(1)
+                for i, ((p, _), log) in enumerate(procs):
+                    if done[i]:
+                        continue
+                    fm = first_mismatch(ref, log, state)
+                    if fm is not None:
+                        results[i], done[i] = fm, True
+                    elif len(frames(log)[0]) >= limit or p.poll() is not None:
+                        done[i] = True
+        finally:
+            for (p, config), _ in procs:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+                shutil.rmtree(config, ignore_errors=True)
+        return results
+
+    cand = objs
+    print(f"bisect: {len(cand)} objects, compared up to frame {limit}")
+    while len(cand) > 1:
+        half = len(cand) // 2
+        a, b = cand[:half], cand[half:]
+        ra, rb = try_sets([a, b])
+        print(
+            f"  {len(a)} objects: {'differs at ' + str(ra) if ra is not None else 'same'}; "
+            f"{len(b)} objects: {'differs at ' + str(rb) if rb is not None else 'same'}"
+        )
+        if ra is not None and (rb is None or ra <= rb):
+            cand = a
+        elif rb is not None:
+            cand = b
+        else:
+            print(f"bisect: no half differs alone; it takes objects from both: {' '.join(cand)}")
+            return 1
+    print(f"bisect: {cand[0]}")
+    return 0
 
 
 def main() -> int:
@@ -253,7 +481,34 @@ def main() -> int:
         action="store_true",
         help="run goal2c's LLVM IR instead of its C (translated with :goal2ll, built with cc)",
     )
+    ap.add_argument(
+        "--no-state",
+        action="store_true",
+        help="compare only the frames' DMA chains, not the game state (GOAL2C_STATE)",
+    )
+    ap.add_argument(
+        "--state-detail",
+        type=int,
+        nargs="+",
+        metavar="FRAME",
+        help="only run both with GOAL2C_STATE_DETAIL at these frames and show what differs",
+    )
+    ap.add_argument(
+        "--bisect",
+        action="store_true",
+        help="find the object whose C makes the last check's run differ (others in goalc code)",
+    )
     args = ap.parse_args()
+    if args.bisect:
+        return bisect(args.jump, args.replay, args.seconds, not args.no_state, args.timeout)
+    if args.state_detail is not None:
+        env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": args.jump, "GOAL2C_STATE": "1"}
+        if args.replay:
+            env["GOAL2C_REPLAY"] = str(pathlib.Path(args.replay).resolve())
+        sites = state_detail(args.jump, env, args.state_detail, args.twice, args.timeout)
+        for (kind, off), n in sorted(sites.items(), key=lambda kv: -kv[1]):
+            print(f"  site: {kind} +{off:#x} in {n} frames")
+        return 0
     if "translate" in args.steps:
         objs = objects(args.objs)
         if not objs:
@@ -264,7 +519,7 @@ def main() -> int:
     if "lib" in args.steps and not build_lib(args.llvm):
         return 1
     if "check" in args.steps and not check(
-        args.jump, args.seconds, args.timeout, args.replay, args.twice
+        args.jump, args.seconds, args.timeout, args.replay, args.twice, not args.no_state
     ):
         return 1
     return 0

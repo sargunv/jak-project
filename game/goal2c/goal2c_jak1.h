@@ -40,6 +40,10 @@ int replaced_functions(const char* object_name);
 //! everything drawn: if anything computes differently, it changes.
 void frame_fingerprint(unsigned int chain);
 
+//! With GOAL2C_FINGERPRINT, after the renderer took the chain: zeroes the frame's DMA buffers,
+//! so bytes the game leaves unwritten in them are the same in every run.
+void after_dma_chain(unsigned int chain);
+
 //! In deterministic mode, a virtual clock for __read-ee-timer (300 MHz): exactly 1/60 s per
 //! frame, and a little on each read. Returns false when deterministic mode is off.
 bool virtual_ee_timer(unsigned long long* ticks);

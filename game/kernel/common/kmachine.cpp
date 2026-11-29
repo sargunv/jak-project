@@ -505,6 +505,9 @@ void send_gfx_dma_chain(u32 /*bank*/, u32 chain) {
   if (Gfx::GetCurrentRenderer()) {
     Gfx::GetCurrentRenderer()->send_chain(g_ee_main_mem, chain);
   }
+  if (g_game_version == GameVersion::Jak1) {
+    goal2c_runtime::after_dma_chain(chain);  // only does something with GOAL2C_FINGERPRINT
+  }
 }
 
 void pc_texture_upload_now(u32 page, u32 mode) {

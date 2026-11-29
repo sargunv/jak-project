@@ -40,10 +40,12 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "common/common_types.h"
 #include "common/dma/dma_chain_read.h"
+#include "common/goal_constants.h"
 #include "common/log/log.h"
 #include "common/symbols.h"
 
@@ -342,6 +344,9 @@ static_assert(kEntryZoneStart >= GLOBAL_HEAP_END, "the C entry zone overlaps the
 constexpr u32 kDummySymbol = kEntryZoneStart + 0x10;
 constexpr u32 kCallPad = kEntryZoneStart + 0x30;
 u32 g_entry_next = kEntryZoneStart + kEntrySlot;
+// C entry -> the goalc function it replaced (the game-state fingerprint hashes the original, so
+// a process field that holds a replaced function hashes the same in both runs)
+std::unordered_map<u32, u32> g_entry_orig;
 
 u32 symbol_value(const char* name) {
   auto sym = jak1::find_symbol_from_c(name);
@@ -612,6 +617,7 @@ bool parse_method(const std::string& name, int* id, std::string* type) {
 //! Sets up the entry zone when a new runtime starts (the tests start several in one process).
 void reset_entry_zone() {
   g_entry_next = kEntryZoneStart + kEntrySlot;
+  g_entry_orig.clear();
   memset(Ptr<u8>(kEntryZoneStart).c(), 0, kEntrySlot);
   *Ptr<u32>(kDummySymbol).c() = s7.offset;  // value #f
   // C -> GOAL pad: stp x29, x30, [sp, #-16]! ; blr x16 ; ldp x29, x30, [sp], #16 ; ret
@@ -627,6 +633,11 @@ void reset_entry_zone() {
 void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
   auto it = g_files.find(obj);
   if (it == g_files.end()) {
+    return;
+  }
+  static const char* keep_objs = std::getenv("GOAL2C_OBJ_GOAL");  // bisecting: obj,obj
+  if (in_list(keep_objs, obj)) {
+    lg::info("[goal2c] {}: kept in goalc code (GOAL2C_OBJ_GOAL)", obj);
     return;
   }
   const g2c_file_info* info = it->second;
@@ -677,7 +688,9 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
     if (parse_method(name, &method_id, &type_name)) {
       u32 type = symbol_value(type_name.c_str());
       if (type) {
-        jak1::method_set(type, method_id, make_c_entry(fn, kind));
+        u32 entry = make_c_entry(fn, kind);
+        g_entry_orig[entry] = Ptr<jak1::Type>(type)->get_method(method_id).offset;
+        jak1::method_set(type, method_id, entry);
         installed = true;
       } else {
         lg::warn("[goal2c] {}: type {} isn't defined, {} isn't replaced", obj, type_name, name);
@@ -687,7 +700,9 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       u32* value = Ptr<u32>(fsym.offset).c();
       // only if the top level left a function there
       if (*value != 0 && *Ptr<u32>(*value - 4).c() == function_type) {
-        *value = make_c_entry(fn, kind);
+        u32 entry = make_c_entry(fn, kind);
+        g_entry_orig[entry] = *value;
+        *value = entry;
         installed = true;
       }
     }
@@ -832,10 +847,14 @@ void install_native_suspend() {
     lg::error("[goal2c] native suspend: kernel types or symbols are missing; keeping GOAL's");
     return;
   }
-  jak1::method_set(cpu_thread, 10, make_jmp_entry((void*)g2c_native_suspend));
-  jak1::method_set(cpu_thread, 11, make_jmp_entry((void*)g2c_native_resume));
+  auto replace_method = [](u32 type, int id, u32 entry) {
+    g_entry_orig[entry] = Ptr<jak1::Type>(type)->get_method(id).offset;
+    jak1::method_set(type, id, entry);
+  };
+  replace_method(cpu_thread, 10, make_jmp_entry((void*)g2c_native_suspend));
+  replace_method(cpu_thread, 11, make_jmp_entry((void*)g2c_native_resume));
   g_deactivate_orig = Ptr<jak1::Type>(process)->get_method(10).offset;
-  jak1::method_set(process, 10, make_c_entry((void*)deactivate_hook, Entry::ARGS));
+  replace_method(process, 10, make_c_entry((void*)deactivate_hook, Entry::ARGS));
   g_suspend_native = true;
   g_format_fn = symbol_value("format");
   lg::info("[goal2c] native suspend installed (stacks saved outside the heap)");
@@ -946,6 +965,84 @@ void mask_unpack_stq_w(u8* data, u32 size) {
       memset(data + off + 12, 0, 4);
     }
   }
+}
+
+//! In a pc-port merc packet (bones.gc, pc-merc-draw-request), zeroes what the renderer doesn't
+//! read and the game leaves uninitialized:
+//! - the DMA buffer's old contents where the packet only fills part of its qwords: after the
+//!   name's NUL, the water flag's upper 8 bytes, the upper 12 bytes of each matrix pointer, the
+//!   14 bytes after pc-merc-flags' 18, and after the fades and the merc-effect pointers;
+//! - the blend shape weights the model doesn't have. draw-bones keeps 40 weights in a
+//!   'stack-no-clear array and fills only the model's blend-target-count of them, but all 40 go
+//!   into the DMA chain, so the rest is whatever the stack held, which differs between C and
+//!   goalc frames. Merc2.cpp only reads the model's.
+//! Layout: name 128, lights 112, water 16 (Jak 1), matrix slot string 128 and a 16-byte pointer
+//! per slot, flags 32 (effect count at +16, bit flags at +17; 4 = pc-blerc), with pc-blerc 40
+//! weights, then the fades and a pointer to each merc-effect. The packet is recognized by the
+//! first effect pointer, which must point into a merc-ctrl (checked by its type), and that
+//! merc-ctrl gives blend-target-count. Returns false (nothing changed) for any other packet.
+bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
+  constexpr u32 kSlots = 128 + 112 + 16, kMaxBlerc = 40, kMaxEffect = 64;
+  if (!merc_ctrl_type || size < kSlots + 128 + 32) {
+    return false;
+  }
+  u32 n = 0;
+  while (n < 128 && data[kSlots + n] != 0xff) {
+    if (data[kSlots + n] >= 128) {
+      return false;
+    }
+    n++;
+  }
+  for (u32 i = n; i < 128; i++) {
+    if (data[kSlots + i] != 0xff) {
+      return false;
+    }
+  }
+  u32 flags = kSlots + 128 + 16 * n;
+  if (flags + 32 > size) {
+    return false;
+  }
+  u32 effects = data[flags + 16], bits = data[flags + 17];
+  if (effects == 0 || effects >= kMaxEffect) {
+    return false;
+  }
+  const bool blerc = bits & 4;
+  u32 weights = flags + 32;
+  u32 ptrs = weights + (blerc ? kMaxBlerc * 4 : 0) + ((effects * 4 + 15) / 16) * 16;
+  if (ptrs + 4 > size) {
+    return false;
+  }
+  // merc-ctrl: effects inline at +112 of its memory (object + 108), blend-target-count at +60
+  u32 effect0;
+  memcpy(&effect0, data + ptrs, 4);
+  u32 ctrl = effect0 - 108;
+  if (effect0 < 0x1000 || effect0 >= (u32)EE_MAIN_MEM_SIZE ||
+      *Ptr<u32>(ctrl - 4).c() != merc_ctrl_type) {
+    return false;
+  }
+  // name: after its NUL
+  u8* nul = (u8*)memchr(data, 0, 128);
+  if (nul) {
+    memset(nul, 0, data + 128 - nul);
+  }
+  memset(data + 128 + 112 + 8, 0, 8);  // water: a u64 in a qword
+  for (u32 i = 0; i < n; i++) {
+    memset(data + kSlots + 128 + 16 * i + 4, 0, 12);  // matrix pointers: 4 bytes each in a qword
+  }
+  memset(data + flags + 18, 0, 14);
+  if (blerc) {
+    u32 targets = std::min<u32>(*Ptr<u32>(ctrl + 56).c(), kMaxBlerc);
+    memset(data + weights + targets * 4, 0, (kMaxBlerc - targets) * 4);
+  }
+  // fades and merc-effect pointers: 4 bytes per effect, in whole qwords
+  u32 fades = ptrs - ((effects * 4 + 15) / 16) * 16;
+  for (u32 at : {fades, ptrs}) {
+    u32 used = effects * 4, total = ((effects * 4 + 15) / 16) * 16;
+    if (at + total <= size) {
+      memset(data + at + used, 0, total - used);
+    }
+  }
+  return true;
 }
 
 // ---- pad scripts (GOAL2C_REPLAY / GOAL2C_RECORD) ----
@@ -1377,6 +1474,232 @@ void scripted_pad(unsigned long long cpad_info) {
   }
 }
 
+//! Where a dump goes: GOAL2C_DUMP_PREFIX<what>_<frame>.bin, or <what>_<frame>_<c|goalc>.bin.
+std::string dump_path(const char* what, u64 frame) {
+  static const char* prefix = std::getenv("GOAL2C_DUMP_PREFIX");
+  if (prefix && *prefix) {
+    return fmt::format("{}{}_{}.bin", prefix, what, frame);
+  }
+  static const char* lib = std::getenv("GOAL2C_LIB");
+  return fmt::format("{}_{}_{}.bin", what, frame, lib && *lib ? "c" : "goalc");
+}
+
+/*!
+ * Game-state fingerprint (GOAL2C_STATE=1, with GOAL2C_FINGERPRINT): a hash of what the game
+ * computes, whether or not it's drawn (the DMA hash only sees what reaches the renderer). Hashed
+ * at the same point as the DMA chain, when no process runs:
+ * - every node of the process tree under *active-pool*, in tree order: type, name, and for a
+ *   process its pid, status, mask, state, next-state, entity and how much of its heap it has
+ *   used; for a process-drawable also its root (trans, quat, scale and, for a trsqv, the
+ *   velocities and dir-targ), state-time and its joint-control's active channels (command,
+ *   frame-group, frame-num, frame-interp, num-func, params): where everything is and how it's
+ *   animated, the player included; for the camera's processes (camera-master, camera-slave,
+ *   camera-combiner), all their own fields;
+ * - *game-info* (life, money, cells, deaths, times...) with its perm lists (entity and task
+ *   progress), and *math-camera* (the camera matrices and fov).
+ * Chosen fields, not whole heaps: the game leaves uninitialized bytes in its heaps (an event's
+ * unset params stored in a field, joint channels past the active ones, a dead thread's stack save
+ * area), and those differ between C and goalc frames without changing the game.
+ * A word that holds a C entry object hashes as the goalc function it replaced (function values
+ * like num-func and trans-hook).
+ * GOAL2C_STATE_DETAIL=<frame>[,<frame>...] logs a hash per node and global at those frames and
+ * writes the words hashed to state_<frame>_<c|goalc>.bin (a 16-byte header per node: node,
+ * address, size; GOAL2C_DUMP_PREFIX changes the name), to find what differs.
+ */
+struct StateHasher {
+  u64 h = 0xcbf29ce484222325ULL;
+  u64 bytes = 0;
+  FILE* dump = nullptr;
+  std::vector<u32> node;  // this node's words
+  static u32 unmap(u32 w) {
+    if (w >= kEntryZoneStart && w < g_entry_next) {
+      auto it = g_entry_orig.find(w);
+      if (it != g_entry_orig.end()) {
+        return it->second;
+      }
+    }
+    return w;
+  }
+  void word(u32 w) { node.push_back(unmap(w)); }
+  void words(u32 addr, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+      word(*Ptr<u32>(addr + 4 * i).c());
+    }
+  }
+  //! Ends a node: mixes its words into the hash, returns the node's own hash.
+  u64 end(u32 tag, u32 addr) {
+    u64 own = 0xcbf29ce484222325ULL;
+    for (u32 w : node) {
+      own = (own ^ w) * 0x100000001b3ULL;
+      h = (h ^ w) * 0x100000001b3ULL;
+      h ^= h >> 29;
+    }
+    bytes += 4 * node.size();
+    if (dump) {
+      u32 hdr[4] = {tag, addr, (u32)(4 * node.size()), 0};
+      fwrite(hdr, 4, 4, dump);
+      fwrite(node.data(), 4, node.size(), dump);
+    }
+    node.clear();
+    return own;
+  }
+};
+
+bool valid_obj(u32 a) {
+  return a >= 0x1000 && a < (u32)EE_MAIN_MEM_SIZE && a != (u32)s7.offset;
+}
+
+bool type_is(u32 type, u32 ancestor) {
+  for (int i = 0; i < 64 && valid_obj(type); i++) {
+    if (type == ancestor) {
+      return true;
+    }
+    u32 parent = Ptr<jak1::Type>(type)->parent.offset;
+    if (parent == type) {
+      break;
+    }
+    type = parent;
+  }
+  return false;
+}
+
+std::string goal_name(u32 obj, u32 string_type) {
+  if (valid_obj(obj) && *Ptr<u32>(obj - 4).c() == string_type) {
+    return Ptr<String>(obj)->data();
+  }
+  if (obj >= SymbolTable2.offset && obj < LastSymbol.offset) {
+    auto str = jak1::info(Ptr<jak1::Symbol>(obj))->str;  // a symbol
+    if (str.offset) {
+      return str->data();
+    }
+  }
+  return fmt::format("@{:x}", obj);
+}
+
+// process types whose own fields are all hashed (no uninitialized fields seen in them)
+constexpr char kStateWholeTypes[] = "camera-master,camera-slave,camera-combiner";
+
+void state_fingerprint() {
+  static const bool enabled = std::getenv("GOAL2C_STATE") != nullptr;
+  if (!enabled) {
+    return;
+  }
+  static const char* detail_env = std::getenv("GOAL2C_STATE_DETAIL");  // frame[,frame...]
+  const bool detail = detail_env && in_list(detail_env, std::to_string(g_fingerprint_frame));
+  StateHasher st;
+  if (detail) {
+    auto path = dump_path("state", g_fingerprint_frame);
+    st.dump = fopen(path.c_str(), "wb");
+    lg::info("[state] dump in {}", path);
+  }
+  const u32 process_type = symbol_value("process");
+  const u32 drawable_type = symbol_value("process-drawable");
+  const u32 trsqv_type = symbol_value("trsqv");
+  const u32 joint_control_type = symbol_value("joint-control");
+  const u32 string_type = *(s7 + FIX_SYM_STRING_TYPE);
+  const u32 root = symbol_value("*active-pool*");
+  u32 nodes = 0, procs = 0;
+  // depth first over child / brother (both (pointer process-tree): a ppointer)
+  std::vector<u32> todo;
+  if (valid_obj(root)) {
+    todo.push_back(root);
+  }
+  while (!todo.empty() && nodes < 100000) {
+    u32 p = todo.back();
+    todo.pop_back();
+    nodes++;
+    u32 type = *Ptr<u32>(p - 4).c();
+    for (u32 link : {*Ptr<u32>(p + 12).c(), *Ptr<u32>(p + 16).c()}) {  // brother, child
+      if (valid_obj(link) && valid_obj(*Ptr<u32>(link).c())) {
+        todo.push_back(*Ptr<u32>(link).c());
+      }
+    }
+    // offsets from the object (process-tree: name +0, mask +4; process: status +32, pid +36,
+    // entity +48, state +52, next-state +72, heap-base +76, heap-cur +84)
+    st.word(type);
+    st.word(*Ptr<u32>(p).c());
+    st.word(*Ptr<u32>(p + 4).c());
+    const bool is_proc = process_type && type_is(type, process_type);
+    if (is_proc) {
+      procs++;
+      for (u32 off : {32u, 36u, 48u, 52u, 72u}) {
+        st.word(*Ptr<u32>(p + off).c());
+      }
+      st.word(*Ptr<u32>(p + 84).c() - *Ptr<u32>(p + 76).c());
+    }
+    if (is_proc && drawable_type && type_is(type, drawable_type)) {
+      // process-drawable: root +108, skel +120, state-time +164
+      st.words(p + 164, 2);
+      u32 r = *Ptr<u32>(p + 108).c();
+      if (valid_obj(r)) {
+        // trs: trans, quat, scale at +12; trsqv: transv, rotv, scalev, dir-targ at +60
+        u32 rtype = *Ptr<u32>(r - 4).c();
+        st.words(r + 12, 12);
+        if (trsqv_type && type_is(rtype, trsqv_type)) {
+          st.words(r + 60, 16);
+        }
+      }
+      u32 skel = *Ptr<u32>(p + 120).c();
+      if (joint_control_type && valid_obj(skel) && *Ptr<u32>(skel - 4).c() == joint_control_type) {
+        s32 active = std::clamp(*Ptr<s32>(skel + 20).c(), 0, 64);
+        st.word((u32)active);
+        for (s32 c = 0; c < active; c++) {
+          st.words(skel + 44 + 48 * (u32)c + 4, 7);  // command .. param 1
+        }
+      }
+    }
+    if (is_proc &&
+        in_list(kStateWholeTypes, goal_name(Ptr<jak1::Type>(type)->symbol.offset, string_type))) {
+      // the camera's processes: all their own fields (trans, velocities, matrices, settings)
+      u32 size = Ptr<jak1::Type>(type)->allocated_size;
+      if (size > 112 && size < 0x10000) {
+        st.words(p + 108, (size - 112) / 4);
+      }
+    }
+    u64 own = st.end(nodes, p);
+    if (detail) {
+      lg::info("[state-node] {} {} {} {} pid {} {:016x}", g_fingerprint_frame, nodes,
+               goal_name(Ptr<jak1::Type>(type)->symbol.offset, string_type),
+               goal_name(*Ptr<u32>(p).c(), string_type), is_proc ? *Ptr<s32>(p + 36).c() : -1, own);
+    }
+  }
+  auto global = [&](const char* what, u32 obj, u32 size, u32 tag) {
+    if (!valid_obj(obj) || obj - 4 + size > (u32)EE_MAIN_MEM_SIZE) {
+      return;
+    }
+    st.words(obj - 4, size / 4);
+    u64 own = st.end(tag, obj);
+    if (detail) {
+      lg::info("[state-global] {} {} {:016x}", g_fingerprint_frame, what, own);
+    }
+  };
+  auto basic_size = [](u32 obj) {
+    return valid_obj(obj) ? (u32)Ptr<jak1::Type>(*Ptr<u32>(obj - 4).c())->allocated_size : 0;
+  };
+  // an inline-array-class: length at +0, and the type's heap-base is the element size
+  auto inline_array_size = [](u32 obj) {
+    if (!valid_obj(obj)) {
+      return 0u;
+    }
+    auto* t = Ptr<jak1::Type>(*Ptr<u32>(obj - 4).c()).c();
+    return t->allocated_size + std::min<u32>(*Ptr<u32>(obj).c(), 0x10000) * t->heap_base;
+  };
+  u32 gi = symbol_value("*game-info*");
+  global("*game-info*", gi, basic_size(gi), 0xfff00001);
+  if (valid_obj(gi)) {
+    u32 perm = *Ptr<u32>(gi + 96).c(), task_perm = *Ptr<u32>(gi + 100).c();
+    global("perm-list", perm, inline_array_size(perm), 0xfff00002);
+    global("task-perm-list", task_perm, inline_array_size(task_perm), 0xfff00003);
+  }
+  u32 mc = symbol_value("*math-camera*");
+  global("*math-camera*", mc, basic_size(mc), 0xfff00004);
+  if (st.dump) {
+    fclose(st.dump);
+  }
+  lg::info("[state] {} {:016x} ({} nodes, {} processes, {} bytes)", g_fingerprint_frame, st.h,
+           nodes, procs, st.bytes);
+}
+
 void frame_fingerprint(u32 chain) {
   static const bool enabled = std::getenv("GOAL2C_FINGERPRINT") != nullptr;
   det_sound_frame();  // deterministic mode: this frame's *sound-iop-info*
@@ -1402,9 +1725,7 @@ void frame_fingerprint(u32 chain) {
   static const char* dump_env = std::getenv("GOAL2C_FINGERPRINT_DUMP");
   FILE* dump = nullptr;
   if (dump_env && (u64)std::atoll(dump_env) == g_fingerprint_frame) {
-    static const char* tag = std::getenv("GOAL2C_LIB");
-    auto path =
-        fmt::format("fingerprint_{}_{}.bin", g_fingerprint_frame, tag && *tag ? "c" : "goalc");
+    auto path = dump_path("fingerprint", g_fingerprint_frame);
     dump = fopen(path.c_str(), "wb");
     lg::info("[fingerprint] dump in {}", path);
   }
@@ -1425,6 +1746,7 @@ void frame_fingerprint(u32 chain) {
     stacks[1] = {base + 0x4000, base + 0x8000 + 16};
   }
   u64 stack_masked = 0;
+  const u32 merc_ctrl_type = symbol_value("merc-ctrl");
   DmaFollower dma(g_ee_main_mem, chain);
   u64 transfers = 0, bytes = 0;
   std::vector<u8> masked;
@@ -1455,10 +1777,22 @@ void frame_fingerprint(u32 chain) {
       masked.assign(t.data, t.data + t.size_bytes);
       mask_gif_ignored(masked.data(), t.size_bytes);
       mix_one(h, masked.data(), t.size_bytes);
+    } else if (vif1_cmd == 0x08 && t.size_bytes &&
+               (masked.assign(t.data, t.data + t.size_bytes),
+                mask_merc_packet(masked.data(), t.size_bytes, merc_ctrl_type))) {
+      // pc-port merc packet: padding and the blend shape weights the model doesn't have
+      mix_one(h, masked.data(), t.size_bytes);
     } else if ((vif1_cmd & 0x6f) == 0x6c && t.size_bytes) {
       // UNPACK V4-32 to VU1: the same garbage in the w of (S, T, Q=1.0, w) vectors
       masked.assign(t.data, t.data + t.size_bytes);
       mask_unpack_stq_w(masked.data(), t.size_bytes);
+      u32 vif1 = (u32)(t.transferred_tag >> 32);
+      if ((vif1 & 0xffff) == 0x370 && ((vif1 >> 16) & 0xff) == 13 && t.size_bytes == 13 * 16) {
+        // shadow-vu1-constants (shadow-vu1-add-constants): only fog's x is set; y, z, w keep
+        // what the DMA buffer held, often a merc packet's blerc weights that this frame built
+        // and dropped (stack garbage, see mask_merc_packet)
+        memset(masked.data() + 5 * 16 + 4, 0, 12);
+      }
       mix_one(h, masked.data(), t.size_bytes);
     } else {
       mix_one(h, t.data, t.size_bytes);
@@ -1475,8 +1809,59 @@ void frame_fingerprint(u32 chain) {
   if (dump) {
     fclose(dump);
   }
+  state_fingerprint();
   lg::info("[fingerprint] {} {:016x} strict {:016x} ({} transfers, {} bytes, {} on stacks)",
            g_fingerprint_frame++, h, hs, transfers, bytes, stack_masked);
+}
+
+void after_dma_chain(u32 chain) {
+  static const bool enabled = std::getenv("GOAL2C_FINGERPRINT") != nullptr;
+  if (!enabled) {
+    return;
+  }
+  // The frame's DMA buffers (display-frame calc-buf, debug-buf, global-buf) are zeroed once the
+  // chain is sent. A packet that fills only part of its qwords (a vector with only x set, a
+  // 4-byte pointer in a qword) leaves there what the buffer held two frames before, which can be
+  // anything the code left uninitialized then. Zeroed buffers make those bytes the same in every
+  // run. Only in deterministic runs: the game's own code never reads a sent frame's buffers.
+  const u32 disp = symbol_value("*display*");
+  const u32 frame_type = symbol_value("display-frame");
+  const u32 buffer_type = symbol_value("dma-buffer");
+  if (!disp || disp == (u32)s7.offset || !frame_type || !buffer_type) {
+    return;
+  }
+  // *display* frames: virtual-frame 6 :inline at +568, 20 bytes each (allow-misaligned), frame at
+  // +16. A frame's buffers and its buckets (where the chain starts) are allocated together.
+  for (u32 i = 0; i < 6; i++) {
+    u32 frame = *Ptr<u32>(disp - 4 + 568 + 20 * i + 16).c();
+    if (!frame || frame >= (u32)EE_MAIN_MEM_SIZE || *Ptr<u32>(frame - 4).c() != frame_type) {
+      continue;
+    }
+    u32 bufs[3], lo = ~0u, hi = 0;
+    int n = 0;
+    for (u32 off : {8u, 36u, 40u}) {  // calc-buf, debug-buf, global-buf
+      u32 buf = *Ptr<u32>(frame - 4 + off).c();
+      if (buf && buf < (u32)EE_MAIN_MEM_SIZE && *Ptr<u32>(buf - 4).c() == buffer_type &&
+          buf - 4 + 16 + *Ptr<u32>(buf).c() <= (u32)EE_MAIN_MEM_SIZE &&
+          std::find(bufs, bufs + n, buf) == bufs + n) {
+        bufs[n++] = buf;
+        lo = std::min(lo, buf - 4);
+        hi = std::max(hi, buf - 4 + 16 + *Ptr<u32>(buf).c());
+      }
+    }
+    if (chain < lo || chain >= hi) {
+      continue;
+    }
+    for (int b = 0; b < n; b++) {
+      memset(Ptr<u8>(bufs[b] - 4 + 16).c(), 0, *Ptr<u32>(bufs[b]).c());  // allocated-length
+    }
+    return;
+  }
+  static bool warned = false;
+  if (!warned) {
+    warned = true;
+    lg::warn("[fingerprint] the DMA chain isn't in a display frame's buffers; they aren't zeroed");
+  }
 }
 
 }  // namespace goal2c_runtime
