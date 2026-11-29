@@ -78,6 +78,13 @@ class ObjectGenerator {
   void add_instr_no_ir(FunctionRecord func, Instruction inst, InstructionInfo::Kind kind);
   StaticRecord add_static_to_seg(int seg, int min_align = 16);
   std::vector<u8>& get_static_data(const StaticRecord& rec);
+  // goal2c: final offset of a static in its segment (after generation)
+  int get_static_location(const StaticRecord& rec) const {
+    return m_static_data_by_seg.at(rec.seg).at(rec.static_id).location;
+  }
+  // goal2c: segment, offset of the function object (its first instruction) in the segment, and
+  // code length, after generation
+  void get_function_location(int f_idx, int* seg, int* offset, int* length) const;
   void link_instruction_jump(InstructionRecord jump_instr, IR_Record destination);
   void link_static_type_ptr(StaticRecord rec, int offset, const std::string& type_name);
 
