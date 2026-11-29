@@ -3,9 +3,9 @@
 // Vulkan loader (Vita3K on macOS otherwise loads MoltenVK directly).
 //
 // Environment:
-//   OG_SCREENSHOT_DIR      where to write screenshot-<present>.bmp (default: the current folder)
-//   OG_SCREENSHOT_FRAMES   comma-separated present numbers to save, counting from 1
-//   OG_SCREENSHOT_TRIGGER  a file; the next present after it appears is saved, and it is deleted
+//   OG_VK_SCREENSHOT_DIR      where to write screenshot-<present>.bmp (default: the current folder)
+//   OG_VK_SCREENSHOT_FRAMES   comma-separated present numbers to save, counting from 1
+//   OG_VK_SCREENSHOT_TRIGGER  a file; the next present after it appears is saved, and it is deleted
 //
 // Only what a screenshot needs is handled: one device at a time, 8-bit RGBA or BGRA swapchains.
 
@@ -83,7 +83,7 @@ void log(const char* fmt, ...) {
 }
 
 void parse_frames() {
-  const char* env = std::getenv("OG_SCREENSHOT_FRAMES");
+  const char* env = std::getenv("OG_VK_SCREENSHOT_FRAMES");
   g_frames.clear();
   for (const char* p = env; p && *p;) {
     char* end;
@@ -102,7 +102,7 @@ bool want_capture(uint64_t present) {
       return true;
     }
   }
-  const char* trigger = std::getenv("OG_SCREENSHOT_TRIGGER");
+  const char* trigger = std::getenv("OG_VK_SCREENSHOT_TRIGGER");
   struct stat st;
   if (trigger && stat(trigger, &st) == 0) {
     unlink(trigger);
@@ -263,7 +263,7 @@ void capture(Device& d, VkQueue queue, const VkPresentInfoKHR* info, uint64_t pr
     d.QueueWaitIdle(queue);
     void* data;
     if (d.MapMemory(d.handle, memory, 0, size, 0, &data) == VK_SUCCESS) {
-      const char* dir = std::getenv("OG_SCREENSHOT_DIR");
+      const char* dir = std::getenv("OG_VK_SCREENSHOT_DIR");
       std::string path =
           std::string(dir ? dir : ".") + "/screenshot-" + std::to_string(present) + ".bmp";
       bool ok = write_bmp(path, (const uint8_t*)data, s.extent.width, s.extent.height,

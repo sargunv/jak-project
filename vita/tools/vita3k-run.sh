@@ -99,9 +99,9 @@ CFFIXED_USER_HOME="$home" \
   VK_DRIVER_FILES="$vk/MoltenVK_icd.json" \
   VK_LAYER_PATH="$vk" \
   VK_INSTANCE_LAYERS=VK_LAYER_OPENGOAL_screenshot \
-  OG_SCREENSHOT_DIR="$shots" \
-  OG_SCREENSHOT_TRIGGER="$trigger" \
-  OG_SCREENSHOT_FRAMES="$shot_frames" \
+  OG_VK_SCREENSHOT_DIR="$shots" \
+  OG_VK_SCREENSHOT_TRIGGER="$trigger" \
+  OG_VK_SCREENSHOT_FRAMES="$shot_frames" \
   "$exe" --frontend sdl "$vpk" >"$out/stdout.txt" 2>&1 &
 pid=$!
 start=$SECONDS
