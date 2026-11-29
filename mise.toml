@@ -175,6 +175,10 @@ grep -E "check:|RESULT" out/vita/run/OGVT00004/bench.log
 grep -q "RESULT: OK" out/vita/run/OGVT00004/bench.log
 """
 
+[tasks."vita:shaders"]
+description = "Translate the renderer's shaders as the Vita build does (vitaGL's GLSL to Cg), and compile the Cg with NVIDIA's cgc when given --cgc"
+run = "python3 vita/scripts/check-vita-shaders.py"
+
 [tasks."vita:run"]
 description = "Run a Vita test app or a VPK in Vita3K, unattended, and collect its log and screenshots"
 usage = '''

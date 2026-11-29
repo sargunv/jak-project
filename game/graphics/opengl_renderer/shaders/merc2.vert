@@ -29,6 +29,15 @@ out vec2 vtx_st;
 
 out float fog;
 
+#ifdef VITA
+// vitaGL's uniform blocks can't hold structs, so on the Vita the block is MercMatrixData's std140
+// layout as vec4s: 8 per bone, X in 0-3 and R in 4-6.
+layout (std140) uniform ub_bones {
+  vec4 bone_data[128 * 8];
+};
+#define BONE_X(i) mat4(bone_data[(i) * 8], bone_data[(i) * 8 + 1], bone_data[(i) * 8 + 2], bone_data[(i) * 8 + 3])
+#define BONE_R(i) mat3(bone_data[(i) * 8 + 4].xyz, bone_data[(i) * 8 + 5].xyz, bone_data[(i) * 8 + 6].xyz)
+#else
 struct MercMatrixData {
   mat4 X;
   mat3 R;
@@ -38,6 +47,9 @@ struct MercMatrixData {
 layout (std140) uniform ub_bones {
   MercMatrixData bones[128];
 };
+#define BONE_X(i) bones[i].X
+#define BONE_R(i) bones[i].R
+#endif
 
 
 /*
@@ -57,17 +69,17 @@ maddz.xyzw vf26, vf28, vf25
 */
 void main() {
   vec4 p = vec4(position_in, 1);
-  vec4 vtx_pos = -bones[mats[0]].X * p * weights_in[0];
-  vec3 rotated_nrm = bones[mats[0]].R * normal_in * weights_in[0];
+  vec4 vtx_pos = -BONE_X(mats[0]) * p * weights_in[0];
+  vec3 rotated_nrm = BONE_R(mats[0]) * normal_in * weights_in[0];
 
   // game may send garbage bones if the weight is 0, don't let NaNs sneak in.
   if (weights_in[1] > 0.) {
-    vtx_pos += -bones[mats[1]].X * p * weights_in[1];
-    rotated_nrm += bones[mats[1]].R * normal_in * weights_in[1];
+    vtx_pos += -BONE_X(mats[1]) * p * weights_in[1];
+    rotated_nrm += BONE_R(mats[1]) * normal_in * weights_in[1];
   }
   if (weights_in[2] > 0.) {
-    vtx_pos += -bones[mats[2]].X * p * weights_in[2];
-    rotated_nrm += bones[mats[2]].R * normal_in * weights_in[2];
+    vtx_pos += -BONE_X(mats[2]) * p * weights_in[2];
+    rotated_nrm += BONE_R(mats[2]) * normal_in * weights_in[2];
   }
 
   vec4 transformed = perspective_matrix * vtx_pos;

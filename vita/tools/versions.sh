@@ -30,6 +30,12 @@ VITASDK_PACKAGES=(
   "2c04f1c9f2e52ebdc8473ec63cf4374d2b5a3051172cbf323a8ed97bd097b01b zlib-1.4-1-vita.pkg.tar.xz"
 )
 
+# vitaGL's source at the commit of the vitaGL package above, for vita/tools/glsl-translate (its GLSL
+# to Cg translator on the desktop). GitHub's archive of that commit.
+VITAGL_COMMIT=ee075319f1a3220db2fd12f67ff69591e7db2ccc
+VITAGL_SRC_SHA256=7a882cd9a3e7b9a722464e75d91260b9dce619201830d31f075f6bca94801e89
+VITAGL_SRC_URL=https://github.com/Rinnegatamante/vitaGL/archive/$VITAGL_COMMIT.tar.gz
+
 # Vita3K: a numbered build from Vita3K/Vita3K-builds.
 VITA3K_BUILD=4348
 VITA3K_URL=https://github.com/Vita3K/Vita3K-builds/releases/download/$VITA3K_BUILD

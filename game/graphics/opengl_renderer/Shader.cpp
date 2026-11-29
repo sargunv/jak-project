@@ -6,6 +6,10 @@
 
 #include "game/graphics/pipelines/opengl.h"
 
+#ifdef __vita__
+#include "game/graphics/opengl_renderer/vita_glsl.h"
+#endif
+
 std::string shader_source_for_context(const std::string& source) {
 #ifdef OG_GLES
   constexpr const char* prelude_name = "prelude_gles.glsl";
@@ -40,8 +44,17 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
   frag_src = std::regex_replace(frag_src, std::regex("SCISSOR_HEIGHT"), scissor_height);
   vert_src = std::regex_replace(vert_src, std::regex("SCISSOR_ADJUST"), "(" + scissor_adjust + ")");
 
+#ifdef __vita__
+  // vitaGL reads GLSL ES 1.00 style declarations (vita_glsl.h). It binds attributes by name.
+  static const std::string vita_prelude = file_util::read_text_file(
+      file_util::get_file_path({Shader::shader_folder, "prelude_vita.glsl"}));
+  auto vita_vert = vita_shader_source(vita_prelude, vert_src, true);
+  vert_src = vita_vert.source;
+  frag_src = vita_shader_source(vita_prelude, frag_src, false).source;
+#else
   vert_src = shader_source_for_context(vert_src);
   frag_src = shader_source_for_context(frag_src);
+#endif
 
   m_vert_shader = glCreateShader(GL_VERTEX_SHADER);
   const char* src = vert_src.c_str();
@@ -76,6 +89,11 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
   m_program = glCreateProgram();
   glAttachShader(m_program, m_vert_shader);
   glAttachShader(m_program, m_frag_shader);
+#ifdef __vita__
+  for (auto& [location, name] : vita_vert.attributes) {
+    glBindAttribLocation(m_program, location, name.c_str());
+  }
+#endif
   glLinkProgram(m_program);
 
   glGetProgramiv(m_program, GL_LINK_STATUS, &compile_ok);

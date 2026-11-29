@@ -46,7 +46,7 @@ void Shadow2::init_shaders(ShaderLibrary& shaders) {
   m_ogl.uniforms.perspective[2] = glGetUniformLocation(id, "perspective_z");
   m_ogl.uniforms.perspective[3] = glGetUniformLocation(id, "perspective_w");
 
-  m_ogl.uniforms.color = glGetUniformLocation(id, "color_uniform");
+  m_ogl.uniforms.color = glGetUniformLocation(id, "shadow_color");
   m_ogl.uniforms.fog = glGetUniformLocation(id, "fog");
   m_ogl.uniforms.hvdf_offset = glGetUniformLocation(id, "hvdf_offset");
   m_ogl.uniforms.clear_mode = glGetUniformLocation(id, "clear_mode");
