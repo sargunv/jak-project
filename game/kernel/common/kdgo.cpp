@@ -79,9 +79,10 @@ u64 RpcCall_wrapper(void* _args) {
  */
 u32 RpcBusy(s32 channel) {
   // goal2c deterministic mode (GOAL2C_FINGERPRINT, GOAL2C_RECORD): wait for the IOP instead of
-  // going on, so each load finishes on the same frame in every run.
+  // going on, so each load finishes on the same frame in every run. Jak 1 only, like the other
+  // switches (the version is checked each call: tests start runtimes of several games).
   static const bool deterministic = goal2c_runtime::deterministic_mode();
-  if (deterministic) {
+  if (deterministic && g_game_version == GameVersion::Jak1) {
     while (sceSifCheckStatRpc(&cd[channel].rpcd)) {
       std::this_thread::yield();
     }
