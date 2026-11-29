@@ -30,7 +30,9 @@ mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
 | `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                          |
 | `vita/scripts/check-vita-shaders.py`                            | Translates the shaders as the Vita does, and compiles the Cg with NVIDIA's cgc                 |
 | `vita/scripts/image-diff.py`                                    | Mean difference and PSNR of two screenshots                                                    |
-| `game/graphics/vitagl_compat.h`                                 | OpenGL features the renderer uses that vitaGL lacks                                            |
+| `game/graphics/vitagl_compat.*`                                 | OpenGL features the renderer uses that vitaGL lacks, indexed draws sce_gxm can take            |
+| `game/graphics/index_lowering.h`                                | Restarted strips to triangle lists, and 16-bit index batches                                   |
+| `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                    |
 | `game/graphics/opengl_renderer/FrameCapture.*`, `FrameReplay.*` | Frame captures and their replay                                                                |
 | `game/graphics/opengl_renderer/vita_glsl.cpp`                   | The shaders' declarations rewritten for vitaGL                                                 |
 | `game/tools/render_replay/`                                     | `render-replay`: draws a capture on the desktop                                                |
@@ -68,7 +70,9 @@ it in this repository:
   and zlib. `vdpm install` would take whatever the series holds that day, so the
   setup installs pinned files instead. To add one, put its file name and SHA-256
   from the snapshot's `SHA256SUMS` in `versions.sh`.
-- Vita3K build 4348 from `Vita3K/Vita3K-builds`, in `$VITA3K_HOME/Vita3K.app`.
+- Vita3K build 4477 from `Vita3K/Vita3K-builds`, in `$VITA3K_HOME/Vita3K.app`.
+  Earlier builds garble draws from large vertex buffers (Geyser Rock's tie), so
+  rerun `vita:setup` after the pin changes.
 - The screenshot layer, a copy of the Vulkan loader (mise's
   `conda:libvulkan-loader`) and a driver manifest for Vita3K's MoltenVK, in
   `$VITA3K_HOME/vulkan`.
@@ -392,7 +396,46 @@ levels' fr3 files to a Vita3K memory card of its own
 `ux0:data/opengoal/replay.log` and the renderer's log `replay-lg.log`; building
 with `cmake -S vita -B out/build/vita -DOG_VITA_GL_TRACE=ON` also logs its
 uploads, draws and large allocations. Without `libshacccg.suprx` the app only
-reads the capture and the levels and stops.
+reads the capture and the levels and stops. The screenshot is taken once the app
+logs that it drew the frame 30 times (or for 5 s).
+
+`--only` draws one kind of bucket renderer on both sides (`tfrag`, `tie`,
+`shrub`, `merc`, `generic`, `sprite`, `ocean`, `other`, or a renderer's name
+such as `sky` or `l0-tfrag-tie`; texture uploads always run), to find which one
+differs:
+
+```sh
+mise run vita:replay --steps desktop,vita --only tie
+```
+
+`render-replay` takes the same `--only`, and `--no-multidraw` (the Vita's mode:
+one draw per background draw, from an index list made each frame).
+`render-replay --unpack-hashes out/jak1/fr3/training.fr3` prints a hash of each
+background tree as the loader unpacks it; the replay app logs the same hashes
+(`unpack:` lines) when `ux0:data/opengoal/replay/unpack-hashes` exists, and the
+tie vertex buffers as vitaGL holds them (`gpu:` lines) with `.../gpu-hashes`.
+
+### Draws on sce_gxm
+
+`vitagl_compat.cpp` changes indexed draws that sce_gxm can't take as they are:
+
+- sce_gxm has no primitive restart, so strips and fans with `UINT32_MAX` in
+  their indices become triangle lists (`index_lowering.h`, tested in
+  `goalc-test`).
+- Those, and draws with indices past 65535 (a Geyser Rock tie tree has 418,908
+  vertices), are drawn in batches of 16-bit indices. Each batch's attributes
+  point at its first vertex through a "view" buffer: sce_gxm holds attribute
+  offsets in 16 bits.
+- Lists in `GL_STATIC_DRAW` buffers are lowered once per draw range and kept in
+  buffers of their own; those uploaded each frame are lowered at each draw.
+
+The background renderers draw in single-draw mode on the Vita (`no_multidraw`):
+one draw per tfrag, tie or shrub draw instead of a loop of small ones.
+
+vitaGL is built with a patch (`vita/patches/vitagl-fbo-depth-store.patch`) that
+keeps a framebuffer's depth when another framebuffer is drawn to in between.
+sce_gxm drops depth at the end of a scene, and the ocean, sky and eyes render to
+textures mid-frame.
 
 ### Shaders on the Vita
 
@@ -451,3 +494,12 @@ The bench (`bench.vpk`, "OpenGOAL bench") sets the CPU to 444 MHz, shows nothing
 on screen and exits by itself after a minute or less; its results are in
 `ux0:data/opengoal/bench.log`. `spike.vpk` and `spike_ext.vpk` also exit by
 themselves and write `spike.log` and `spike_ext.log` there.
+
+The replay app (`replay.vpk`, "OpenGOAL replay") needs `libshacccg.suprx` in
+`ur0:data/` (ShaRKF00D puts it there) and what `vita:replay` stages, from
+`out/vita/replay/training-start-1400/` and `out/jak1/fr3/`:
+`ux0:data/opengoal/replay/capture.fcap`, `ux0:data/opengoal/replay/levels.txt`,
+and `GAME.fr3` and `training.fr3` in `ux0:data/opengoal/out/jak1/fr3/`. It
+compiles the shaders (a minute or so), draws the frame for 20 s and exits; its
+log is `ux0:data/opengoal/replay.log` (frames drawn in 20 s), and a screenshot
+(PS + START) compares with `desktop.png` through `vita/scripts/image-diff.py`.
