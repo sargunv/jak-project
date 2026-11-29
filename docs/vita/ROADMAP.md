@@ -27,6 +27,12 @@ come after Jak 1.
   VPK, links clang's objects with VitaSDK, and runs in Vita3K with both
   agreeing. LLVM's code is 43% smaller over math.gc, vector.gc and res.gc. Speed
   on a Vita is still to measure.
+- The renderer builds for the Vita on vitaGL (`replay.vpk`). The desktop game
+  saves frame captures, and `render-replay` draws them identically to the game.
+  In Vita3K, with a `libshacccg.suprx` from a Vita, every shader Jak 1 draws
+  compiles, Geyser Rock's level loads, and the first frame's 413 draws are
+  issued before Vita3K crashes on the host (below). No Vita screenshot to
+  compare yet.
 - Nothing of the game runs on the Vita yet.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
@@ -51,7 +57,13 @@ come after Jak 1.
 4. Once the backend is chosen, phase 2's 32-bit values, in the IR if LLVM wins.
 5. For phase 3: the ARMv7 kernel assembly, a Vita preset for the runtime, and a
    memory plan (extended mode, a smaller GOAL memory, DXT textures).
-6. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+6. Renderer: get the first replayed frame through Vita3K and compare it
+   (`mise run vita:replay`). Vita3K (macOS, MoltenVK) crashes after the first
+   frame's draws on a CPU write to guest memory it had protected (a heap
+   allocation under 1 MB, at about 0x913D6600). Then: primitive restart (sce_gxm
+   has none; tfrag, tie and shrub draw strips with restarts), the PS2's
+   constant-alpha blends (no `glBlendColor`), 32-bit integer attributes
+   (`FullScreenDraw`), memory (below), and vitaGL's shader cache.
 
 ## How the plan changed
 
@@ -79,6 +91,21 @@ come after Jak 1.
 - **Denormals flush in all float math in Vita3K**, VFP included, not only in
   NEON. Replays compared with the desktop must expect it; the bench's `--fz`
   reproduces it there.
+- **The renderer is checked from frame captures.** A capture holds only what the
+  renderers read (the DMA chain, texture pages, merc's bones: 350 KB), so the
+  Vita draws a desktop frame without the game, and the desktop's `render-replay`
+  gives the reference. Captures in deterministic mode repeat exactly.
+- **Shaders go through vitaGL's own GLSL to Cg translator**, fed GLSL ES 1.00
+  declarations that `vita_glsl.cpp` rewrites from the shared sources. Checked on
+  the desktop with vitaGL's translator and NVIDIA's cgc, and in Vita3K with
+  libshacccg. Integer attributes are read normalized: MoltenVK can't use
+  sce_gxm's unnormalized integer formats as Vita3K translates them.
+- **vitaGL is built from source** (same commit as the package) for uniform
+  blocks, `textureSize` and libshacccg's messages. Its shader cache stays off:
+  cached shaders lose their uniform blocks.
+- **32-bit sizes in files.** `Serializer` and the zstd header wrote `size_t`, so
+  the 32-bit Vita misread the desktop's fr3 files. They're 64-bit everywhere
+  now, with unchanged bytes on 64-bit hosts.
 - **Executable memory works in Vita3K** (16 MB), so decision 4's later step,
   code compiled on the host and sent to the Vita, stays possible.
 
@@ -193,11 +220,27 @@ Phase 0 spikes:
 - [ ] Phase 3: Vita runtime. Jak 1 boots without a display and reaches a level.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
 - [ ] Phase 5: renderer on vitaGL, Geyser Rock first.
+  - [x] Frame captures on the desktop, replayed identically by `render-replay`.
+  - [x] The renderer and a replay app build for the Vita with vitaGL.
+  - [x] Every shader Jak 1 draws compiles with libshacccg (Vita3K).
+  - [ ] A replayed Geyser Rock frame in Vita3K matches the desktop's.
+  - [ ] The same on a Vita.
 - [ ] Phase 6: audio and input.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
 
 ## Measurements
+
+### Renderer replay (Geyser Rock, frame 1400)
+
+Method: `mise run vita:replay` (deterministic jump to `training-start`, capture
+of frame 1400). `render-replay` at the game's settings (1280x720, 4x MSAA)
+against the game's own screenshot: mean difference 0, identical. In Vita3K: the
+app's heap holds 73 MB after the renderer starts (148 MB before the debug
+buckets' batches shrank on the Vita), 114 MB with the capture (its addresses
+span 42 MB for 350 KB of data), 251 MB with Geyser Rock's level loaded and
+unpacked. The app uses a 300 MB heap in extended mode. Compiling every shader
+takes about 60 s in Vita3K.
 
 ### Executable memory (Vita3K, provisional)
 
