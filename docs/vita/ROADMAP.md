@@ -313,6 +313,13 @@ What the numbers show so far:
 - Provisional reading: the LLVM route is smaller on all three files and works
   end to end. The decision waits for the bench on a Vita.
 
+On a Vita (to do): install `out/build/vita/bench.vpk` with VitaShell (unsafe
+homebrew enabled in HENkaku's settings), start "OpenGOAL bench", wait until it
+returns to the LiveArea (about a minute or less; the screen stays black), and
+copy back `ux0:data/opengoal/bench.log`. Its `check:` lines must agree and its
+last line must be `RESULT: OK`; its timing table replaces the Vita3K one above,
+and its `denormals` lines say whether the Vita's VFP flushes them.
+
 ## Notes
 
 - Vita3K on macOS always uses Vulkan through MoltenVK, and never copies GPU
