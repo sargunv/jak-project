@@ -5,7 +5,7 @@ import "package://github.com/jdx/hk/releases/download/v2.13.0/hk@2.13.0#/Builtin
 steps {
   ["dprint"] = Builtins.dprint
   ["ruff"] {
-    glob = List("android/**/*.py")
+    glob = List("android/**/*.py", "vita/**/*.py")
     check = "ruff check --config android/ruff.toml {{files}}"
     fix = "ruff check --config android/ruff.toml --fix {{files}}"
   }

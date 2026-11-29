@@ -50,8 +50,13 @@ postinstall = ["hk install --mise"]
 [tasks."desktop:build"]
 description = "Build the desktop runtime, compiler, decompiler and extractor"
 run = """
-cmake --preset Release-linux-clang
-cmake --build build/Release/bin --target gk goalc decompiler extractor
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) preset=Release-macos-arm64-clang ;;
+  Darwin-x86_64) preset=Release-macos-x86_64-clang ;;
+  *) preset=Release-linux-clang ;;
+esac
+cmake --preset "$preset"
+cmake --build build/Release/bin --target gk goalc decompiler extractor goalc-test
 """
 
 [tasks."desktop:extract"]
@@ -59,9 +64,18 @@ description = "Extract, decompile and compile a game from its ISO into iso_data/
 usage = '''
 arg "<game>" help="jak1, jak2 or jak3"
 arg "<iso>" help="Path to the game's ISO"
-flag "--instruction-set <set>" default="x86" help="x86 or arm64 object code"
+flag "--instruction-set <set>" default="" help="x86 or arm64 object code (default: this machine's CPU)"
 '''
-run = 'build/Release/bin/decompiler/extractor -g "${usage_game}" -e -d -c --instruction-set "${usage_instruction_set}" --proj-path "$PWD" "${usage_iso}"'
+run = 'build/Release/bin/decompiler/extractor -g "${usage_game}" -e -d -c ${usage_instruction_set:+--instruction-set "$usage_instruction_set"} --proj-path "$PWD" "${usage_iso}"'
+
+[tasks."desktop:test"]
+description = "Run the compiler's tests (goalc-test), as upstream's CI does"
+run = 'build/Release/bin/goalc-test --gtest_brief=1 --gtest_filter="-*MANUAL_TEST*"'
+
+[tasks."desktop:smoke"]
+description = "Boot Jak 1 without a display and start play at continue points over the REPL"
+usage = 'arg "[place]..." default="training-start" help="Continue points, from level-info.gc"'
+run = 'python3 vita/scripts/desktop-smoke.py ${usage_place}'
 
 # ---- android -----------------------------------------------------------------
 
