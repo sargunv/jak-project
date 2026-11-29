@@ -21,6 +21,11 @@ come after Jak 1.
   in mixed mode with engine/math, geometry, collide and camera in C (788
   functions), and every frame matches goalc's code over a minute of play after a
   level jump.
+- goal2c also writes LLVM IR. The IR runs the same 788 functions in the desktop
+  game with identical frames, and the phase 0 bench builds both routes into one
+  VPK, links clang's objects with VitaSDK, and runs in Vita3K with both
+  agreeing. LLVM's code is 43% smaller over math.gc, vector.gc and res.gc. Speed
+  on a Vita is still to measure.
 - Nothing of the game runs on the Vita yet.
 
 ## Done
@@ -107,19 +112,27 @@ Ahead-of-time backend (goal2c, from jak-vita):
       mode, line by line. One math case (`truncate 1e10`) tells goalc's arm64
       and x86 edge cases apart; the C matches arm64 with `G2C_SEM_ARM64`.
       goalc-test: 1720 tests pass in 57 s.
-- [ ] A textual LLVM IR emitter beside the C one, for phase 0's comparison. The
-      hook is `IR::do_codegen_c`; a second emitter adds its own hook and reuses
-      the file walk and the runtime table (`goalc/c_backend/CBackend.h`).
+- [x] goal2c's LLVM IR (`:goal2ll`, `goalc/c_backend/LLVMBackend.cpp`) beside
+      the C, with the same runtime ABI, for every instruction the C translates.
+      On the desktop: math.gc's 75 harness calls match goalc's, the 14 files'
+      cases print the same in the game from their IR (`Goal2LLMixedTests`), and
+      `desktop:goal2c --llvm` matches every frame with engine/math at
+      `beach-start` (272 functions) and math, geometry, collide and camera at
+      `misty-start` and `village1-hut` (788 functions, the native suspend
+      included). goalc-test: 1734 tests pass in 61 s.
 
 Phase 0 spikes:
 
 - [x] Executable memory, in Vita3K. Hardware still to run.
 - [x] Memory budgets, in Vita3K. Hardware still to run.
-- [ ] LLVM IR against C (goal2c) for `math.gc` and a call-heavy file, on a Vita.
+- [x] LLVM IR against C (goal2c) for `math.gc`, `vector.gc` and a call-heavy
+      file (`res.gc`), in Vita3K: the toolchain works, both agree, code sizes
+      measured (below).
+- [ ] The same bench on a Vita, for speed.
 
 ## Milestones
 
-- [ ] Phase 0: spikes on hardware (the two above, and LLVM against C).
+- [ ] Phase 0: spikes on hardware (memory, executable memory, LLVM against C).
 - [ ] Phase 1: the ahead-of-time backend on desktop, in mixed mode, until all of
       Jak 1 runs translated and passes replays and level jumps.
 - [ ] Phase 2: 32-bit values by type, validated the same way.
@@ -223,6 +236,82 @@ differed in 0 or 1 frames per run, varying from run to run at the same place;
 goalc's code against itself (`--twice`) differed in none, in 3 runs. Likely
 cause, not confirmed: goalc code now finds garbage left by C and libc code in
 the vector lanes it doesn't set.
+
+### goal2c's C against its LLVM IR (phase 0)
+
+Method: `mise run vita:bench` (`vita/bench/`, `vita/scripts/llvm-spike.py`).
+goalc translates three files both ways: math.gc (scalar math, and
+`rand-vu-int-range`'s chain of three calls), vector.gc (128-bit vector math) and
+res.gc, the call-heavy one: res-lump methods called through the type's method
+table, binary search on the first 8 characters of names as a 64-bit integer,
+64-bit tag pairs, 128-bit arguments and returns, integer interpolation of
+`int64` data and a bubble sort. VitaSDK's gcc 15.2 builds the C with `-O2`
+(Thumb-2, its default) and clang 23.1.6 builds the IR with `-O2 -mthumb`, both
+for the Cortex-A9 with NEON.
+
+Toolchain: `vita-elf-create` and `vita-make-fself` take the ELF with clang's
+objects as they are. Their relocations are `R_ARM_THM_CALL`,
+`R_ARM_THM_MOVW_ABS_NC`, `R_ARM_THM_MOVT_ABS`, `R_ARM_ABS32` and `R_ARM_PREL31`
+(unwind tables). Their EABI attributes are compatible with gcc's (ARMv7-A, hard
+float with VFP arguments, 4-byte `wchar_t`), and the linker reports no conflict.
+They import only the runtime's symbols: these files need no helper from libgcc
+or compiler-rt.
+
+Correctness (510 calls; returns compared bit for bit, 128-bit ones included,
+then a hash of the GOAL memory the code can write):
+
+| Check                                      | Desktop (arm64) | Vita3K |
+| ------------------------------------------ | --------------- | ------ |
+| LLVM against C, 64-bit GPRs                | same            | same   |
+| Memory after the calls                     | same            | same   |
+| math.gc's 75 calls against goalc's results | same            | same   |
+| LLVM against C, 32-bit GPRs                | same            | same   |
+
+The memory hash with 64-bit GPRs is also the same in Vita3K as on the desktop
+(`0da9eb7a8f29606a`).
+
+Code size: bytes of code per file (the sizes of the function symbols, from `nm`;
+wrappers and link functions included):
+
+| File      | C, Thumb-2 | LLVM, Thumb-2 | LLVM/C | C, ARM | LLVM, ARM | LLVM/C |
+| --------- | ---------: | ------------: | -----: | -----: | --------: | -----: |
+| math.gc   |       2026 |          1838 |   0.91 |   2608 |      2264 |   0.87 |
+| vector.gc |      19754 |          8284 |   0.42 |  24640 |      9916 |   0.40 |
+| res.gc    |      10972 |          8508 |   0.78 |  14920 |     12092 |   0.81 |
+| total     |      32752 |         18630 |   0.57 |  42168 |     24272 |   0.58 |
+
+With 32-bit GPRs: 29846 bytes for C (0.91 of its 64-bit size) and 16016 for LLVM
+(0.86).
+
+Timing in Vita3K, which isn't a Vita's (ns per call, summed over each file's
+timed functions; the per-function table is in the bench's log):
+
+| File      |    C | LLVM | LLVM/C |
+| --------- | ---: | ---: | -----: |
+| math.gc   |  268 |  243 |   0.91 |
+| vector.gc | 2530 |  649 |   0.26 |
+| res.gc    | 6532 | 4474 |   0.68 |
+
+What the numbers show so far:
+
+- Vector math is the biggest gap. LLVM does `<4 x float>` math with NEON. gcc
+  won't use NEON for float vectors without `-funsafe-math-optimizations`,
+  because ARMv7's NEON flushes denormals to zero, so goal2c's C does 128-bit
+  operations lane by lane through a union in memory. With
+  `-funsafe-math-optimizations` (which also allows other non-exact float
+  changes) gcc's vector.gc is 15332 bytes; clang without NEON (`-mfpu=vfpv3`) is
+  10496, so part of the gap is the C's union, not NEON.
+- Denormals: in Vita3K, float math flushes them to zero in both variants, VFP
+  included (the bench's probe of `1e-20 * 1e-20`), so there NEON changes
+  nothing. On the desktop neither flushes. A Vita run will tell what its FPSCR
+  does; either way, replays compared with the desktop need to expect it.
+- Float to int: the first IR used selects for goalc's saturating conversion,
+  which cost four FPSCR moves; `llvm.fptosi.sat` is exactly that conversion and
+  one `vcvt`, which made `truncate` 0.66 of C's time in Vita3K (it was 1.85).
+- 32-bit GPRs aren't comparable on res.gc: names then compare 4 characters, so
+  the search and the sort take other paths.
+- Provisional reading: the LLVM route is smaller on all three files and works
+  end to end. The decision waits for the bench on a Vita.
 
 ## Notes
 

@@ -17,22 +17,24 @@ mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
 
 ## Layout
 
-| Path                            | What                                                            |
-| ------------------------------- | --------------------------------------------------------------- |
-| `vita/CMakeLists.txt`           | The Vita test apps, a CMake project of their own on VitaSDK     |
-| `vita/hello/`                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)   |
-| `vita/spike/`                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)  |
-| `vita/common/`                  | Logging to stdout and `ux0:data/opengoal/<app>.log`             |
-| `vita/tools/versions.sh`        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s      |
-| `vita/tools/setup-*.sh`         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)      |
-| `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots          |
-| `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                         |
-| `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play        |
-| `vita/scripts/goal2c-mixed.py`  | Runs goal2c's C in the desktop game and compares every frame    |
-| `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump            |
-| `goalc/c_backend/`              | goal2c: goalc's IR to C (`CBackend`), its runtime header, tools |
-| `game/goal2c/`                  | Mixed mode, frame fingerprints and level jumps in the runtime   |
-| `test/goal2c/`                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)          |
+| Path                            | What                                                                                           |
+| ------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `vita/CMakeLists.txt`           | The Vita test apps, a CMake project of their own on VitaSDK                                    |
+| `vita/hello/`                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                  |
+| `vita/spike/`                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                 |
+| `vita/bench/`                   | Phase 0 bench: goal2c's C against its LLVM IR (`OGVT00004`)                                    |
+| `vita/common/`                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                            |
+| `vita/tools/versions.sh`        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                     |
+| `vita/tools/setup-*.sh`         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)                                     |
+| `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots                                         |
+| `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                                                        |
+| `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play                                       |
+| `vita/scripts/goal2c-mixed.py`  | Runs goal2c's C in the desktop game and compares every frame                                   |
+| `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump                                           |
+| `vita/scripts/llvm-spike.py`    | The bench's inputs, its desktop run and the code sizes                                         |
+| `goalc/c_backend/`              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools |
+| `game/goal2c/`                  | Mixed mode, frame fingerprints and level jumps in the runtime                                  |
+| `test/goal2c/`                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                         |
 
 ## Setup
 
@@ -215,6 +217,74 @@ remainder of a division by zero. jak-vita follows goalc's x86 backend there, and
 that stays the default. Both pass the engine/math check, which doesn't hit those
 edge cases.
 
+## goal2c's LLVM IR
+
+goal2c also writes textual LLVM IR (`goalc/c_backend/LLVMBackend.cpp`), for
+phase 0's comparison of the two routes. It walks the same IR as the C and keeps
+its runtime ABI (the tables, symbols, statics and values in each register), so
+the two can be swapped file by file and compared bit for bit.
+
+```lisp
+(asm-file "goal_src/jak1/engine/math/math.gc" :goal2c "math.c" :goal2ll "math.ll")
+```
+
+writes `math.ll` (native calls, for the Vita and the harness), `math-mixed.ll`
+(calls through the runtime, for desktop mixed mode) and `math-gpr32.ll` (32-bit
+GPRs, only to measure their cost, like the C's `G2C_GPR32`). In the IR:
+
+- GPRs are `i64`. Integer math wraps, every widening is an explicit `sext` or
+  `zext`, shift counts are masked, and 32-bit division calls helpers that give
+  goalc's result for a zero divisor (LLVM's `sdiv` by zero is undefined).
+- `VECTOR_FLOAT` registers are `<4 x float>` and `INT_128` ones `i128`, with
+  bitcasts between them. 128-bit arguments and returns are `<4 x float>`, so on
+  ARMv7 they travel in NEON registers.
+- Each register is an `alloca`, zeroed at entry like the C's locals, and clang's
+  mem2reg turns them into SSA values. GOAL memory is `getelementptr` from the
+  base, loaded once per function.
+- Edge cases (NaN compares, `fmin`/`fmax`, float to int, remainder by zero)
+  follow the backend that compiled the IR, since IR has no preprocessor: goalc's
+  arm64 one on an Apple Silicon Mac, the same as the C with `G2C_SEM_ARM64`.
+  Float to int is `llvm.fptosi.sat` there, one `vcvt` on ARMv7.
+- No target triple or data layout: clang supplies them (`-Wno-override-module`),
+  so the same file builds for the desktop and ARMv7.
+
+On the desktop, goalc-test's `Goal2CTests` also runs math.gc's IR in the harness
+and builds every file's IR, and `Goal2LLMixedTests` runs the 14 files' cases in
+the game with their IR instead of their C (both need the compiler to be a clang,
+and skip otherwise). `mise run desktop:goal2c --llvm` runs the game check from
+the IR (`build_pc_lib.py --llvm` builds `<obj>-mixed.ll` instead of `<obj>.c`).
+
+For the Vita, clang 23.1.6 (mise's `conda:clang`, only on `PATH` in
+`vita:bench`) compiles the IR with
+`--target=armv7a-none-eabihf -mthumb -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2`,
+and VitaSDK links it with the rest. `-mthumb` matters:
+`--target=thumbv7a-none-eabihf` alone still gives ARM code for IR input.
+
+## The phase 0 bench
+
+```sh
+mise run vita:bench    # desktop check, code sizes, bench.vpk, a run in Vita3K
+```
+
+It runs `vita/scripts/llvm-spike.py`, which translates math.gc (scalar math),
+vector.gc (128-bit vector math) and res.gc (method calls through type objects,
+64-bit work on names and tag pairs, 128-bit arguments, a sort) both ways into
+`out/goal2c/vita-bench/`, builds and runs the bench on the desktop, and counts
+each file's bytes of code for ARMv7 with gcc and clang (`sizes.txt`). Then it
+builds `out/build/vita/bench.vpk` (`OGVT00004`) and runs it in Vita3K.
+
+The bench (`vita/bench/bench.c`) links four variants of the three files: C and
+LLVM IR, with 64-bit GPRs and again with 32-bit ones. Each gets its own fake
+GOAL memory with the same layout: symbols with their name strings, the segments
+of goalc's objects (so statics hold their constants), type objects with method
+tables, a res-lump with 24 tags. It checks that C and LLVM return the same on
+510 calls and leave the same memory, and math.gc's calls against goalc's results
+from goalc-test (`out/goal2c/jak1-test/math_reference.txt`). Then it times 23
+functions (ns per call, the median of 7 runs of at least 20 ms, the variants
+alternated) and prints the code sizes. The log is `ux0:data/opengoal/bench.log`;
+the last line is `RESULT: OK` or `RESULT: FAIL`. It also prints whether float
+math flushes denormals, which differs between NEON and VFP.
+
 ## Develop
 
 ```sh
@@ -269,3 +339,7 @@ Install a VPK with VitaShell, or with
 1337). The apps write their logs to `ux0:data/opengoal/`. The apps are unsafe
 homebrew (`vita_create_self ... UNSAFE`), which the spikes need for the kernel
 memory calls.
+
+The bench (`bench.vpk`, "OpenGOAL bench") sets the CPU to 444 MHz, shows nothing
+on screen and exits by itself after a minute or less; its results are in
+`ux0:data/opengoal/bench.log`.
