@@ -43,6 +43,8 @@ add_executable(goalc-test
         )
 
 target_link_libraries(goalc-test common runtime compiler gtest decomp Zydis capstone libzstd_static tree-sitter)
+# goal2c tests build generated C with the build's C compiler and macOS SDK
+target_compile_definitions(goalc-test PRIVATE GOAL2C_TEST_CC="${CMAKE_C_COMPILER}" GOAL2C_TEST_SYSROOT="${CMAKE_OSX_SYSROOT}")
 
 add_executable(test_image_resize ${CMAKE_CURRENT_LIST_DIR}/common/test_image_resize.cpp)
 target_link_libraries(test_image_resize common)

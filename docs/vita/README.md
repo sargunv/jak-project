@@ -145,6 +145,14 @@ mise run desktop:goal2c engine/geometry --jump misty-start --seconds 120
 `--steps check --twice` compares two runs of goalc's code instead, to check that
 the runs are deterministic.
 
+goalc-test also runs jak-vita's case tests (`--gtest_filter='Goal2C*'`, cases in
+`test/goal2c/`). `Goal2CTests` translates engine files into
+`out/goal2c/jak1-test/`, builds math.gc's C into `test/goal2c/harness.c` and
+compares 75 calls with goalc's code, and records what the other files' cases
+print. `Goal2CMixedTests` (arm64 only) runs the same cases with those files in C
+and expects the same output. They need the build's C compiler, and skip without
+one.
+
 The runtime's switches, all off by default and only for Jak 1
 (`game/goal2c/goal2c_jak1.h`):
 

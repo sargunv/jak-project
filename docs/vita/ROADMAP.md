@@ -88,7 +88,12 @@ Ahead-of-time backend (goal2c, from jak-vita):
       to arm64.
 - [ ] The rest of Jak 1. jak-vita has 9637 of 9648 functions in C on x86-64,
       validated batch by batch with recorded play.
-- [ ] jak-vita's in-runtime case tests (`Goal2CTests`) in goalc-test.
+- [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
+      math.gc's C against goalc's code in a harness (75 cases), and 13 engine
+      files' cases printed by the runtime with goalc's code and then in mixed
+      mode, line by line. One math case (`truncate 1e10`) tells goalc's arm64
+      and x86 edge cases apart; the C matches arm64 with `G2C_SEM_ARM64`.
+      goalc-test: 1720 tests pass in 57 s.
 - [ ] A textual LLVM IR emitter beside the C one, for phase 0's comparison. The
       hook is `IR::do_codegen_c`; a second emitter adds its own hook and reuses
       the file walk and the runtime table (`goalc/c_backend/CBackend.h`).
