@@ -125,6 +125,8 @@ ExternalProject_Add(og_vitagl_build
   URL "${VITAGL_SRC_URL}"
   URL_HASH SHA256=${VITAGL_SRC_SHA256}
   DOWNLOAD_EXTRACT_TIMESTAMP ON
+  # vita/patches/: keep a framebuffer's depth across render target switches
+  PATCH_COMMAND patch -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/patches/vitagl-fbo-depth-store.patch"
   CONFIGURE_COMMAND ""
   BUILD_IN_SOURCE ON
   BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}"
