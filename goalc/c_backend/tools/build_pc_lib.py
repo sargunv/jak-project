@@ -19,6 +19,7 @@ the edge cases of the backend that translated it.
 """
 
 import argparse
+import concurrent.futures
 import pathlib
 import platform
 import re
@@ -82,6 +83,7 @@ def main() -> int:
         help="-O0 -g (its frames are KBs: they can overflow the processes' stack)",
     )
     ap.add_argument("--symbols", action="store_true", help="-O2 -g")
+    ap.add_argument("--jobs", type=int, default=6, help="compilers to run at once")
     ap.add_argument(
         "--llvm",
         action="store_true",
@@ -120,45 +122,42 @@ def main() -> int:
 
     opt = ["-O0", "-g"] if args.debug else (["-O2", "-g"] if args.symbols else ["-O2"])
     sem = ["-DG2C_SEM_ARM64"] if args.sem == "arm64" else []
-    objects = []
-    if args.llvm:
-        c_sources = []
-        for c in sources:
-            ll = c.with_name(c.stem + "-mixed.ll")
-            if not ll.exists():
-                c_sources.append(c)
-                continue
+    common = [*opt, *cmake_sysroot(), "-fPIC", "-fvisibility=hidden"]
+    c_flags = ["-std=c11", *common, "-Wall", "-Wextra", "-Werror", "-DG2C_PC_MIXED", *sem]
+    c_flags += [f"-I{RUNTIME_DIR}"]
+    jobs = []  # (command, object)
+    for c in [registry, *sources]:
+        ll = c.with_name(c.stem + "-mixed.ll")
+        if args.llvm and c != registry and ll.exists():
             o = ll.with_suffix(".host.o")
-            ll_cmd = [
-                args.cc,
-                *opt,
-                "-fPIC",
-                "-fvisibility=hidden",
-                "-Wno-override-module",
-            ]
-            ll_cmd += ["-c", "-x", "ir", str(ll), "-o", str(o)]
-            print("[goal2c] " + " ".join(ll_cmd))
-            if subprocess.run(ll_cmd).returncode != 0:
-                return 1
-            objects.append(o)
-        print(f"[goal2c] {len(objects)} files from LLVM IR, {len(c_sources)} from C")
-        sources = c_sources
-    cmd = [
-        args.cc,
-        "-std=c11",
-        *opt,
-        *cmake_sysroot(),
-        "-fPIC",
-        "-shared",
-        "-fvisibility=hidden",
-    ]
-    cmd += ["-Wall", "-Wextra", "-Werror", "-DG2C_PC_MIXED", *sem, f"-I{RUNTIME_DIR}"]
-    cmd += ["-o", args.out, str(registry), *[str(s) for s in sources]]
-    cmd += [str(o) for o in objects]
-    print("[goal2c] " + " ".join(cmd))
+            cmd = [args.cc, *common, "-Wno-override-module", "-c", "-x", "ir", str(ll)]
+        else:
+            o = c.with_suffix(".c.host.o")
+            cmd = [args.cc, *c_flags, "-c", str(c)]
+        jobs.append(([*cmd, "-o", str(o)], o))
+    if args.llvm:
+        n_ll = sum(1 for cmd, _ in jobs if "ir" in cmd)
+        print(f"[goal2c] {n_ll} files from LLVM IR, {len(jobs) - 1 - n_ll} from C")
+
+    def compile_one(job):
+        cmd, _ = job
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return cmd, r
+
+    failed = False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for cmd, r in pool.map(compile_one, jobs):
+            if r.returncode != 0:
+                print("[goal2c] " + " ".join(cmd))
+                print(r.stdout + r.stderr, end="")
+                failed = True
+    if failed:
+        return 1
+    cmd = [args.cc, *common, "-shared", "-o", args.out, *[str(o) for _, o in jobs]]
+    print(f"[goal2c] linking {len(jobs)} objects")
     r = subprocess.run(cmd)
     if r.returncode == 0:
-        print(f"[goal2c] {len(sources) + len(objects)} files -> {args.out}")
+        print(f"[goal2c] {len(jobs) - 1} files -> {args.out}")
     return r.returncode
 
 
