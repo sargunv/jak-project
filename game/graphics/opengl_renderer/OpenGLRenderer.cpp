@@ -996,6 +996,25 @@ void OpenGLRenderer::blit_display(ScopedProfilerNode& prof) {
 /*!
  * Main render function. This is called from the gfx loop with the chain passed from the game.
  */
+int OpenGLRenderer::enable_only(const std::vector<std::string>& names) {
+  int count = 0;
+  for (size_t i = 0; i < m_bucket_renderers.size(); i++) {
+    auto& renderer = m_bucket_renderers[i];
+    if (!renderer) {
+      continue;
+    }
+    const std::string category = BUCKET_CATEGORY_NAMES[(int)m_bucket_categories[i]];
+    // texture uploads feed every kind of renderer
+    bool on = m_bucket_categories[i] == BucketCategory::TEX;
+    for (auto& name : names) {
+      on = on || name == category || name == renderer->name();
+    }
+    renderer->enabled() = on;
+    count += on;
+  }
+  return count;
+}
+
 void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
   m_profiler.clear();
   m_render_state.reset();

@@ -13,14 +13,7 @@
 #include <memory>
 #include <string>
 #include <vector>
-
 #include <vitaGL.h>
-
-#include "../common/log.h"
-#include <psp2/ctrl.h>
-#include <psp2/io/stat.h>
-#include <psp2/kernel/processmgr.h>
-#include <psp2/power.h>
 
 #include "common/custom_data/Tfrag3Data.h"
 #include "common/goal_constants.h"
@@ -28,9 +21,14 @@
 #include "common/util/FileUtil.h"
 #include "common/util/compress.h"
 
+#include "../common/log.h"
 #include "game/graphics/opengl_renderer/FrameReplay.h"
 #include "game/graphics/opengl_renderer/OpenGLRenderer.h"
 #include "game/graphics/texture/TexturePool.h"
+#include <psp2/ctrl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
 
 using vita_log::log;
 
@@ -43,6 +41,7 @@ namespace {
 constexpr int kWidth = 960;
 constexpr int kHeight = 544;
 constexpr int kRunSeconds = 20;
+constexpr uint32_t kShotFrame = 30;
 constexpr const char* kData = "ux0:data/opengoal";
 
 unsigned heap_mb() {
@@ -105,8 +104,7 @@ int run(bool can_compile) {
   const std::string capture_path = std::string(kData) + "/replay/capture.fcap";
   log("replay: reading %s", capture_path.c_str());
   FrameCapture capture;
-  log("replay: %u bytes compressed",
-      (unsigned)file_util::read_binary_file(capture_path).size());
+  log("replay: %u bytes compressed", (unsigned)file_util::read_binary_file(capture_path).size());
   if (!read_frame_capture(capture_path, &capture)) {
     log("replay: no capture at %s", capture_path.c_str());
     return 1;
@@ -145,11 +143,22 @@ int run(bool can_compile) {
 
   const auto version = capture.game;
   auto texture_pool = std::make_shared<TexturePool>(version);
-  auto loader = std::make_shared<Loader>(fs::path(std::string(kData) + "/out/jak1/fr3"),
-                                         jak1::LEVEL_TOTAL);
+  auto loader =
+      std::make_shared<Loader>(fs::path(std::string(kData) + "/out/jak1/fr3"), jak1::LEVEL_TOTAL);
   log("replay: creating the renderer (compiles the shaders), heap %u MB used", heap_mb());
   OpenGLRenderer renderer(texture_pool, loader, version);
   log("replay: renderer created, heap %u MB used", heap_mb());
+  // only.txt: draw only these kinds of renderers (render-replay --only), one per line
+  const std::string only_path = std::string(kData) + "/replay/only.txt";
+  if (file_exists(only_path.c_str())) {
+    std::vector<std::string> only;
+    for (auto& line : split_lines(file_util::read_text_file(only_path))) {
+      if (!line.empty()) {
+        only.push_back(line);
+      }
+    }
+    log("replay: %d bucket renderers on (only.txt)", renderer.enable_only(only));
+  }
   FrameReplay replay(std::move(capture));
   log("replay: loading levels, heap %u MB used", heap_mb());
   replay.prepare(*loader, *texture_pool);
@@ -177,6 +186,10 @@ int run(bool can_compile) {
     frame++;
     if (frame == 1) {
       log("replay: first frame drawn");
+    }
+    // vita:replay takes its screenshot once this is in the log
+    if (frame == kShotFrame) {
+      log("replay: %u frames drawn, ready for the screenshot", (unsigned)frame);
     }
     SceCtrlData pad{};
     sceCtrlPeekBufferPositive(0, &pad, 1);

@@ -60,11 +60,16 @@ int main(int argc, char** argv) {
   std::vector<std::string> levels;
   app.add_option("--levels", levels,
                  "Load only these of the capture's levels (default: the ones it looked up)");
+  std::vector<std::string> only;
+  app.add_option(
+      "--only", only,
+      "Draw only these kinds of bucket renderers (tfrag, tie, shrub, tex, merc, generic, "
+      "sprite, ocean, other) or bucket renderers by name (l0-tfrag-tie)");
   CLI11_PARSE(app, argc, argv);
 
   lg::initialize();
-  if (!file_util::setup_project_path(project_path.empty() ? std::nullopt
-                                                          : std::optional(fs::path(project_path)))) {
+  if (!file_util::setup_project_path(
+          project_path.empty() ? std::nullopt : std::optional(fs::path(project_path)))) {
     lg::error("render-replay: couldn't find the project folder");
     return 1;
   }
@@ -110,6 +115,9 @@ int main(int argc, char** argv) {
       file_util::get_jak_project_dir() / "out" / game_version_names[version] / "fr3",
       level_count(version));
   OpenGLRenderer renderer(texture_pool, loader, version);
+  if (!only.empty()) {
+    lg::info("render-replay: {} bucket renderers on", renderer.enable_only(only));
+  }
 
   if (!levels.empty()) {
     capture.used_levels = levels;

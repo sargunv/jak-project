@@ -13,7 +13,6 @@
 
 #include <cstdint>
 #include <cstdio>
-
 #include <vitaGL.h>
 
 // The Vita's textures are at most 4096 texels wide, and the renderer's 1D textures are up to 8192
@@ -87,8 +86,9 @@ inline void og_glTexSubImage1D(GLenum target,
 #define GL_TEXTURE20 (GL_TEXTURE0 + 15)
 constexpr int OG_VITA_TEXTURE20_UNIT = 15;
 
-// sce_gxm has no primitive restart. TODO: the background renderers' strips need restarts turned
-// into separate draws or triangle lists.
+// sce_gxm has no primitive restart: draws whose indices hold UINT32_MAX are drawn as triangle
+// lists (og_vita_draw_elements, vitagl_compat.cpp), as if restart were always on. The renderers
+// never turn it off.
 #ifndef GL_PRIMITIVE_RESTART
 #define GL_PRIMITIVE_RESTART 0x8F9D
 #endif
@@ -126,17 +126,6 @@ inline void og_glVertexAttribIPointer(GLuint index,
 #endif
 inline void og_glBlendColor(GLfloat, GLfloat, GLfloat, GLfloat) {}
 #define glBlendColor og_glBlendColor
-
-inline void og_glMultiDrawElements(GLenum mode,
-                                   const GLsizei* count,
-                                   GLenum type,
-                                   const void* const* indices,
-                                   GLsizei drawcount) {
-  for (GLsizei i = 0; i < drawcount; i++) {
-    glDrawElements(mode, count[i], type, indices[i]);
-  }
-}
-#define glMultiDrawElements og_glMultiDrawElements
 
 // One color attachment per framebuffer.
 inline void og_glDrawBuffers(GLsizei, const GLenum*) {}
@@ -270,22 +259,38 @@ inline void og_glTexImage2D(GLenum target,
 }
 #define glTexImage2D og_glTexImage2D
 
-// Empty buffers and draws: the renderers make them when a bucket has nothing, and vitaGL hands
-// them to sce_gxm as they are. Skipping them changes nothing drawn.
+// Buffer uploads and indexed draws (vitagl_compat.cpp): empty ones are skipped, since vitaGL hands
+// them to sce_gxm as they are, and element buffers are tracked for primitive restart.
+void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum usage);
+void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void* data);
+void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices);
+
 inline void og_glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
   OG_VITA_TRACE("glBufferData 0x%x %d bytes data %p", target, (int)size, data);
-  if (size > 0) {
-    glBufferData(target, size, data, usage);
-  }
+  og_vita_buffer_data(target, size, data, usage);
 }
 #define glBufferData og_glBufferData
+inline void og_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
+  OG_VITA_TRACE("glBufferSubData 0x%x %d bytes at %d", target, (int)size, (int)offset);
+  og_vita_buffer_sub_data(target, offset, size, data);
+}
+#define glBufferSubData og_glBufferSubData
 inline void og_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
-  OG_VITA_TRACE("glDrawElements mode %d count %d", (int)mode, (int)count);
-  if (count > 0) {
-    glDrawElements(mode, count, type, indices);
-  }
+  OG_VITA_TRACE("glDrawElements mode %d count %d offset %u", (int)mode, (int)count,
+                (unsigned)(uintptr_t)indices);
+  og_vita_draw_elements(mode, count, type, indices);
 }
 #define glDrawElements og_glDrawElements
+inline void og_glMultiDrawElements(GLenum mode,
+                                   const GLsizei* count,
+                                   GLenum type,
+                                   const void* const* indices,
+                                   GLsizei drawcount) {
+  for (GLsizei i = 0; i < drawcount; i++) {
+    og_glDrawElements(mode, count[i], type, indices[i]);
+  }
+}
+#define glMultiDrawElements og_glMultiDrawElements
 inline void og_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
   OG_VITA_TRACE("glDrawArrays mode %d first %d count %d", (int)mode, (int)first, (int)count);
   if (count > 0) {

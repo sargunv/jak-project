@@ -166,6 +166,7 @@ set(og_common_sources
   common/util/string_util.cpp
   common/util/Timer.cpp
   common/versions/versions.cpp
+  game/graphics/vitagl_compat.cpp
   game/tools/filter_menu/filter_menu.cpp
   third-party/fmt/src/format.cc
   third-party/lzokay/lzokay.cpp

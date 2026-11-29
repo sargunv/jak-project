@@ -47,7 +47,12 @@ struct SharedRenderState {
   bool use_occlusion_culling = true;
   math::Vector<u8, 4> fog_color = math::Vector<u8, 4>{0, 0, 0, 0};
   float fog_intensity = 1.f;
+#ifdef __vita__
+  // vitaGL has no multi-draw: one draw per tfrag/tie/shrub draw, from an index list made each frame
+  bool no_multidraw = true;
+#else
   bool no_multidraw = false;
+#endif
 
   void reset();
   bool has_pc_data = false;

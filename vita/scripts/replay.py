@@ -71,7 +71,11 @@ def capture(place: str, frame: int, out: pathlib.Path) -> None:
 
 
 def render_replay(
-    out: pathlib.Path, name: str, res: tuple[int, int, int], levels: list[str] | None = None
+    out: pathlib.Path,
+    name: str,
+    res: tuple[int, int, int],
+    levels: list[str] | None = None,
+    only: list[str] | None = None,
 ) -> pathlib.Path:
     png = out / name
     w, h, msaa = res
@@ -79,6 +83,8 @@ def render_replay(
     cmd += ["--width", str(w), "--height", str(h), "--msaa", str(msaa)]
     if levels:
         cmd += ["--levels", *levels]
+    if only:
+        cmd += ["--only", *only]
     with open(out / f"{png.stem}.log", "w") as log:
         subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True)
     return png
@@ -122,7 +128,7 @@ def levels_of(out: pathlib.Path) -> list[str]:
     raise SystemExit("couldn't find the capture's levels in render-replay's log")
 
 
-def vita(out: pathlib.Path, seconds: int) -> dict:
+def vita(out: pathlib.Path, seconds: int, only: list[str]) -> dict:
     # A Vita3K state folder of its own (vita3k-run.sh's OG_VITA3K_STATE), so other runs at the
     # same time don't touch its memory card
     home = pathlib.Path(os.environ["VITA3K_HOME"])
@@ -140,12 +146,18 @@ def vita(out: pathlib.Path, seconds: int) -> dict:
     (data / "out/jak1/fr3").mkdir(parents=True, exist_ok=True)
     shutil.copy(out / "capture.fcap", data / "replay/capture.fcap")
     shutil.copy(out / "levels.txt", data / "replay/levels.txt")
+    only_txt = data / "replay/only.txt"
+    only_txt.unlink(missing_ok=True)
+    if only:
+        only_txt.write_text("".join(f"{name}\n" for name in only))
     for level in ["GAME", *(out / "levels.txt").read_text().split()]:
         shutil.copy(ROOT / f"out/jak1/fr3/{level}.fr3", data / f"out/jak1/fr3/{level}.fr3")
     run_dir = out / "vita3k"
     cmd = ["vita/tools/vita3k-run.sh", str(VPK), "--out", str(run_dir)]
-    cmd += ["--timeout", str(seconds + 60), "--log", "ux0:data/opengoal/replay.log"]
-    cmd += ["--screenshot-at", str(seconds)]
+    cmd += ["--timeout", str(seconds), "--log", "ux0:data/opengoal/replay.log"]
+    # once the app has drawn the frame a few times; Vita3K compiles pipelines as they're needed
+    cmd += ["--screenshot-when", "ux0:data/opengoal/replay.log:ready for the screenshot"]
+    cmd += ["--config", "async-pipeline-compilation: false"]
     env = dict(os.environ, OG_VITA3K_STATE=str(state))
     result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env)
     (out / "vita3k-run.txt").write_text(result.stdout + result.stderr)
@@ -158,9 +170,8 @@ def vita(out: pathlib.Path, seconds: int) -> dict:
     if not shot.exists():
         report["compared"] = "no: no screenshot"
         return report
-    report["vita_vs_desktop"] = compare(
-        out / "desktop.png", shot, out / "diff-vita.png", resize=True
-    )
+    reference = out / (f"desktop-{'-'.join(only)}.png" if only else "desktop.png")
+    report["vita_vs_desktop"] = compare(reference, shot, out / "diff-vita.png", resize=True)
     report["compared"] = "yes"
     return report
 
@@ -170,7 +181,15 @@ def main() -> int:
     parser.add_argument("--place", default="training-start")
     parser.add_argument("--frame", type=int, default=1400)
     parser.add_argument("--steps", default="capture,desktop,vita")
-    parser.add_argument("--seconds", type=int, default=60, help="when to take Vita3K's screenshot")
+    parser.add_argument(
+        "--seconds", type=int, default=120, help="how long the app may take to draw in Vita3K"
+    )
+    parser.add_argument(
+        "--only",
+        default="",
+        help="draw only these kinds of renderers, comma-separated (tfrag,tie,shrub,merc,generic,"
+        "sprite,ocean,other, or part of a renderer's name), on both sides",
+    )
     args = parser.parse_args()
     steps = args.steps.split(",")
     out = ROOT / "out/vita/replay" / f"{args.place}-{args.frame}"
@@ -188,8 +207,13 @@ def main() -> int:
         (out / "levels.txt").write_text("".join(f"{level}\n" for level in levels))
         report["levels"] = levels
         render_replay(out, "desktop.png", VITA_RES, levels)
+    only = [name for name in args.only.split(",") if name]
+    if only:
+        report["only"] = only
+        levels = (out / "levels.txt").read_text().split()
+        render_replay(out, f"desktop-{'-'.join(only)}.png", VITA_RES, levels, only)
     if "vita" in steps:
-        report["vita"] = vita(out, args.seconds)
+        report["vita"] = vita(out, args.seconds, only)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     print(f"Output in {out.relative_to(ROOT)}")

@@ -85,6 +85,11 @@ class OpenGLRenderer {
   // the graphics system.
   void render(DmaFollower dma, const RenderOptions& settings);
 
+  // Leaves on only the bucket renderers in these categories (BUCKET_CATEGORY_NAMES) or with these
+  // names, to compare one kind of renderer at a time (render-replay --only, the Vita's replay app).
+  // Texture uploads stay on. Returns how many renderers are on.
+  int enable_only(const std::vector<std::string>& names);
+
  private:
   void setup_frame(const RenderOptions& settings);
   void dispatch_buckets(DmaFollower dma, ScopedProfilerNode& prof, bool sync_after_buckets);
