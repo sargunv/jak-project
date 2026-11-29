@@ -747,7 +747,8 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
   }
   g_replaced[obj] = replaced;
   lg::info(
-      "[goal2c] {}: {} functions in C ({} patched in place), {} stay in goalc code ({} write pp)",
+      "[goal2c] {}: {} functions translated ({} patched in place), {} stay in goalc code ({} write "
+      "pp)",
       obj, replaced, patched, skipped + kept_pp, kept_pp);
 }
 
@@ -989,16 +990,14 @@ void mask_unpack_stq_w(u8* data, u32 size) {
 //! read and the game leaves uninitialized:
 //! - the DMA buffer's old contents where the packet only fills part of its qwords: after the
 //!   name's NUL, the water flag's upper 8 bytes, the upper 12 bytes of each matrix pointer, the
-//!   14 bytes after pc-merc-flags' 18, and after the fades and the merc-effect pointers;
-//! - the blend shape weights the model doesn't have. draw-bones keeps 40 weights in a
-//!   'stack-no-clear array and fills only the model's blend-target-count of them, but all 40 go
-//!   into the DMA chain, so the rest is whatever the stack held, which differs between C and
-//!   goalc frames. Merc2.cpp only reads the model's.
+//!   14 bytes after pc-merc-flags' 18, and after the fades and the merc-effect pointers.
+//! The 40 blend shape weights stay in the hash: draw-bones (bones.gc) zeroes them before filling
+//! the model's own, as jak-vita does.
 //! Layout: name 128, lights 112, water 16 (Jak 1), matrix slot string 128 and a 16-byte pointer
 //! per slot, flags 32 (effect count at +16, bit flags at +17; 4 = pc-blerc), with pc-blerc 40
 //! weights, then the fades and a pointer to each merc-effect. The packet is recognized by the
-//! first effect pointer, which must point into a merc-ctrl (checked by its type), and that
-//! merc-ctrl gives blend-target-count. Returns false (nothing changed) for any other packet.
+//! first effect pointer, which must point into a merc-ctrl (checked by its type). Returns false
+//! (nothing changed) for any other packet.
 bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
   constexpr u32 kSlots = 128 + 112 + 16, kMaxBlerc = 40, kMaxEffect = 64;
   if (!merc_ctrl_type || size < kSlots + 128 + 32) {
@@ -1030,7 +1029,7 @@ bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
   if (ptrs + 4 > size) {
     return false;
   }
-  // merc-ctrl: effects inline at +112 of its memory (object + 108), blend-target-count at +60
+  // merc-ctrl: effects inline at +112 of its memory (object + 108)
   u32 effect0;
   memcpy(&effect0, data + ptrs, 4);
   u32 ctrl = effect0 - 108;
@@ -1048,10 +1047,6 @@ bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
     memset(data + kSlots + 128 + 16 * i + 4, 0, 12);  // matrix pointers: 4 bytes each in a qword
   }
   memset(data + flags + 18, 0, 14);
-  if (blerc) {
-    u32 targets = std::min<u32>(*Ptr<u32>(ctrl + 56).c(), kMaxBlerc);
-    memset(data + weights + targets * 4, 0, (kMaxBlerc - targets) * 4);
-  }
   // fades and merc-effect pointers: 4 bytes per effect, in whole qwords
   u32 fades = ptrs - ((effects * 4 + 15) / 16) * 16;
   for (u32 at : {fades, ptrs}) {
@@ -1810,7 +1805,7 @@ void frame_fingerprint(u32 chain) {
     } else if (vif1_cmd == 0x08 && t.size_bytes &&
                (masked.assign(t.data, t.data + t.size_bytes),
                 mask_merc_packet(masked.data(), t.size_bytes, merc_ctrl_type))) {
-      // pc-port merc packet: padding and the blend shape weights the model doesn't have
+      // pc-port merc packet: padding the game doesn't set
       mix_one(h, masked.data(), t.size_bytes);
     } else if ((vif1_cmd & 0x6f) == 0x6c && t.size_bytes) {
       // UNPACK V4-32 to VU1: the same garbage in the w of (S, T, Q=1.0, w) vectors
@@ -1819,8 +1814,8 @@ void frame_fingerprint(u32 chain) {
       u32 vif1 = (u32)(t.transferred_tag >> 32);
       if ((vif1 & 0xffff) == 0x370 && ((vif1 >> 16) & 0xff) == 13 && t.size_bytes == 13 * 16) {
         // shadow-vu1-constants (shadow-vu1-add-constants): only fog's x is set; y, z, w keep
-        // what the DMA buffer held, often a merc packet's blerc weights that this frame built
-        // and dropped (stack garbage, see mask_merc_packet)
+        // what the DMA buffer held before, often part of a merc packet this frame built and
+        // dropped
         memset(masked.data() + 5 * 16 + 4, 0, 12);
       }
       mix_one(h, masked.data(), t.size_bytes);

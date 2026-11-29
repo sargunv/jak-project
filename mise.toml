@@ -78,22 +78,22 @@ usage = 'arg "[place]..." default="training-start" help="Continue points, from l
 run = 'python3 vita/scripts/desktop-smoke.py ${usage_place}'
 
 [tasks."desktop:goal2c"]
-description = "Translate Jak 1 files to C with goal2c and compare them with goalc's code in the game"
+description = "Translate Jak 1 files with goal2c (LLVM IR) and compare them with goalc's code in the game"
 usage = '''
 arg "[objs]..." default="engine/math" help="Folders or objects from goal_src/jak1/build/all_objs.json"
 flag "--jump <place>" default="beach-start" help="Continue point to compare at"
 flag "--seconds <seconds>" default="60" help="Game time to compare after the jump"
-flag "--llvm" help="Run goal2c's LLVM IR instead of its C"
+flag "--c" help="Build goal2c's C instead of its LLVM IR"
 '''
-run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}" $([[ ${usage_llvm:-false} == true ]] && echo --llvm)'
+run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
 
 [tasks."desktop:goal2c-suite"]
 description = "Translate all of Jak 1 with goal2c and compare it with goalc's code: a jump to every level and recorded play"
 usage = '''
-flag "--llvm" help="Run goal2c's LLVM IR instead of its C"
+flag "--c" help="Build goal2c's C instead of its LLVM IR"
 flag "--seconds <seconds>" default="60" help="Game time to compare after each jump"
 '''
-run = 'python3 vita/scripts/goal2c-mixed.py --suite --objs kernel engine levels pc --seconds "${usage_seconds}" $([[ ${usage_llvm:-false} == true ]] && echo --llvm)'
+run = 'python3 vita/scripts/goal2c-mixed.py --suite --objs kernel engine levels pc --seconds "${usage_seconds}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
 
 # ---- android -----------------------------------------------------------------
 

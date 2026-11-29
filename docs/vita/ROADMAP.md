@@ -23,11 +23,12 @@ come after Jak 1.
   `mise run desktop:goal2c-suite` passes: every frame's DMA chain and game state
   match goalc's code for a minute after a jump to each level, and over 3 minutes
   of recorded play from boot.
-- goal2c also writes LLVM IR. The suite passes from the IR too (all of Jak 1 but
-  the same 11), and the phase 0 bench builds both routes into one VPK, links
-  clang's objects with VitaSDK, and runs in Vita3K with both agreeing. LLVM's
-  code is 43% smaller over math.gc, vector.gc and res.gc. Speed on a Vita is
-  still to measure.
+- The backend is goal2c's LLVM IR (the user's decision, ahead of hardware
+  numbers). Mixed mode and the suite build the game from the IR by default; the
+  C is still written from the same walk and builds with `--c`. The phase 0 bench
+  builds both routes into one VPK, links clang's objects with VitaSDK, and runs
+  in Vita3K with both agreeing. LLVM's code is 43% smaller over math.gc,
+  vector.gc and res.gc. Speed on a Vita is still to measure.
 - Nothing of the game runs on the Vita yet.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
@@ -39,9 +40,8 @@ come after Jak 1.
 1. Run `spike`, `spike_ext` and the bench on a Vita (steps at the end of
    [the bench's results](#goal2cs-c-against-its-llvm-ir-phase-0) and in the
    README's [On a Vita](README.md#on-a-vita)). Their numbers replace the Vita3K
-   ones here, and the bench's timings settle LLVM IR against C. If the two are
-   close, first give the C a fairer chance: NEON intrinsics or vector types for
-   `g2c_q` in `goal2c_rt.h`.
+   ones here. The backend is already chosen (LLVM IR); the bench now only says
+   how fast it is.
 2. Native versions of the 11 kernel functions, for ARMv7 as well as arm64:
    jak-vita's plan (`docs/notas/diseno_kernel_arm.md` there) is three primitives
    (a minimal setjmp/longjmp that saves AAPCS's callee-saved registers, running
@@ -55,12 +55,10 @@ come after Jak 1.
    window works now (in deterministic mode the game sees no display, as in
    jak-vita, so a recording replays the same headless); it needs a player
    (README, "Recording play").
-4. Decide on `draw-bones`' blerc weights: jak-vita zeroes them in `bones.gc`,
-   which would let the DMA hash check them too.
-5. Once the backend is chosen, phase 2's 32-bit values, in the IR if LLVM wins.
-6. For phase 3: a Vita preset for the runtime and a memory plan (extended mode,
+4. Phase 2's 32-bit values, in the LLVM IR.
+5. For phase 3: a Vita preset for the runtime and a memory plan (extended mode,
    a smaller GOAL memory, DXT textures).
-7. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+6. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
 
 ## How the plan changed
 
@@ -71,8 +69,13 @@ come after Jak 1.
   arm64 backend. That also checks the C under an ABI closer to the Vita's.
 - **One translator, two outputs.** The LLVM IR emitter sits beside goal2c's C
   emitter, reads the same goalc IR and keeps the same runtime ABI and per-file
-  tables. Mixed mode, the bench and goalc-test run either one, so decision 2 can
-  wait for hardware numbers, and could even differ per file.
+  tables. Mixed mode, the bench and goalc-test run either one.
+- **LLVM IR before hardware numbers.** The plan had the Vita bench decide
+  between C and LLVM IR (decision 2). The user chose LLVM IR without waiting:
+  the bench can't run on a Vita for a few days, and the Vita3K numbers already
+  favor it. LLVM IR is the default for mixed mode, the suite and the Vita; the C
+  output stays while it costs nothing (it shares the walk and is easier to read
+  when debugging), but isn't validated each time any more.
 - **Phase 0 ran in Vita3K first.** The spikes and the bench work there, and the
   numbers are provisional until a Vita runs them. So far LLVM leads: 0.57 of C's
   code size, and NEON vector math, which gcc only gives with
@@ -85,10 +88,12 @@ come after Jak 1.
 - **Uninitialized data is the main source of false differences.** C frames leave
   different garbage on the stack than goalc's, and the game reads some (blerc
   weights sent to the renderer, generic merc after the camera's line of sight
-  code at robocave). Without touching goal_src: the fingerprint masks what the
-  renderer ignores, deterministic runs zero the DMA buffers after each frame and
-  the dead process stack on each resume, and both runs share the native suspend.
-  jak-vita's `bones.gc` change stays out until the user decides.
+  code at robocave). The fingerprint masks what the renderer ignores,
+  deterministic runs zero the DMA buffers after each frame and the dead process
+  stack on each resume, and both runs share the native suspend. For the blerc
+  weights the user chose jak-vita's change to `bones.gc` instead of a mask:
+  `draw-bones` zeroes all 40 weights before filling the model's own, so the DMA
+  hash checks blend shapes too.
 - **Batches at once.** jak-vita moved Jak 1 over in nine batches. Here, once the
   runtime fixes were in (the stack scrub, the callee-saved registers across a
   throw), engine and levels went in together and the suite bisected the rest.
@@ -170,11 +175,11 @@ Ahead-of-time backend (goal2c, from jak-vita):
       levels and the PC port's `goal_src/jak1/pc`), 10022 functions translated,
       4200 to 4900 of them loaded at each place (the levels loaded there, no
       debug segment). Every check of the suite passes (below). Getting there
-      took, beyond jak-vita's batches: masks in the DMA hash for what pc-port
-      merc packets and shadow constants leave uninitialized (`draw-bones`' blerc
-      weights past the model's), zeroed DMA buffers and a scrubbed process stack
-      in deterministic runs, `x19`-`x28` saved across C to GOAL calls (a throw
-      past C frames), and `(break)` translated.
+      took, beyond jak-vita's batches: jak-vita's `bones.gc` change (zeroed
+      blerc weights), masks in the DMA hash for padding that pc-port merc
+      packets and shadow constants leave uninitialized, zeroed DMA buffers and a
+      scrubbed process stack in deterministic runs, `x19`-`x28` saved across C
+      to GOAL calls (a throw past C frames), and `(break)` translated.
 - [x] The kernel functions that stay in goalc's code, as in jak-vita (they work
       on the stack and registers directly, so C can't express them): the
       asm-funcs `return-from-thread`, `return-from-thread-dead`,
@@ -189,8 +194,8 @@ Ahead-of-time backend (goal2c, from jak-vita):
 - [x] `mise run desktop:goal2c-suite`: translate all of Jak 1, then a jump to a
       continue point of each of the 21 levels and 6 places with the progress
       their mechanics need, 60 s of game time each, and jak-vita's recorded play
-      from boot (180 s), two at a time. It passes from the C and from the LLVM
-      IR.
+      from boot (180 s), two at a time, from the LLVM IR by default (`--c` for
+      the C). It has passed from both.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
       math.gc's C against goalc's code in a harness (79 cases), and 13 engine
       files' cases printed by the runtime with goalc's code and then in mixed
@@ -201,7 +206,7 @@ Ahead-of-time backend (goal2c, from jak-vita):
       the C, with the same runtime ABI, for every instruction the C translates.
       On the desktop: math.gc's 79 harness calls match goalc's, the 14 files'
       cases print the same in the game from their IR (`Goal2LLMixedTests`), and
-      `desktop:goal2c --llvm` matches every frame with engine/math at
+      `desktop:goal2c` from the IR matches every frame with engine/math at
       `beach-start` (272 functions) and math, geometry, collide and camera at
       `misty-start` and `village1-hut` (788 functions, the native suspend
       included). goalc-test: 1734 tests pass in 61 s (232 s with the Mac loaded
@@ -292,64 +297,59 @@ and dropping CPU copies of data once it's on the GPU.
 ### goal2c in mixed mode (desktop, arm64)
 
 Method: `mise run desktop:goal2c-suite` on an M-series Mac mini shared with
-other jobs (load average about 35 during the run). Each check is two runs of gk
-without a display, in deterministic mode: goalc's code (with the library loaded
-and every object kept in goalc's code) and mixed mode, with all 512 objects
-translated (10022 functions; the 11 kernel functions above stay in goalc's
-code). A level check jumps to the continue point 600 frames after `*target*`
-appears, then follows `vita/scripts/goal2c-route.txt` (run, jump, punch, spin,
-crouch). `+progress` checks close tasks and set power cells first, as jak-vita
-did for the zoomer, the flut flut and the final boss; the pad script doesn't get
-Jak onto the vehicles, so those levels' code runs but not their vehicle
-mechanics. `boot+jak-vita-route` plays jak-vita's recorded play from boot. Each
-frame's DMA chain (masking fields the renderer ignores) and game state are
-hashed; a check passes when every frame's two hashes match.
+other jobs. The library is built from goal2c's LLVM IR (`<obj>-mixed.ll`). Each
+check is two runs of gk without a display, in deterministic mode: goalc's code
+(with the library loaded and every object kept in goalc's code) and mixed mode,
+with all 512 objects translated (10022 functions; the 11 kernel functions above
+stay in goalc's code). A level check jumps to the continue point 600 frames
+after `*target*` appears, then follows `vita/scripts/goal2c-route.txt` (run,
+jump, punch, spin, crouch). `+progress` checks close tasks and set power cells
+first, as jak-vita did for the zoomer, the flut flut and the final boss; the pad
+script doesn't get Jak onto the vehicles, so those levels' code runs but not
+their vehicle mechanics. `boot+jak-vita-route` plays jak-vita's recorded play
+from boot. Each frame's DMA chain (masking fields the renderer ignores) and game
+state are hashed; a check passes when every frame's two hashes match.
 
-| Check                       | Functions in C | Frames compared | Game time compared | Result | Took |
-| --------------------------- | -------------: | --------------: | -----------------: | ------ | ---: |
-| `training-start`            |           4620 |            4261 |             61.0 s | same   | 30 s |
-| `village1-hut`              |           4893 |            4361 |             62.6 s | same   | 33 s |
-| `beach-start`               |           4893 |            4325 |             62.0 s | same   | 25 s |
-| `jungle-start`              |           4804 |            4330 |             62.1 s | same   | 29 s |
-| `jungle-tower`              |           4885 |            4331 |             62.1 s | same   | 20 s |
-| `misty-start`               |           4988 |            4204 |             60.0 s | same   | 27 s |
-| `firecanyon-start`          |           4721 |            4314 |             61.9 s | same   | 18 s |
-| `village2-start`            |           4929 |            4260 |             61.0 s | same   | 74 s |
-| `sunken-start`              |           5155 |            4230 |             60.5 s | same   | 65 s |
-| `sunkenb-start`             |           4947 |            4297 |             61.6 s | same   | 34 s |
-| `swamp-start`               |           5125 |            4409 |             63.5 s | same   | 22 s |
-| `rolling-start`             |           5062 |            4296 |             61.6 s | same   | 21 s |
-| `ogre-start`                |           5077 |            4270 |             61.1 s | same   | 37 s |
-| `village3-start`            |           4955 |            4294 |             61.5 s | same   | 40 s |
-| `snow-start`                |           5114 |            4446 |             64.1 s | same   | 22 s |
-| `maincave-start`            |           4943 |            4233 |             60.5 s | same   | 28 s |
-| `darkcave-start`            |           4869 |            4312 |             61.8 s | same   | 26 s |
-| `robocave-start`            |           4878 |            4246 |             60.7 s | same   | 36 s |
-| `lavatube-start`            |           4882 |            4231 |             60.5 s | same   | 18 s |
-| `citadel-start`             |           5117 |            4423 |             63.7 s | same   | 28 s |
-| `finalboss-start`           |           5184 |            4234 |             60.5 s | same   | 17 s |
-| `misty-bike+progress`       |           4988 |            4289 |             61.5 s | same   | 54 s |
-| `firecanyon-start+progress` |           4721 |            4333 |             62.2 s | same   | 25 s |
-| `lavatube-start+progress`   |           4882 |            4286 |             61.4 s | same   | 48 s |
-| `ogre-race+progress`        |           5077 |            4286 |             61.4 s | same   | 39 s |
-| `snow-flut-flut+progress`   |           5114 |            4314 |             61.9 s | same   | 23 s |
-| `finalboss-fight+progress`  |           5184 |            4243 |             60.7 s | same   | 20 s |
-| `boot+jak-vita-route`       |           5010 |           10883 |            181.4 s | same   | 45 s |
+| Check                       | Functions translated | Frames compared | Game time compared | Result |  Took |
+| --------------------------- | -------------------: | --------------: | -----------------: | ------ | ----: |
+| `training-start`            |                 4620 |            4355 |             62.5 s | same   |  19 s |
+| `village1-hut`              |                 4893 |            4443 |             64.0 s | same   |  20 s |
+| `beach-start`               |                 4893 |            4521 |             65.3 s | same   |  21 s |
+| `jungle-start`              |                 4804 |            4280 |             61.3 s | same   |  21 s |
+| `jungle-tower`              |                 4885 |            4351 |             62.5 s | same   |  16 s |
+| `misty-start`               |                 4988 |            4352 |             62.5 s | same   |  19 s |
+| `firecanyon-start`          |                 4721 |            4265 |             61.0 s | same   |  23 s |
+| `village2-start`            |                 4929 |            4216 |             60.2 s | same   |  66 s |
+| `sunken-start`              |                 5155 |            4228 |             60.4 s | same   |  54 s |
+| `sunkenb-start`             |                 4947 |            4205 |             60.0 s | same   | 219 s |
+| `swamp-start`               |                 5125 |            4249 |             60.8 s | same   |  69 s |
+| `rolling-start`             |                 5062 |            4204 |             60.0 s | same   |  82 s |
+| `ogre-start`                |                 5077 |            4215 |             60.2 s | same   | 234 s |
+| `village3-start`            |                 4955 |            4249 |             60.8 s | same   | 184 s |
+| `snow-start`                |                 5114 |            4345 |             62.4 s | same   |  28 s |
+| `maincave-start`            |                 4943 |            4277 |             61.2 s | same   |  45 s |
+| `darkcave-start`            |                 4869 |            4238 |             60.6 s | same   |  31 s |
+| `robocave-start`            |                 4878 |            4216 |             60.2 s | same   |  88 s |
+| `lavatube-start`            |                 4882 |            4246 |             60.7 s | same   |  38 s |
+| `citadel-start`             |                 5117 |            4298 |             61.6 s | same   |  44 s |
+| `finalboss-start`           |                 5184 |            4346 |             62.4 s | same   |  27 s |
+| `misty-bike+progress`       |                 4988 |            4243 |             60.7 s | same   |  39 s |
+| `firecanyon-start+progress` |                 4721 |            4285 |             61.4 s | same   |  21 s |
+| `lavatube-start+progress`   |                 4882 |            4434 |             63.9 s | same   |  24 s |
+| `ogre-race+progress`        |                 5077 |            4277 |             61.2 s | same   |  28 s |
+| `snow-flut-flut+progress`   |                 5114 |            4452 |             64.2 s | same   |  21 s |
+| `finalboss-fight+progress`  |                 5184 |            4219 |             60.3 s | same   |  18 s |
+| `boot+jak-vita-route`       |                 5010 |           10815 |            180.2 s | same   |  63 s |
 
-All 28 of 28 checks pass: 126941 frames compared in 472 s (two checks at a
-time), after about 50 s to translate and build the library (8 min 41 s for the
-task).
+All 28 of 28 checks pass from the LLVM IR: 126824 frames compared in 810 s (two
+checks at a time, load average 30 to 50), 14 min 7 s for the task, translating
+and building the IR included.
 
-The same suite from goal2c's LLVM IR (`mise run desktop:goal2c-suite --llvm`,
-all 512 objects built from `<obj>-mixed.ll`): all 28 pass, 125591 frames
-compared in 951 s, with the Mac's load average near 70; translating to both and
-building the IR took 3 min 7 s.
-
-Functions in C count the ones loaded: functions in the debug segment (inspect
-methods, `defun-debug`) only load with `-debug`, which the check doesn't use
-(its text changes every frame), so those are translated but not run. The game
-runs about 6 times faster than real time without a display, mixed mode a bit
-slower than goalc's code (the trampolines).
+Functions translated count the ones loaded: functions in the debug segment
+(inspect methods, `defun-debug`) only load with `-debug`, which the check
+doesn't use (its text changes every frame), so those are translated but not run.
+The game runs about 6 times faster than real time without a display, mixed mode
+a bit slower than goalc's code (the trampolines).
 
 How much the check catches: one float multiply changed to an add in `atan0`'s C
 shows in the game state at frame 1 and in the DMA chain at frame 4; with

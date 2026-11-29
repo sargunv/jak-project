@@ -15,7 +15,9 @@ bench, run in Vita3K.
 community port of Jak 1 to the Vita through C. Its `vita/` app and logging were
 the starting point for `vita/`, its goal2c backend (GOAL to C) and desktop mixed
 mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
-`12cf2c50`), and the files that reuse its code say so.
+`12cf2c50`), its zeroing of `draw-bones`' blend shape weights is in
+`goal_src/jak1/engine/gfx/foreground/bones.gc`, and the files that reuse its
+code say so.
 
 ## Layout
 
@@ -31,7 +33,7 @@ mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
 | `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots                                         |
 | `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                                                        |
 | `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play                                       |
-| `vita/scripts/goal2c-mixed.py`  | Runs goal2c's C in the desktop game and compares every frame                                   |
+| `vita/scripts/goal2c-mixed.py`  | Runs goal2c's translation in the desktop game and compares every frame                         |
 | `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump                                           |
 | `vita/scripts/replays/`         | Recorded play the suite replays from boot (jak-vita's)                                         |
 | `vita/scripts/llvm-spike.py`    | The bench's inputs, its desktop run and the code sizes                                         |
@@ -120,27 +122,32 @@ project.
 
 ## goal2c and mixed mode
 
-goal2c compiles GOAL ahead of time to C, for the Vita. It's jak-vita's backend:
-it walks goalc's IR for each function before register allocation, so each
-virtual register becomes a C local and the C compiler allocates registers. On
-the desktop, mixed mode checks it: the game runs with some objects' functions
-swapped for their C translation, from a shared library, and the rest in goalc's
+goal2c compiles GOAL ahead of time, for the Vita. It's jak-vita's backend: it
+walks goalc's IR for each function before register allocation, so each virtual
+register becomes a local and the compiler allocates registers. It writes C and
+LLVM IR from the same walk. LLVM IR is the backend (the user's choice, see the
+ROADMAP); the C stays for reading and debugging. On the desktop, mixed mode
+checks it: the game runs with some objects' functions swapped for their
+translation, from a shared library built from the IR, and the rest in goalc's
 code.
 
 ```sh
 mise run desktop:goal2c                     # engine/math, compared at beach-start
 mise run desktop:goal2c engine/geometry --jump misty-start --seconds 120
 mise run desktop:goal2c-suite               # all of Jak 1, every level and the recorded play
+mise run desktop:goal2c-suite --c           # the same, built from goal2c's C
 ```
 
 `desktop:goal2c` runs `vita/scripts/goal2c-mixed.py`, which:
 
 1. Compiles the game (`(mi)`), then translates each object with
-   `(asm-file "<src>" :goal2c "out/goal2c/jak1/<obj>.c")`. goalc also writes the
-   object it generated, `<obj>.c.o`, which must be the game's
-   `out/jak1/obj/<obj>.o` byte for byte, since the C finds statics and lambdas
-   at their offsets in the loaded object. Files that differ are set aside.
-2. Builds the C with `goalc/c_backend/tools/build_pc_lib.py` into
+   `(asm-file "<src>" :goal2c "<out>/<obj>.c" :goal2ll "<out>/<obj>.ll")` into
+   `out/goal2c/jak1/` (no `:goal2ll` with `--c`). goalc also writes the object
+   it generated, `<obj>.c.o`, which must be the game's `out/jak1/obj/<obj>.o`
+   byte for byte, since the C finds statics and lambdas at their offsets in the
+   loaded object. Files that differ are set aside.
+2. Builds `<obj>-mixed.ll` (or the C) with
+   `goalc/c_backend/tools/build_pc_lib.py --llvm` into
    `out/goal2c/jak1/libgoal2c_jak1.dylib`.
 3. Boots the game twice without a display, with goalc's code and in mixed mode,
    both with `GOAL2C_FINGERPRINT=1`, `GOAL2C_STATE=1` and `GOAL2C_JUMP=<place>`.
@@ -206,7 +213,7 @@ The runtime's switches, all off by default and only for Jak 1
 
 - `GOAL2C_LIB=<library>`: mixed mode. After an object links, its functions are
   replaced with the library's C. An object that differs from the translated one
-  stays in goalc's code. The log says `[goal2c] <obj>: N functions in C`.
+  stays in goalc's code. The log says `[goal2c] <obj>: N functions translated`.
 - `GOAL2C_FINGERPRINT=1`: deterministic mode, and
   `[fingerprint] <frame> <hash> strict <hash>` in the log each frame.
 - `GOAL2C_JUMP=<place>`: with the above, start play at that continue point
@@ -238,13 +245,13 @@ hash leaves out fields the renderer ignores that the original code leaves
 uninitialized, and the strict hash keeps them, for information:
 
 - the 4th word of STQ, and the dead process stacks;
-- in pc-port merc packets, the parts of qwords the packet doesn't fill, and the
-  blend shape weights past the model's own: `draw-bones` keeps 40 weights in a
-  `'stack-no-clear` array, fills only `blend-target-count` of them and sends
-  all 40. jak-vita zeroes them in `bones.gc` instead; this fork keeps goal_src
-  unchanged, so the math of those weights is only checked through the game
-  state, which includes the animation channels they come from;
+- in pc-port merc packets, the parts of qwords the packet doesn't fill;
 - `shadow-vu1-constants`' fog y, z and w (only x is set).
+
+`draw-bones` used to send stack garbage too: it keeps 40 blend shape weights in
+a `'stack-no-clear` array, fills only the model's `blend-target-count` and sends
+all 40. As in jak-vita, `bones.gc` now zeroes the array first (a Vita port
+change, commented there), so the hash checks every weight.
 
 The game-state hash covers what the game computes whether or not it's drawn:
 every node of the process tree in tree order (type, name, and for a process its
@@ -331,8 +338,9 @@ GPRs, only to measure their cost, like the C's `G2C_GPR32`). In the IR:
 On the desktop, goalc-test's `Goal2CTests` also runs math.gc's IR in the harness
 and builds every file's IR, and `Goal2LLMixedTests` runs the 14 files' cases in
 the game with their IR instead of their C (both need the compiler to be a clang,
-and skip otherwise). `mise run desktop:goal2c --llvm` runs the game check from
-the IR (`build_pc_lib.py --llvm` builds `<obj>-mixed.ll` instead of `<obj>.c`).
+and skip otherwise). `mise run desktop:goal2c` runs the game check from the IR
+(`build_pc_lib.py --llvm` builds `<obj>-mixed.ll` instead of `<obj>.c`), and
+`--c` from the C.
 
 For the Vita, clang 23.1.6 (mise's `conda:clang`, only on `PATH` in
 `vita:bench`) compiles the IR with
