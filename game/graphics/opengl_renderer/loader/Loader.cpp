@@ -44,6 +44,21 @@ const LevelData* Loader::get_tfrag3_level(const std::string& level_name) {
   }
 }
 
+std::vector<std::string> Loader::loaded_level_names() {
+  std::unique_lock<std::mutex> lk(m_loader_mutex);
+  std::vector<std::string> names;
+  for (const auto& [name, _] : m_loaded_tfrag3_levels) {
+    names.push_back(name);
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+std::vector<std::string> Loader::active_level_names() {
+  std::unique_lock<std::mutex> lk(m_loader_mutex);
+  return m_active_levels;
+}
+
 void Loader::debug_print_loaded_levels() {
   std::unique_lock<std::mutex> lk(m_loader_mutex);
   for (const auto& [name, _] : m_loaded_tfrag3_levels) {

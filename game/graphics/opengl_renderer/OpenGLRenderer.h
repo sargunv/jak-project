@@ -17,6 +17,8 @@
 #include "game/tools/filter_menu/filter_menu.h"
 #include "game/tools/subtitle_editor/subtitle_editor.h"
 
+class FrameCaptureRecorder;
+
 struct RenderOptions {
   bool draw_render_debug_window = false;
   bool draw_profiler_window = false;
@@ -54,6 +56,14 @@ struct RenderOptions {
   // when enabled, does a `glFinish()` after each major rendering pass. This blocks until the GPU
   // is done working, making it easier to profile GPU utilization.
   bool gpu_sync = false;
+
+  // EE memory and the symbol table's offset in it. The game passes its own, a frame replay passes
+  // the capture's memory.
+  void* ee_main_memory = nullptr;
+  u32 offset_of_s7 = 0;
+
+  // when set, collects the EE memory this frame reads, for a frame capture (FrameCapture.h)
+  FrameCaptureRecorder* capture = nullptr;
 };
 
 /*!

@@ -75,6 +75,8 @@ set(RUNTIME_SOURCE
         graphics/opengl_renderer/ocean/OceanTexture_PC.cpp
         graphics/opengl_renderer/ocean/OceanTexture.cpp
         graphics/opengl_renderer/opengl_utils.cpp
+        graphics/opengl_renderer/FrameCapture.cpp
+        graphics/opengl_renderer/FrameReplay.cpp
         graphics/opengl_renderer/OpenGLRenderer.cpp
         graphics/opengl_renderer/Profiler.cpp
         graphics/opengl_renderer/ProgressRenderer.cpp
@@ -421,6 +423,9 @@ if(ANDROID)
 else()
     add_executable(gk main.cpp)
     target_link_libraries(gk runtime)
+    # draws a frame capture without the game (graphics/opengl_renderer/FrameCapture.h)
+    add_executable(render-replay tools/render_replay/render_replay.cpp)
+    target_link_libraries(render-replay runtime)
 endif()
 if(WIN32)
     set_target_properties(gk PROPERTIES VS_DPI_AWARE "PerMonitor")

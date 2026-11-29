@@ -275,6 +275,50 @@ void TexturePool::relocate(u32 destination, u32 source, u32 format) {
   }
 }
 
+TexturePoolVramState TexturePool::save_vram_state() {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  TexturePoolVramState state;
+  for (u32 slot = 0; slot < m_textures.size(); slot++) {
+    if (m_textures[slot].source) {
+      auto id = m_textures[slot].source->tex_id;
+      state.slots.push_back({slot, (u32(id.page) << 16) | id.tex});
+    }
+  }
+  for (auto& t : m_mt4hh_textures) {
+    if (t.ref.source) {
+      auto id = t.ref.source->tex_id;
+      state.mt4hh_slots.push_back({t.slot, (u32(id.page) << 16) | id.tex});
+    }
+  }
+  return state;
+}
+
+void TexturePool::restore_vram_state(const TexturePoolVramState& state) {
+  std::unique_lock<std::mutex> lk(m_mutex);
+  for (auto& s : state.slots) {
+    auto id = PcTextureId::from_combo_id(s.combo_id);
+    auto& slot = m_textures[s.slot];
+    if (slot.source) {
+      if (slot.source->tex_id == id) {
+        continue;
+      }
+      slot.source->remove_slot(s.slot);
+    }
+    slot.source = get_gpu_texture_for_slot(id, s.slot);
+  }
+  for (auto& s : state.mt4hh_slots) {
+    auto* src = m_loaded_textures.lookup_existing(PcTextureId::from_combo_id(s.combo_id));
+    if (!src || src->is_placeholder) {
+      continue;
+    }
+    m_mt4hh_textures.emplace_back();
+    m_mt4hh_textures.back().slot = s.slot;
+    m_mt4hh_textures.back().ref.source = src;
+    m_mt4hh_textures.back().ref.gpu_texture = src->gpu_textures.at(0).gl;
+    src->mt4hh_slots.push_back(s.slot);
+  }
+}
+
 GpuTexture* TexturePool::get_gpu_texture_for_slot(PcTextureId id, u32 slot) {
   auto it = m_loaded_textures.lookup_or_insert(id);
   if (!it.second) {

@@ -994,8 +994,9 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
   m_render_state.reset();
   // count only this frame's shader activations, for the screenshot's shader list
   m_render_state.shaders.take_activation_counts();
-  m_render_state.ee_main_memory = g_ee_main_mem;
-  m_render_state.offset_of_s7 = offset_of_s7();
+  m_render_state.ee_main_memory = settings.ee_main_memory;
+  m_render_state.offset_of_s7 = settings.offset_of_s7;
+  m_render_state.capture = settings.capture;
 
   {
     g_current_renderer = "frame-setup";

@@ -50,6 +50,8 @@ class Merc2 {
   static constexpr int kMaxBlerc = 40;
 
  private:
+  // set while a frame capture records what this frame reads (FrameCapture.h)
+  FrameCaptureRecorder* m_capture = nullptr;
   const std::vector<GLuint>* m_anim_slot_array;
   enum MercDataMemory {
     LOW_MEMORY = 0,
