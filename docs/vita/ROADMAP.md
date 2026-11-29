@@ -88,6 +88,17 @@ Ahead-of-time backend (goal2c, from jak-vita):
       saved outside the process. In the runs below, 262144 suspensions in the
       first 30 s or so, up to 162 suspended at once, stacks up to 1984 bytes
       (GOAL's save area is 256).
+- [ ] jak-vita's batch A (engine/gfx, draw, dma, ps2, engine, data, physics; 181
+      objects with the ones above, 2283 functions, 1506 loaded in C). Frames
+      differ from frame 24 at `misty-start`, as in jak-vita: `draw-bones` fills
+      only the model's blerc weights of a 40-float stack array
+      (`new 'stack-no-clear`), and `pc-merc-draw-request` copies all 40 into the
+      DMA chain, so the rest is stack garbage, which C and goalc frames leave
+      differently. The renderer doesn't read it. With jak-vita's fix (bones.gc
+      zeroes the 40 weights) applied locally, every frame matches. To decide:
+      take that goal_src change (it changes no rendering, but touches desktop
+      game code), or mask the blerc weights of merc packets in the fingerprint
+      (simpler to keep, but then blerc math goes unchecked).
 - [ ] The rest of Jak 1. jak-vita has 9637 of 9648 functions in C on x86-64,
       validated batch by batch with recorded play.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
