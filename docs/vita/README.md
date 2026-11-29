@@ -15,16 +15,17 @@ the starting point for `vita/`, and the files that reuse its code say so.
 
 ## Layout
 
-| Path                       | What                                                           |
-| -------------------------- | -------------------------------------------------------------- |
-| `vita/CMakeLists.txt`      | The Vita test apps, a CMake project of their own on VitaSDK    |
-| `vita/hello/`              | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)  |
-| `vita/spike/`              | Memory and executable memory probes (`OGVT00002`, `OGVT00003`) |
-| `vita/common/`             | Logging to stdout and `ux0:data/opengoal/<app>.log`            |
-| `vita/tools/versions.sh`   | Pinned VitaSDK, library packages and Vita3K, with SHA-256s     |
-| `vita/tools/setup-*.sh`    | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)     |
-| `vita/tools/vita3k-run.sh` | Runs a VPK in Vita3K and collects logs and screenshots         |
-| `vita/tools/vk-screenshot` | Vulkan layer that saves Vita3K's frames                        |
+| Path                            | What                                                           |
+| ------------------------------- | -------------------------------------------------------------- |
+| `vita/CMakeLists.txt`           | The Vita test apps, a CMake project of their own on VitaSDK    |
+| `vita/hello/`                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)  |
+| `vita/spike/`                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`) |
+| `vita/common/`                  | Logging to stdout and `ux0:data/opengoal/<app>.log`            |
+| `vita/tools/versions.sh`        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s     |
+| `vita/tools/setup-*.sh`         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)     |
+| `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots         |
+| `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                        |
+| `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play       |
 
 ## Setup
 
@@ -60,6 +61,50 @@ Vita3K needs no firmware or font package for these apps. Its log shows missing
 `os0:kd/*.skprx` modules and fonts, which only matter for system dialogs.
 Install firmware with `Vita3K --firmware <PSVUPDAT.PUP>` (with
 `CFFIXED_USER_HOME` set as below) once an app needs it.
+
+## Desktop reference
+
+The desktop build is what the Vita build gets checked against: it makes the game
+data, runs the REPL, and boots the game without a display. On an Apple Silicon
+Mac it builds natively for arm64 (`Release-macos-arm64-clang`), and goalc and
+the extractor then compile arm64 object code. You need the Xcode command line
+tools (Apple clang), OpenSSL from Homebrew (for libcurl; `openssl@4` here), and
+`mise install`, which brings CMake, Ninja, NASM and the clang-format that
+discord-rpc's build runs.
+
+```sh
+mise run desktop:build                          # gk, goalc, decompiler, extractor, goalc-test
+mise run desktop:test                           # goalc-test
+mise run desktop:extract jak1 ~/Games/jak1.iso  # iso_data/jak1, decompiler_out/jak1, out/jak1
+mise run desktop:smoke                          # boots Jak 1, plays at Geyser Rock
+```
+
+`desktop:build` picks the preset for the machine (`Release-linux-clang` on
+Linux), and `desktop:extract` compiles for this machine's CPU unless given
+`--instruction-set`. The extractor deletes `iso_data/jak1/.gitignore`; restore
+it with `git checkout iso_data`.
+
+`desktop:smoke` takes continue points from
+`goal_src/jak1/engine/level/level-info.gc`, such as
+`mise run desktop:smoke training-start citadel-start`. For each one, gk boots
+with `--no-display -boot -fakeiso -debug` on a free port with a throwaway config
+folder, a goalc REPL starts play there, and the REPL asks the game every second
+which level the player is in. It prints one line per place and exits non-zero if
+any didn't reach its level. Logs are in `out/desktop-smoke/<place>/`. Without a
+display the game isn't held to 60 fps and runs about 12 times faster than real
+time, so the 10 seconds it plays after arriving are about 2 minutes of game
+time: at `snow-start` an enemy kills the idle player in that time, which it
+reports as `state=target-death`. For the plain boot without the REPL,
+`build/Release/bin/game/gk --no-display -g jak1 -- -boot -fakeiso` reaches the
+title screen (`GAMEPLAY: enter title` in its output) in about 3 seconds.
+
+Why native arm64 and not x86-64 under Rosetta: Rosetta 2 isn't installed on this
+Mac (x86-64 binaries fail with "Bad CPU type") and installing it needs an
+administrator. jak-vita's mixed mode (goal2c code swapped in beside goalc's
+x86-64 code) is written for Linux x86-64 only (`__linux__ && __x86_64__`: ELF
+assembly, `ucontext`, `dlopen`), so macOS x86-64 wouldn't run it either. Without
+Rosetta, Colima's Linux VM runs x86-64 containers through QEMU, which is too
+slow to build the project. See [ROADMAP.md](ROADMAP.md) for the options.
 
 ## Develop
 

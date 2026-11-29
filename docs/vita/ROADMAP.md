@@ -13,6 +13,10 @@ come after Jak 1.
   runs any VPK in Vita3K without a human and saves its logs and screenshots.
 - The phase 0 memory and executable memory spikes run in Vita3K. Their results
   below are provisional until they run on a Vita.
+- The desktop reference builds natively on an Apple Silicon Mac (arm64),
+  `goalc-test` passes there (1692 tests), and Jak 1's data builds from an ISO.
+  `mise run desktop:smoke` boots Jak 1 without a display and starts play at a
+  continue point in each of 13 levels, unattended.
 - Nothing of the game runs on the Vita yet.
 
 ## Done
@@ -26,6 +30,38 @@ Toolchain:
 - [x] Unattended runs: install, run, timeout, app and emulator logs, and
       screenshots through a Vulkan layer.
 - [x] `vita/hello`: vitaGL at 960x544, 60 fps in Vita3K.
+
+Desktop reference (macOS, arm64):
+
+- [x] `desktop:build` picks `Release-macos-arm64-clang` on Apple Silicon
+      (`Release-macos-x86_64-clang` on Intel, `Release-linux-clang` on Linux)
+      and builds goalc-test too. `desktop:extract` compiles for the machine's
+      CPU.
+- [x] `goalc-test`: 1692 tests pass on an M-series Mac mini (macOS 27), in 46 to
+      60 s. It used to abort when the checkout sat inside a folder named
+      `jak-project` (a git worktree here): the project path came from the last
+      `jak-project` in the executable's path. It now comes from the nearest
+      folder above the executable with `goal_src/` and `goalc/`. Upstreamable.
+- [x] Jak 1 (NTSC v2 ISO): extract, decompile and compile with arm64 objects, in
+      about 10 s. `out/jak1` is 1.7 GB: `iso` 1.3 GB, `obj` 205 MB, `fr3` 201
+      MB.
+- [x] Headless boot: `gk --no-display -- -boot -fakeiso` reaches the title level
+      in about 3 s. `desktop:smoke` reaches the 13 continue points that
+      `render:compare` visits (one per level, `training-start` to
+      `citadel-start`), each in 6 to 8 s from launch, with the player standing
+      in the level; all 13 take 3 min 40 s.
+- [x] Native arm64 over x86-64 under Rosetta, for the desktop reference: Rosetta
+      2 isn't installed on this Mac (installing it needs an administrator), and
+      jak-vita's mixed mode only builds for Linux x86-64 anyway
+      (`__linux__ && __x86_64__`), so macOS x86-64 wouldn't run it.
+- [ ] Where mixed mode runs. Colima's Linux VM runs x86-64 containers here, but
+      through QEMU, since Rosetta for Linux also needs Rosetta 2: configuring
+      took about 3 minutes (75 s native) and the build managed 20 of its 1405
+      steps in a minute, so it was stopped. Options: install Rosetta 2, which
+      also gives Colima Rosetta for Linux; build on an x86-64 Linux machine; or
+      port jak-vita's call ramps and catch frames to goalc's arm64 backend and
+      run mixed mode natively, which also exercises an ABI closer to the Vita's
+      ARMv7.
 
 Phase 0 spikes:
 
