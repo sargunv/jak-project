@@ -841,6 +841,38 @@ static void check_math_reference(int vi) {
   }
 }
 
+/* Denormals, for information (not a check): NEON's float math (ARMv7's Advanced SIMD) always
+   flushes them to zero, VFP's only with FPSCR.FZ set. LLVM does 128-bit float math with NEON; gcc
+   doesn't (without -funsafe-math-optimizations), so goal2c's C does it lane by lane on VFP. */
+static void denormal_probe(void) {
+  for (int vi = 0; vi < 2; vi++) {
+    variant* v = &g_v[vi];
+    g_cur = vi;
+    uint32_t in = alloc(v, 16, 16), out = alloc(v, 16, 16);
+    for (int k = 0; k < 4; k++) {
+      stf(v, in + 4u * (uint32_t)k, 1e-20f);
+    }
+    bench_case c;
+    memset(&c, 0, sizeof(c));
+    c.fn = "vector-float*!";
+    c.args[0] = out;
+    c.args[1] = in;
+    c.args[2] = fbits(1e-20f);
+    call_case(v, find_fn(v, c.fn), &c);
+    uint32_t vec = ld32(v, out);
+    memset(&c, 0, sizeof(c));
+    c.fn = "lerp";
+    c.args[0] = fbits(0.0f);
+    c.args[1] = fbits(1e-20f);
+    c.args[2] = fbits(1e-20f);
+    uint32_t sc = (uint32_t)call_case(v, find_fn(v, c.fn), &c).r;
+    bench_log(
+        "denormals (1e-20 * 1e-20 = 1e-40 = 0x000116c2): %s vector-float*! 0x%08x, "
+        "lerp 0x%08x",
+        v->def->name, vec, sc);
+  }
+}
+
 /* ---- timing ---- */
 static volatile uint64_t g_sink;
 
@@ -1121,6 +1153,8 @@ int bench_run(int quick) {
       "digests: C %016llx, C gpr32 %016llx (the desktop's are the same when the code "
       "computes the same there)",
       (unsigned long long)dig[0], (unsigned long long)dig[2]);
+
+  denormal_probe();
 
   /* 4) timings and sizes */
   sizes();
