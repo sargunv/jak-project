@@ -607,6 +607,7 @@ class IR_AsmSub : public IR_Asm {
   void do_codegen_arm64(emitter::ObjectGenerator* gen,
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
+  void do_codegen_c(goal2c::CFunctionWriter& w) override;
 
  private:
   const RegVal* m_dst = nullptr;
@@ -624,6 +625,7 @@ class IR_AsmAdd : public IR_Asm {
   void do_codegen_arm64(emitter::ObjectGenerator* gen,
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
+  void do_codegen_c(goal2c::CFunctionWriter& w) override;
 
  private:
   const RegVal* m_dst = nullptr;
@@ -641,6 +643,7 @@ class IR_AsmBreak : public IR_Asm {
   void do_codegen_arm64(emitter::ObjectGenerator* gen,
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
+  void do_codegen_c(goal2c::CFunctionWriter& w) override;
 };
 
 class IR_AsmFNop : public IR_Asm {
@@ -704,6 +707,7 @@ class IR_JumpReg : public IR_Asm {
   void do_codegen_arm64(emitter::ObjectGenerator* gen,
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
+  void do_codegen_c(goal2c::CFunctionWriter& w) override;
 
  protected:
   const RegVal* m_src = nullptr;

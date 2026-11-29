@@ -166,7 +166,24 @@ std::string CFunctionWriter::var(const RegVal* rv) {
       unsupported("rsp/r14/r15 en un registro que no es GPR");
     }
     if (reg == sr.sp) {
+      // once the kernel's jump code has set sp, sp is that value (see mark_written)
+      if (m_sp_written) {
+        m_uses_jr = true;
+        return "g2c_jr_sp";
+      }
       return "G2C_SP_REG";  // marco de C actual: está en la misma pila que el proceso
+    }
+    if (reg == sr.exec) {
+      // arm64's executable view of GOAL memory: in C a function's address is its GOAL address
+      return "((g2c_gpr)0)";
+    }
+    if (emitter::reg_info(m_file->isa).get_info(reg).name == "x30") {
+      // arm64's lr, only written by the kernel's jump code before a .jr (see mark_written)
+      if (!m_lr_written) {
+        unsupported("read of the link register");
+      }
+      m_uses_jr = true;
+      return "g2c_jr_ra";
     }
     if (reg == sr.off) {
       return "G2C_BASE_REG";  // base de la memoria GOAL
@@ -254,6 +271,47 @@ std::string CFunctionWriter::function_addr(const FunctionEnv* fe) {
   // como un estático: el runtime da su dirección en el objeto cargado (en la Vita el cargador
   // deja ahí el puntero C nativo; en el modo mixto es el código x86, parcheado si se traduce)
   return fmt::format("(g2c_gpr)g2c_fn[{}]", idx);
+}
+
+void CFunctionWriter::mark_written(const RegVal* rv) {
+  std::optional<emitter::Register> constraint = rv->rlet_constraint();
+  if (!constraint.has_value()) {
+    auto it = m_everywhere.find(rv->ireg().id);
+    if (it != m_everywhere.end()) {
+      constraint = it->second->desired_register;
+    }
+  }
+  if (!constraint.has_value()) {
+    return;
+  }
+  auto sr = special_regs(m_file->isa);
+  if (*constraint == sr.sp) {
+    m_sp_written = true;
+    m_uses_jr = true;
+    native_only = true;
+  } else if (emitter::reg_info(m_file->isa).get_info(*constraint).name == "x30") {
+    m_lr_written = true;
+    m_uses_jr = true;
+    native_only = true;
+  }
+}
+
+std::string CFunctionWriter::jr_arg(int i) {
+  auto reg = emitter::reg_info(m_file->isa).get_gpr_arg_reg(i);
+  for (auto& [id, c] : m_everywhere) {
+    if (c->desired_register == reg && c->ireg.reg_class == RegClass::GPR_64) {
+      auto t = ctype_of_id(id);
+      if (!t.empty()) {
+        return var_prefix(t) + std::to_string(id);
+      }
+    }
+  }
+  return "0";
+}
+
+std::string CFunctionWriter::ctype_of_id(int id) const {
+  auto it = m_vars.find(id);
+  return it == m_vars.end() ? std::string() : it->second;
 }
 
 bool CFunctionWriter::writes_pp() const {
@@ -366,6 +424,9 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
     // la dirección escape: el array existe toda la función y cualquier llamada puede tocarlo.
     out += "  __asm__ volatile(\"\" : : \"r\"(g2c_stk) : \"memory\");\n";
   }
+  if (m_uses_jr) {
+    out += "  g2c_gpr g2c_jr_sp = 0, g2c_jr_ra = 0;\n";
+  }
   // declaraciones (todas al principio: los goto no pueden saltarse inicializaciones)
   for (auto& [id, t] : m_vars) {
     out += fmt::format("  {} {}{} = {};\n", t, var_prefix(t), id, t == "g2c_q" ? "{{0}}" : "0");
@@ -438,6 +499,7 @@ struct TranslatedFunction {
   bool ret_is_q = false;
   bool has_q = false;
   bool writes_pp = false;
+  bool native_only = false;
 };
 
 TranslatedFunction translate_function(FunctionEnv* fe,
@@ -460,6 +522,7 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   r.ret_is_q = w.ret_is_q;
   r.has_q = w.has_q_signature();
   r.writes_pp = w.writes_pp();
+  r.native_only = w.native_only;
   return r;
 }
 
@@ -509,6 +572,12 @@ FileResult emit_file(FileEnv* env,
     bool has_q;
     bool writes_pp;
     FunctionLocation loc;
+    // only in the all-native runtime (the Vita): top level, untranslated functions (fn 0, so the
+    // runtime can put its own there, as for the kernel's asm functions), and functions that use
+    // its runtime calls (see CFunctionWriter::native_only)
+    bool native_only = false;
+    bool top_level = false;
+    bool untranslated = false;
   };
   std::vector<TableEntry> table;
   std::set<std::string> used_c_names;
@@ -516,10 +585,10 @@ FileResult emit_file(FileEnv* env,
   const FunctionEnv* top = &env->top_level_function();
   for (auto& fe_ptr : env->functions()) {
     FunctionEnv* fe = fe_ptr.get();
-    if (fe == top) {
-      continue;  // el código top-level del fichero se queda en el runtime por ahora
-    }
-    auto goal_name = function_goal_name(fe);
+    // The top level runs in goalc's code in desktop mixed mode (functions are replaced after it
+    // runs); the all-native runtime runs its C, flagged G2C_FN_TOP_LEVEL.
+    const bool is_top = fe == top;
+    auto goal_name = is_top ? std::string("(top-level)") : function_goal_name(fe);
     auto c_name = mangle(goal_name);
     while (used_c_names.count(c_name)) {
       c_name += "_";
@@ -530,7 +599,11 @@ FileResult emit_file(FileEnv* env,
     try {
       auto tf = translate_function(fe, c_name, &state);
       int nargs = tf.nargs;
+      const bool native_only = tf.native_only || is_top;
       functions += fmt::format("/* {} */\n", escape_c_comment(goal_name));
+      if (native_only) {
+        functions += "#ifndef G2C_PC_MIXED\n";
+      }
       functions += tf.text + "\n";
       if (tf.has_q) {
         functions += q_wrapper(c_name, tf);
@@ -544,18 +617,41 @@ FileResult emit_file(FileEnv* env,
         }
         functions += ");\n}\n\n";
       }
+      if (native_only) {
+        functions += "#endif\n\n";
+      }
       FunctionLocation loc;
       auto lit = func_locs.find(fe);
       if (lit != func_locs.end()) {
         loc = lit->second;
       }
-      table.push_back({goal_name, c_name, nargs, tf.has_q, tf.writes_pp, loc});
-      result.translated.push_back(goal_name);
+      TableEntry e{goal_name, c_name, nargs, tf.has_q, tf.writes_pp, loc};
+      e.native_only = native_only;
+      e.top_level = is_top;
+      table.push_back(e);
+      if (!is_top) {
+        result.translated.push_back(goal_name);
+      }
     } catch (Unsupported& e) {
       state = state_backup;
-      result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
+      if (!is_top) {
+        result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
+      } else {
+        result.top_level_skipped = e.what();
+      }
       functions += fmt::format("/* NO TRADUCIDA: {} -- {} */\n\n", escape_c_comment(goal_name),
                                escape_c_comment(e.what()));
+      // the all-native runtime still gets its name and place (fn 0)
+      FunctionLocation loc;
+      auto lit = func_locs.find(fe);
+      if (lit != func_locs.end()) {
+        loc = lit->second;
+      }
+      TableEntry entry{goal_name, c_name, 0, false, false, loc};
+      entry.native_only = true;
+      entry.top_level = is_top;
+      entry.untranslated = true;
+      table.push_back(entry);
     }
   }
 
@@ -618,11 +714,33 @@ FileResult emit_file(FileEnv* env,
   out += fmt::format("const g2c_func_entry {}_funcs[] = {{\n", file_c);
   for (auto& e : table) {
     // {nombre, fn, nargs, fn_arr, fn_q, flags, seg, offset, length}
-    out += fmt::format(
-        "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
-        (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
-        e.has_q ? "(void*)" + e.c_name + "__q" : std::string("0"),
-        e.writes_pp ? "G2C_FN_WRITES_PP" : "0", e.loc.seg, e.loc.offset, e.loc.length);
+    std::string flags;
+    for (auto [on, name] :
+         {std::pair{e.writes_pp, "G2C_FN_WRITES_PP"}, std::pair{e.top_level, "G2C_FN_TOP_LEVEL"},
+          std::pair{e.untranslated, "G2C_FN_UNTRANSLATED"}}) {
+      if (on) {
+        flags += (flags.empty() ? "" : " | ") + std::string(name);
+      }
+    }
+    if (flags.empty()) {
+      flags = "0";
+    }
+    if (e.native_only) {
+      out += "#ifndef G2C_PC_MIXED\n";
+    }
+    if (e.untranslated) {
+      out += fmt::format("  {{\"{}\", 0, 0, 0, 0, {}, {}, {}, {}}},\n", e.goal_name, flags,
+                         e.loc.seg, e.loc.offset, e.loc.length);
+    } else {
+      out += fmt::format(
+          "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
+          (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
+          e.has_q ? "(void*)" + e.c_name + "__q" : std::string("0"), flags, e.loc.seg, e.loc.offset,
+          e.loc.length);
+    }
+    if (e.native_only) {
+      out += "#endif\n";
+    }
   }
   out += "  {0, 0, 0, 0, 0, 0, 0, 0, 0}\n};\n\n";
   out +=
@@ -1094,7 +1212,52 @@ void IR_RegValAddr::do_codegen_c(CFunctionWriter& w) {
 ///////////////////////////
 
 void IR_RegSetAsm::do_codegen_c(CFunctionWriter& w) {
+  w.mark_written(m_dst);
   w.reg_set(m_dst, m_src);
+}
+
+void IR_AsmAdd::do_codegen_c(CFunctionWriter& w) {
+  if (!w.is_gpr(m_dst) || !w.is_gpr(m_src)) {
+    unsupported(".add on a register that isn't a GPR");
+  }
+  auto src = w.var(m_src);
+  w.mark_written(m_dst);
+  auto dst = w.var(m_dst);
+  w.line(fmt::format("{} = {} + {};", dst, dst, src));
+}
+
+void IR_AsmSub::do_codegen_c(CFunctionWriter& w) {
+  if (!w.is_gpr(m_dst) || !w.is_gpr(m_src)) {
+    unsupported(".sub on a register that isn't a GPR");
+  }
+  auto src = w.var(m_src);
+  w.mark_written(m_dst);
+  auto dst = w.var(m_dst);
+  w.line(fmt::format("{} = {} - {};", dst, dst, src));
+}
+
+void IR_JumpReg::do_codegen_c(CFunctionWriter& w) {
+  // The kernel's non-local jumps: to return-from-thread (deactivate, abandon-thread), or to a new
+  // state's code on a reset stack with lr = return-from-thread-dead (enter-state). The runtime
+  // does the jump and never returns here.
+  if (!w.is_gpr(m_src)) {
+    unsupported(".jr to a register that isn't a GPR");
+  }
+  w.native_only = true;
+  auto target = w.var(m_src);
+  std::string args;
+  for (int i = 0; i < 4; i++) {
+    args += ", " + w.jr_arg(i);
+  }
+  w.line(fmt::format("g2c_rt_jr((uint32_t){}, {}, {}{});", target, w.var_if_written_sp(),
+                     w.var_if_written_lr(), args));
+  w.line("__builtin_unreachable();");
+}
+
+void IR_AsmBreak::do_codegen_c(CFunctionWriter& w) {
+  // MIPS break (a debugger stop) on error paths: the runtime logs it and carries on
+  w.native_only = true;
+  w.line("g2c_rt_break();");
 }
 
 void IR_AsmFNop::do_codegen_c(CFunctionWriter& w) {

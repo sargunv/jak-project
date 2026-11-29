@@ -47,8 +47,14 @@ extern uint8_t* g2c_mem;
 /* pp: the current process (r13 on x86, x20 on arm64). The generated C reads and writes it as
    G2C_PP. The runtime sets g2c_pp_ptr: in desktop mixed mode it points at the runtime's
    variable that saves pp on each GOAL -> C entry and passes it on each C -> GOAL call. */
+#ifdef G2C_NATIVE_PP
+/* the all-native runtime (the Vita): pp is a global of its own */
+extern uint64_t g2c_pp;
+#define G2C_PP g2c_pp
+#else
 extern uint64_t* g2c_pp_ptr;
 #define G2C_PP (*g2c_pp_ptr)
+#endif
 
 /* goalc's stack and offset registers, read only: the current C frame (on the same stack as the
    process) and the base of GOAL memory. */
@@ -67,6 +73,11 @@ uint32_t g2c_rt_static(const char* obj_name, int seg, int offset);
 /* The function writes pp (suspend, with-proc...). Mixed mode only installs it with a native
    suspend: GOAL's suspend copies the process stack to a 256-byte area, too small for C frames. */
 #define G2C_FN_WRITES_PP 1
+/* The object's top level (the all-native runtime runs it after linking the object). */
+#define G2C_FN_TOP_LEVEL 2
+/* Not translated (fn is 0): the all-native runtime puts its own function there if it has one
+   (the kernel's asm functions), or one that reports the call. */
+#define G2C_FN_UNTRANSLATED 4
 
 /* An entry of a generated file's function table. */
 typedef struct {
@@ -127,6 +138,21 @@ uint64_t g2c_host_call(uint32_t fn, int nargs, const uint64_t* args);
 #define G2C_CALL8(f, a, b, c, d, e, g, h, i) \
   ((g2c_gpr)g2c_host_call((uint32_t)(f), 8, G2C_ARGS(a, b, c, d, e, g, h, i)))
 #else
+#if defined(G2C_NATIVE_CHECK) && !defined(G2C_NATIVE_FN)
+/* The all-native runtime checks each call's native pointer against the range of the natives it
+   installed, and reports a call to a function object that has none (g2c_rt_bad_call returns a
+   function that returns 0). */
+extern uintptr_t g2c_native_lo, g2c_native_hi;
+void* g2c_rt_bad_call(uint32_t fn);
+static inline void* g2c_native_fn(uint32_t f) {
+  void* p = *(void**)((uintptr_t)g2c_mem + (uintptr_t)f);
+  if (__builtin_expect((uintptr_t)p - g2c_native_lo > g2c_native_hi - g2c_native_lo, 0)) {
+    return g2c_rt_bad_call(f);
+  }
+  return p;
+}
+#define G2C_NATIVE_FN(goal_addr) g2c_native_fn((uint32_t)(goal_addr))
+#endif
 #ifndef G2C_NATIVE_FN
 #define G2C_NATIVE_FN(goal_addr) (*(void**)G2C_ADDR(goal_addr))
 #endif
@@ -291,6 +317,18 @@ typedef union {
   uint8_t b[16];
   int8_t sb[16];
 } __attribute__((aligned(16))) g2c_q;
+
+#ifndef G2C_PC_MIXED
+/* Only in the all-native runtime (the Vita), for functions that desktop mixed mode leaves out:
+   - g2c_rt_break: a MIPS break (debugger stop) on an error path. Logged; execution continues.
+   - g2c_rt_jr: the kernel's non-local jumps. Jumps to the GOAL function fn and never returns.
+     sp (a host address) and ra are 0 unless the code set them: enter-state resets the stack to
+     the main thread's top and returns into return-from-thread-dead; deactivate and
+     abandon-thread just jump to return-from-thread. a0..a3 are the argument registers. */
+void g2c_rt_break(void);
+__attribute__((noreturn)) void
+g2c_rt_jr(uint32_t fn, g2c_gpr sp, g2c_gpr ra, g2c_gpr a0, g2c_gpr a1, g2c_gpr a2, g2c_gpr a3);
+#endif
 
 #ifdef G2C_PC_MIXED
 /* A call to a GOAL function with 128-bit arguments or return (desktop mixed mode): g8 are the

@@ -102,6 +102,21 @@ class CFunctionWriter {
   bool ret_is_q = false;
   bool has_q_signature() const;
 
+  //! The function uses runtime calls only the all-native runtime (the Vita) has:
+  //! g2c_rt_break, g2c_rt_jr. Its C is left out of desktop mixed mode (G2C_PC_MIXED).
+  bool native_only = false;
+  //! The kernel's non-local jumps (the jumps to return-from-thread in deactivate and
+  //! abandon-thread, and enter-state's jump to the new state's code on a reset stack) write sp
+  //! and lr right before a .jr: in C those writes go to these locals, and the .jr becomes
+  //! g2c_rt_jr(target, sp, lr, args). The writer notes when sp and lr have been written.
+  void mark_written(const RegVal* rv);
+  //! The C variables of the GOAL argument registers a .jr passes (rlet carg0..carg3).
+  std::string jr_arg(int i);
+  std::string ctype_of_id(int id) const;
+  //! sp / lr as set before a .jr, or 0 if the function didn't set them.
+  std::string var_if_written_sp() const { return m_sp_written ? "g2c_jr_sp" : "0"; }
+  std::string var_if_written_lr() const { return m_lr_written ? "g2c_jr_ra" : "0"; }
+
  private:
   const FunctionEnv* m_env;
   FileState* m_file;
@@ -113,6 +128,9 @@ class CFunctionWriter {
   std::map<int, const IRegConstraint*> m_everywhere;
   std::set<int> m_label_targets;
   bool m_uses_stack = false;
+  bool m_sp_written = false;
+  bool m_lr_written = false;
+  bool m_uses_jr = false;
   // body: (IR index, text)
   std::vector<std::pair<int, std::string>> m_body;
 };
@@ -132,6 +150,7 @@ struct FileResult {
   std::string c_source;
   std::vector<std::string> translated;  // translated functions
   std::vector<std::string> skipped;     // "name: reason"
+  std::string top_level_skipped;        // why the top level wasn't translated ("" = it was)
 };
 
 //! Translates every function (not the top level) of a FileEnv to a C file.
