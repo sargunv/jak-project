@@ -551,7 +551,7 @@ SUITE_MECHANICS = {
     "snow-flut-flut": {"GOAL2C_PROGRESS": "17,103,105"},
     "finalboss-fight": {"GOAL2C_PROGRESS": "17,103,105", "GOAL2C_CELLS": "100"},
 }
-SUITE_REPLAYS = [ROOT / "vita/scripts/replays/jak-vita-route.txt"]
+SUITE_REPLAYS = sorted((ROOT / "vita/scripts/replays").glob("*.txt"))  # played from boot
 
 
 def suite(args) -> int:
