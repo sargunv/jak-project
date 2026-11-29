@@ -150,6 +150,15 @@ uint64_t g2c_host_call(uint32_t fn, int nargs, const uint64_t* args);
 #endif
 
 /* ---- conversiones de bits ---- */
+/* (break): GOAL's exception for the debugger, a breakpoint like goalc's code (brk / int3). */
+static inline void g2c_break(void) {
+#if defined(__clang__)
+  __builtin_debugtrap();
+#else
+  __builtin_trap();
+#endif
+}
+
 static inline float g2c_bits_to_f(uint32_t u) {
   float f;
   memcpy(&f, &u, 4);

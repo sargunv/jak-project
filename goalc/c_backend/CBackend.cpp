@@ -1097,6 +1097,12 @@ void IR_RegSetAsm::do_codegen_c(CFunctionWriter& w) {
   w.reg_set(m_dst, m_src);
 }
 
+// (break): the exception GOAL raises for the debugger. goalc emits a breakpoint instruction; the
+// C calls the runtime's g2c_break (goal2c_rt.h), which does the same.
+void IR_AsmBreak::do_codegen_c(CFunctionWriter& w) {
+  w.line("g2c_break();");
+}
+
 void IR_AsmFNop::do_codegen_c(CFunctionWriter& w) {
   (void)w;
 }

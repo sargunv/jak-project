@@ -14,7 +14,7 @@
 namespace goal2c {
 class CFunctionWriter;
 class LLFunctionWriter;
-}
+}  // namespace goal2c
 
 class IR {
  public:
@@ -641,6 +641,8 @@ class IR_AsmBreak : public IR_Asm {
   void do_codegen_arm64(emitter::ObjectGenerator* gen,
                         const AllocationResult& allocs,
                         emitter::IR_Record irec) override;
+  void do_codegen_c(goal2c::CFunctionWriter& w) override;
+  void do_codegen_llvm(goal2c::LLFunctionWriter& w) override;
 };
 
 class IR_AsmFNop : public IR_Asm {

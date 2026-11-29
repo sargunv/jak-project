@@ -910,6 +910,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
     out += "declare i64 @g2c_host_call_q(i32, ptr, ptr, ptr) nounwind\n";
   }
   out += "declare float @llvm.sqrt.f32(float)\n";
+  out += "declare void @llvm.debugtrap()\n";
   out += "declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)\n";
   out += "declare ptr @llvm.frameaddress.p0(i32)\n";
   out += "declare <16 x i16> @llvm.smax.v16i16(<16 x i16>, <16 x i16>)\n";
@@ -1473,6 +1474,10 @@ void IR_RegValAddr::do_codegen_llvm(LLFunctionWriter& w) {
 
 void IR_RegSetAsm::do_codegen_llvm(LLFunctionWriter& w) {
   ll_reg_set(w, m_dst, m_src);
+}
+
+void IR_AsmBreak::do_codegen_llvm(LLFunctionWriter& w) {
+  w.line("call void @llvm.debugtrap()");
 }
 
 void IR_AsmFNop::do_codegen_llvm(LLFunctionWriter& w) {
