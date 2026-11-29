@@ -13,8 +13,10 @@ Steps, all by default (run them one at a time with --steps):
 - sizes: compile each file for ARMv7 with VitaSDK's gcc and with clang, in Thumb-2 and ARM, with
   64- and 32-bit GPRs, and count the bytes of code (the sizes of the function symbols, from nm).
   Writes bench_sizes.h (Thumb-2, as the VPK) and sizes.txt.
+- mutate (not by default; after gen): swap operations in each function's 64-bit IR, one per
+  build, and check that the bench's checks fail. Writes mutate.txt with the mutants they miss.
 
-    python3 vita/scripts/llvm-spike.py [--steps translate gen host sizes] [--clang clang]
+    python3 vita/scripts/llvm-spike.py [--steps translate gen host sizes mutate] [--clang clang]
 
 mise run vita:bench runs this, then builds the VPK and runs it in Vita3K.
 """
@@ -27,6 +29,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / "out" / "goal2c" / "vita-bench"
@@ -185,24 +188,43 @@ def host_cc() -> list[str]:
     return cc
 
 
-def host() -> None:
+def host_compile(cc: list[str], obj: str, sfx: str, src: pathlib.Path | None = None) -> str:
+    """One variant's object of one file, for this machine; src replaces its IR (mutate)."""
     d = OUT / "host"
-    d.mkdir(exist_ok=True)
-    cc = host_cc()
-    objs = []
-    for obj, _ in FILES:
-        for sfx in VARIANTS:
-            o = d / f"{obj}.{sfx}.o"
-            if sfx.startswith("c"):
-                run([*cc, *c_flags(sfx), "-c", str(OUT / f"{obj}.c"), "-o", str(o)])
-            else:
-                ll = OUT / f"{obj}.{sfx}.ll"
-                run([*cc, "-O2", "-Wno-override-module", "-c", "-x", "ir", str(ll), "-o", str(o)])
-            objs.append(str(o))
+    o = d / f"{obj}.{sfx}.o"
+    if sfx.startswith("c"):
+        run([*cc, *c_flags(sfx), "-c", str(OUT / f"{obj}.c"), "-o", str(o)])
+    else:
+        ll = src or OUT / f"{obj}.{sfx}.ll"
+        run([*cc, "-O2", "-Wno-override-module", "-c", "-x", "ir", str(ll), "-o", str(o)])
+    return str(o)
+
+
+def host_link(cc: list[str], objs: list[str]) -> pathlib.Path:
+    """The bench's own code, compiled once per run, linked with the variants' objects."""
+    d = OUT / "host"
     exe = d / "bench"
-    srcs = [str(BENCH / f) for f in ("bench.c", "variants.c", "host_main.c")]
-    flags = ["-std=c11", "-O2", "-Wall", "-Wextra", f"-I{RUNTIME}", f"-I{OUT}"]
-    run([*cc, *flags, *srcs, *objs, "-o", str(exe)])
+    own = []
+    for f in ("bench.c", "variants.c", "host_main.c"):
+        o = d / f"{f}.o"
+        if f not in host_link.compiled:
+            flags = ["-std=c11", "-O2", "-Wall", "-Wextra", f"-I{RUNTIME}", f"-I{OUT}"]
+            run([*cc, *flags, "-c", str(BENCH / f), "-o", str(o)])
+            host_link.compiled.add(f)
+        own.append(str(o))
+    run([*cc, *own, *objs, "-o", str(exe)])
+    return exe
+
+
+host_link.compiled = set()
+
+
+def host() -> None:
+    (OUT / "host").mkdir(exist_ok=True)
+    cc = host_cc()
+    objs = [host_compile(cc, obj, sfx) for obj, _ in FILES for sfx in VARIANTS]
+    d = OUT / "host"
+    exe = host_link(cc, objs)
     r = subprocess.run([str(exe), "--quick"], check=False, capture_output=True, text=True)
     (d / "bench.log").write_text(r.stdout + r.stderr)
     for line in r.stdout.splitlines():
@@ -211,6 +233,106 @@ def host() -> None:
     if r.returncode != 0:
         print(f"host: FAIL, see {d / 'bench.log'}")
         sys.exit(1)
+
+
+# mutate: an operation and what it becomes
+# fmt: off
+MUTATIONS = {
+    "fmul": "fadd", "fadd": "fsub", "fsub": "fadd", "fdiv": "fmul",
+    "add": "sub", "sub": "add", "mul": "add", "and": "or", "or": "xor", "xor": "and",
+    "shl": "lshr", "lshr": "shl", "ashr": "lshr",
+    "icmp eq": "icmp ne", "icmp ne": "icmp eq", "icmp slt": "icmp sge", "icmp sge": "icmp slt",
+    "icmp sgt": "icmp sle", "icmp sle": "icmp sgt", "icmp ult": "icmp uge",
+    "icmp uge": "icmp ult", "icmp ugt": "icmp ule", "icmp ule": "icmp ugt",
+    "fcmp olt": "fcmp oge", "fcmp oge": "fcmp olt", "fcmp ogt": "fcmp ole",
+    "fcmp ole": "fcmp ogt", "fcmp oeq": "fcmp one", "fcmp one": "fcmp oeq",
+}
+# fmt: on
+# the rest of an operation that leaves its operand as it is: `add i64 %x, 0`, `and i32 %x, -1`
+IDENTITY_RE = re.compile(r"[^,\n]*, (0|-1)(?=[ \t]*(;|$))", re.MULTILINE)
+MUT_RE = re.compile(
+    r"(= )(" + "|".join(sorted((re.escape(k) for k in MUTATIONS), key=len, reverse=True)) + r") "
+)
+
+
+def mutate(sites: int) -> None:
+    """Checks that the bench's checks catch a wrong result in each GOAL function the cases call:
+    for each function of the 64-bit IR (prelude helpers and wrappers left out), up to `sites`
+    operations spread over its body are each swapped for another (fmul for fadd, slt for sge...),
+    one per build, and the bench (checks only) must fail. Lists the mutants it didn't catch, the
+    ones in functions a case calls first: those are the checks' blind spots (or operations whose
+    change changes nothing); the others are in functions no case calls directly."""
+    (OUT / "host").mkdir(exist_ok=True)
+    cc = host_cc()
+    base = {(obj, sfx): host_compile(cc, obj, sfx) for obj, _ in FILES for sfx in VARIANTS}
+    objs = list(base.values())
+    exe = host_link(cc, objs)
+    r = subprocess.run([str(exe), "--checks"], check=False, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("mutate: the bench fails without a mutant: run gen and host first")
+    line = re.search(r"^called: (.*)$", r.stdout, re.MULTILINE)
+    called = set(filter(None, line.group(1).split(";"))) if line else set()
+    caught = hung = 0
+    escaped: list[str] = []
+    for obj, _ in FILES:
+        path = OUT / f"{obj}.ll64.ll"
+        text = path.read_text()
+        # each function's GOAL name, from the file's table
+        strs = dict(re.findall(r'^(@\.str\.\d+) = .*? c"(.*)\\00"$', text, re.MULTILINE))
+        entry = r"%g2c_func_entry \{ ptr (@\.str\.\d+), ptr @(\S+),"
+        goal = {fn: strs.get(s, "?") for s, fn in re.findall(entry, text)}
+        define = r"^define [^@]*@(\S+?)\(.*?^}$"
+        funcs = list(re.finditer(define, text, re.MULTILINE | re.DOTALL))
+        for f in funcs:
+            name = f.group(1)
+            head = text[f.start() : text.index("\n", f.start())]
+            if "alwaysinline" in head or name.endswith(("__q", "__arr")) or "_link_" in name:
+                continue
+            body = f.group(0)
+            # operations whose change would change nothing (x + 0, x & -1...) left out
+            ops = [o for o in MUT_RE.finditer(body) if not IDENTITY_RE.match(body, o.end())]
+            if not ops:
+                continue
+            picks = sorted(
+                {ops[(len(ops) * k) // sites].start() for k in range(min(sites, len(ops)))}
+            )
+            for at in picks:
+                m = MUT_RE.match(body, at)
+                new_body = body[:at] + m.group(1) + MUTATIONS[m.group(2)] + " " + body[m.end() :]
+                fd, tmp = tempfile.mkstemp(suffix=".ll", dir=OUT / "host")
+                os.close(fd)
+                try:
+                    pathlib.Path(tmp).write_text(text[: f.start()] + new_body + text[f.end() :])
+                    host_compile(cc, obj, "ll64", pathlib.Path(tmp))
+                    exe = host_link(cc, objs)
+                    try:
+                        r = subprocess.run(
+                            [str(exe), "--checks"], check=False, capture_output=True, timeout=20
+                        )
+                        failed = r.returncode != 0
+                    except subprocess.TimeoutExpired:
+                        failed = True  # a loop that no longer ends: never reaches RESULT: OK
+                        hung += 1
+                finally:
+                    os.unlink(tmp)
+                line = body[: m.end()].count("\n")
+                g = goal.get(name, "?")
+                how = (
+                    "a case calls it" if g in called else "only through other functions, if at all"
+                )
+                label = f"{g} (+{line}: {m.group(2)} -> {MUTATIONS[m.group(2)]}): {how}"
+                if failed:
+                    caught += 1
+                else:
+                    escaped.append(label)
+            print(f"mutate: {obj} {name}: {len(picks)} mutants", flush=True)
+        host_compile(cc, obj, "ll64")  # the unmutated object back before the next file's
+    host_link(cc, objs)
+    total = caught + len(escaped)
+    report = [f"mutate: {caught} of {total} mutants caught ({hung} by hanging), {len(escaped)} not"]
+    report += [f"  not caught: {e}" for e in sorted(escaped, key=lambda e: "a case" not in e)]
+    (OUT / "mutate.txt").write_text("\n".join(report) + "\n")
+    print("\n".join(report))
 
 
 def vitasdk_bin(tool: str) -> str:
@@ -299,6 +421,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--steps", nargs="+", default=["translate", "gen", "host", "sizes"])
     ap.add_argument("--clang", default=shutil.which("clang") or "clang", help="clang for ARMv7")
+    ap.add_argument("--sites", type=int, default=3, help="mutate: operations per function")
     args = ap.parse_args()
     if "translate" in args.steps:
         translate()
@@ -308,6 +431,8 @@ def main() -> int:
         host()
     if "sizes" in args.steps:
         sizes(args.clang)
+    if "mutate" in args.steps:
+        mutate(args.sites)
     return 0
 
 

@@ -39,8 +39,8 @@ uint32_t bench_rt_static(int variant, const char* obj, int seg, int offset);
 uint64_t bench_now_us(void);
 void bench_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
-/* runs the checks and the timings; returns 0 when every check passed. quick: fewer, shorter
-   timing runs (for Vita3K, whose timings mean nothing). */
+/* runs the checks and the timings; returns 0 when every check passed. quick: 1 for fewer, shorter
+   timing runs (for Vita3K, whose timings mean nothing), 2 for none (the checks only). */
 int bench_run(int quick);
 
 #ifdef __cplusplus

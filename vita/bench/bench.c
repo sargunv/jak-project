@@ -17,9 +17,14 @@
  * The kernel functions the files call (pc-rand, type-type?) are native stand-ins.
  *
  * Checks: every case returns the same in C and LLVM (bit for bit), and their memories match
- * after the cases; math.gc's cases also against goalc's results on the desktop, when known.
+ * after each case (so a function's writes are compared even when a later case overwrites them);
+ * math.gc's cases also against goalc's results on the desktop, when known.
  * Timings: ns per call, median of several runs, variants alternated. Code sizes: bytes of code of
  * each file in each variant (bench_sizes.h, measured when the bench was built).
+ *
+ * Built with -DBENCH_TRACE, it also logs the digests of C and C gpr32 after each case, and of
+ * each 4 KB page before the first (with -DBENCH_TRACE_DUMP=<address>, that page's bytes too), to
+ * find where two machines part.
  */
 #include "bench.h"
 
@@ -51,9 +56,10 @@ typedef struct {
 } variant;
 
 static variant g_v[BENCH_NVARIANTS];
-static int g_cur;               /* the variant running: the natives use its memory */
-static uint64_t g_rand_counter; /* pc-rand: counter * 7919, as goalc-test's reference */
-static int g_traps;             /* calls to an undefined function */
+static int g_cur; /* the variant running: the natives use its memory */
+/* pc-rand: counter * 7919, as goalc-test's reference; one counter per variant */
+static uint64_t g_rand_counter[BENCH_NVARIANTS];
+static int g_traps; /* calls to an undefined function */
 static int g_failures;
 
 /* ---- symbols: collected from every variant's link first, then placed in name order ---- */
@@ -196,12 +202,12 @@ static uint32_t n_trap32(void) {
   return 0;
 }
 static uint64_t n_pc_rand64(void) {
-  g_rand_counter++;
-  return g_rand_counter * 7919u;
+  g_rand_counter[g_cur]++;
+  return g_rand_counter[g_cur] * 7919u;
 }
 static uint32_t n_pc_rand32(void) {
-  g_rand_counter++;
-  return (uint32_t)(g_rand_counter * 7919u);
+  g_rand_counter[g_cur]++;
+  return (uint32_t)(g_rand_counter[g_cur] * 7919u);
 }
 static int type_type(uint32_t child, uint32_t parent) {
   variant* v = &g_v[g_cur];
@@ -245,9 +251,9 @@ static const type_def k_types[] = {
 
 /* names the bench needs beside the ones the files link */
 static const char* const k_extra_names[] = {
-    "#f",        "#t",           "pc-rand",    "type-type?",   "base",      "exact",
-    "interp",    "alt-actor",    "cam-notice", "flags-mask",   "speed-max", "speed-maz",
-    "rotoffset", "scale-factor", "vel-curve",  "missing-name",
+    "#f",        "#t",           "pc-rand",    "type-type?", "base",      "exact",
+    "interp",    "alt-actor",    "cam-notice", "flags-mask", "speed-max", "speed-maz",
+    "rotoffset", "scale-factor", "vel-curve",  "vis-dist",   "wide-mask", "missing-name",
 };
 /* the res-lump's tags: names (alphabetic order is the binary search's order of the first 8 chars
    as an integer only when they differ in their first bytes, as they do here) and element types */
@@ -259,9 +265,10 @@ typedef struct {
 static const tag_def k_tags[] = {
     {"alt-actor", "float", 1},     {"cam-notice", "int64", 2}, {"flags-mask", "int32", 3},
     {"speed-max", "uint8", 4},     {"speed-maz", "vector", 2}, {"rotoffset", "float", 4},
-    {"scale-factor", "uint32", 1}, {"vel-curve", "int16", 2},
+    {"scale-factor", "uint32", 1}, {"vel-curve", "int16", 2},  {"vis-dist", "uint64", 2},
+    {"wide-mask", "uint128", 1},
 };
-#define NTAGNAMES 8
+#define NTAGNAMES 10
 #define NKEYS 3
 #define NTAGS (NTAGNAMES * NKEYS)
 
@@ -363,6 +370,7 @@ static void setup_types_and_functions(variant* v) {
 /* ---- test data ---- */
 #define NVEC 16
 static uint32_t g_vec, g_out, g_seek, g_buf, g_lump, g_tags; /* the same in every variant */
+static uint32_t g_zero, g_wdiff; /* (0 0 0 0), and V(0) with another w */
 static uint8_t g_unsorted[NTAGS * 16];
 
 static uint32_t lcg(uint32_t* s) {
@@ -386,6 +394,10 @@ static void setup_data(variant* v) {
   g_seek = alloc(v, 16, 16);
   stf(v, g_seek, 1.0f);
   g_buf = alloc(v, 256, 16);
+  g_zero = alloc(v, 16, 16);
+  g_wdiff = alloc(v, 16, 16);
+  memcpy(v->mem + g_wdiff, v->mem + g_vec, 12);
+  stf(v, g_wdiff + 12, 2.0f);
 
   /* res-lump: 8 names x 3 key frames (0, 10, 20), data inline after the tags */
   uint32_t data_size = 0;
@@ -588,6 +600,21 @@ static void vector_cases(void) {
     c->args[1] = F(1.0f + (float)i);
   }
   end_group();
+  /* not timed: paths the cases above miss (found by llvm-spike.py's mutate step) */
+  bench_case* c = add_case("vector="); /* w differs: still equal */
+  c->args[0] = V(0);
+  c->args[1] = g_wdiff;
+  c = add_case("vector-normalize-copy!"); /* length 0: a copy */
+  c->args[0] = g_out + 16;
+  c->args[1] = g_zero;
+  c->args[2] = F(2.0f);
+  for (int i = 0; i < 4; i++) { /* max-step longer than the step */
+    c = add_case("vector-seek-3d-smooth!");
+    c->args[0] = g_seek;
+    c->args[1] = V(i + 2);
+    c->args[2] = F(100.0f);
+    c->args[3] = F(0.5f);
+  }
 }
 
 static void res_cases(void) {
@@ -657,6 +684,15 @@ static void res_cases(void) {
   c->args[0] = g_lump;
   c->resort = 1;
   end_group();
+  /* not timed: get-property-data of a name the lump doesn't have */
+  c = add_case("(method 9 res-lump)");
+  c->args[0] = g_lump;
+  c->args[1] = sym("missing-name");
+  c->args[2] = sym("interp");
+  c->args[3] = F(5.0f);
+  c->args[4] = 0;
+  c->args[5] = g_buf + 192;
+  c->args[6] = g_buf + 128;
 }
 
 /* ---- calls ---- */
@@ -771,17 +807,72 @@ static uint64_t digest(variant* v) {
 
 static result g_results[BENCH_NVARIANTS][MAX_CASES];
 
-static void run_cases(int vi) {
-  variant* v = &g_v[vi];
-  g_cur = vi;
-  g_rand_counter = 0; /* math's reference starts pc-rand's sequence at 0 */
+/* the pairs that must agree: C and LLVM, with 64- and with 32-bit GPRs */
+#define NPAIRS (BENCH_NVARIANTS / 2)
+static int g_mem_differ[NPAIRS]; /* cases after which the pair's memories differ */
+
+/* the first address where variants a's and b's writable memory differs, or 0 when it doesn't */
+static uint32_t mem_differs(int a, int b) {
+  const uint8_t* x = g_v[a].mem;
+  const uint8_t* y = g_v[b].mem;
+  if (memcmp(x + SYM_BASE, y + SYM_BASE, FOBJ_BASE - SYM_BASE) == 0) {
+    return 0;
+  }
+  uint32_t i = SYM_BASE;
+  while (x[i] == y[i]) {
+    i++;
+  }
+  return i;
+}
+
+/* every case in every variant, one case at a time, comparing each pair's memories after it */
+static void run_cases(void) {
+  for (int vi = 0; vi < BENCH_NVARIANTS; vi++) {
+    g_rand_counter[vi] = 0; /* math's reference starts pc-rand's sequence at 0 */
+  }
+#ifdef BENCH_TRACE
+  for (int vi = 0; vi < BENCH_NVARIANTS; vi += 2) {
+    for (uint32_t pg = SYM_BASE; pg < FOBJ_BASE; pg += 0x1000) {
+      uint64_t h = 0xcbf29ce484222325ull;
+      for (uint32_t i = pg; i < pg + 0x1000; i++) {
+        h = (h ^ g_v[vi].mem[i]) * 0x100000001b3ull;
+      }
+      bench_log("page %s %x: %016llx", g_v[vi].def->name, pg, (unsigned long long)h);
+    }
+  }
+#ifdef BENCH_TRACE_DUMP
+  for (uint32_t i = BENCH_TRACE_DUMP; i < BENCH_TRACE_DUMP + 0x1000; i += 16) {
+    const uint8_t* m = g_v[2].mem + i;
+    bench_log("dump %x: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", i,
+              m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12],
+              m[13], m[14], m[15]);
+  }
+#endif
+#endif
   for (int i = 0; i < g_ncases; i++) {
-    const g2c_func_entry* e = find_fn(v, g_cases[i].fn);
-    g_results[vi][i] = call_case(v, e, &g_cases[i]);
+    for (int vi = 0; vi < BENCH_NVARIANTS; vi++) {
+      variant* v = &g_v[vi];
+      g_cur = vi;
+      g_results[vi][i] = call_case(v, find_fn(v, g_cases[i].fn), &g_cases[i]);
+    }
+#ifdef BENCH_TRACE
+    /* to find where two machines part: diff this between their logs */
+    bench_log("trace %d %s: %016llx %016llx", i, g_cases[i].fn, (unsigned long long)digest(&g_v[0]),
+              (unsigned long long)digest(&g_v[2]));
+#endif
+    for (int p = 0; p < NPAIRS; p++) {
+      uint32_t at = mem_differs(2 * p, 2 * p + 1);
+      if (at && g_mem_differ[p]++ < 10) {
+        bench_log("  case %d %s: %s's memory differs from %s's at 0x%x (%02x, %02x)", i,
+                  g_cases[i].fn, g_v[2 * p + 1].def->name, g_v[2 * p].def->name, at,
+                  g_v[2 * p].mem[at], g_v[2 * p + 1].mem[at]);
+      }
+    }
   }
 }
 
-static void check_pair(int a, int b, uint64_t da, uint64_t db) {
+static void check_pair(int p, uint64_t da, uint64_t db) {
+  int a = 2 * p, b = 2 * p + 1;
   int differ = 0;
   for (int i = 0; i < g_ncases; i++) {
     result* x = &g_results[a][i];
@@ -797,10 +888,12 @@ static void check_pair(int a, int b, uint64_t da, uint64_t db) {
       differ++;
     }
   }
-  bench_log("check: %s against %s: %d cases, %d differ; memory %s (%016llx %016llx)",
-            g_v[b].def->name, g_v[a].def->name, g_ncases, differ, da == db ? "same" : "DIFFERS",
-            (unsigned long long)da, (unsigned long long)db);
-  if (differ || da != db) {
+  bench_log(
+      "check: %s against %s: %d cases, %d return differently, memory differs after %d; final "
+      "memory %s (%016llx %016llx)",
+      g_v[b].def->name, g_v[a].def->name, g_ncases, differ, g_mem_differ[p],
+      da == db ? "same" : "DIFFERS", (unsigned long long)da, (unsigned long long)db);
+  if (differ || g_mem_differ[p] || da != db) {
     g_failures++;
   }
 }
@@ -1128,7 +1221,6 @@ int bench_run(int quick) {
   math_cases();
   vector_cases();
   res_cases();
-  uint64_t dig[BENCH_NVARIANTS];
   for (int vi = 0; vi < BENCH_NVARIANTS; vi++) {
     /* sort! first, as the game's lumps are sorted */
     g_cur = vi;
@@ -1137,12 +1229,33 @@ int bench_run(int quick) {
     sort.args[0] = g_lump;
     sort.resort = 1;
     call_case(&g_v[vi], find_fn(&g_v[vi], sort.fn), &sort);
-    run_cases(vi);
+  }
+  run_cases();
+  uint64_t dig[BENCH_NVARIANTS];
+  for (int vi = 0; vi < BENCH_NVARIANTS; vi++) {
     dig[vi] = digest(&g_v[vi]);
   }
   bench_log("cases: %d (math %d), in %d timed groups", g_ncases, g_math_count, g_ngroups);
-  check_pair(0, 1, dig[0], dig[1]);
-  check_pair(2, 3, dig[2], dig[3]);
+  /* the functions the cases call, once each (llvm-spike.py's mutate step reads this) */
+  char called[4096];
+  size_t len = 0;
+  called[0] = 0;
+  for (int i = 0; i < g_ncases; i++) {
+    int seen = 0;
+    for (int j = 0; j < i && !seen; j++) {
+      seen = strcmp(g_cases[j].fn, g_cases[i].fn) == 0;
+    }
+    size_t n = strlen(g_cases[i].fn);
+    if (!seen && len + n + 2 < sizeof(called)) {
+      memcpy(called + len, g_cases[i].fn, n);
+      len += n;
+      called[len++] = ';';
+      called[len] = 0;
+    }
+  }
+  bench_log("called: %s", called);
+  check_pair(0, dig[0], dig[1]);
+  check_pair(1, dig[2], dig[3]);
   check_math_reference(0);
   check_math_reference(1);
   if (g_traps) {
@@ -1150,15 +1263,17 @@ int bench_run(int quick) {
     g_failures++;
   }
   bench_log(
-      "digests: C %016llx, C gpr32 %016llx (the desktop's are the same when the code "
-      "computes the same there)",
+      "digests: C %016llx, C gpr32 %016llx (to compare with another machine's; the desktop's "
+      "bench --fz flushes denormals as Vita3K does)",
       (unsigned long long)dig[0], (unsigned long long)dig[2]);
 
   denormal_probe();
 
   /* 4) timings and sizes */
   sizes();
-  timings(quick);
+  if (quick < 2) {
+    timings(quick);
+  }
   if (g_traps) {
     bench_log("ERROR %d calls to undefined functions while timing", g_traps);
     g_failures++;

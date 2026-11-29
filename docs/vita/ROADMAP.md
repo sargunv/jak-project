@@ -107,14 +107,14 @@ Ahead-of-time backend (goal2c, from jak-vita):
 - [ ] The rest of Jak 1. jak-vita has 9637 of 9648 functions in C on x86-64,
       validated batch by batch with recorded play.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
-      math.gc's C against goalc's code in a harness (75 cases), and 13 engine
+      math.gc's C against goalc's code in a harness (79 cases), and 13 engine
       files' cases printed by the runtime with goalc's code and then in mixed
       mode, line by line. One math case (`truncate 1e10`) tells goalc's arm64
       and x86 edge cases apart; the C matches arm64 with `G2C_SEM_ARM64`.
       goalc-test: 1720 tests pass in 57 s.
 - [x] goal2c's LLVM IR (`:goal2ll`, `goalc/c_backend/LLVMBackend.cpp`) beside
       the C, with the same runtime ABI, for every instruction the C translates.
-      On the desktop: math.gc's 75 harness calls match goalc's, the 14 files'
+      On the desktop: math.gc's 79 harness calls match goalc's, the 14 files'
       cases print the same in the game from their IR (`Goal2LLMixedTests`), and
       `desktop:goal2c --llvm` matches every frame with engine/math at
       `beach-start` (272 functions) and math, geometry, collide and camera at
@@ -257,18 +257,48 @@ float with VFP arguments, 4-byte `wchar_t`), and the linker reports no conflict.
 They import only the runtime's symbols: these files need no helper from libgcc
 or compiler-rt.
 
-Correctness (510 calls; returns compared bit for bit, 128-bit ones included,
-then a hash of the GOAL memory the code can write):
+Correctness: 599 calls, each run in every variant before the next. After each
+call, the returns are compared bit for bit (128-bit ones included) and so is all
+the GOAL memory the code can write, so a function's writes are checked even when
+a later call overwrites them.
 
-| Check                                      | Desktop (arm64) | Vita3K |
-| ------------------------------------------ | --------------- | ------ |
-| LLVM against C, 64-bit GPRs                | same            | same   |
-| Memory after the calls                     | same            | same   |
-| math.gc's 75 calls against goalc's results | same            | same   |
-| LLVM against C, 32-bit GPRs                | same            | same   |
+| Check                                        | Desktop (arm64) | Vita3K |
+| -------------------------------------------- | --------------- | ------ |
+| LLVM against C, 64-bit GPRs: returns, memory | same            | same   |
+| math.gc's 79 calls against goalc's results   | same            | same   |
+| LLVM against C, 32-bit GPRs: returns, memory | same            | same   |
 
-The memory hash with 64-bit GPRs is also the same in Vita3K as on the desktop
-(`0da9eb7a8f29606a`).
+The memory hash after all calls is the same in Vita3K as on the desktop:
+`7e8968a617f93520` with 64-bit GPRs. With 32-bit GPRs it differs
+(`5d0aece41e7997df` on the desktop, `22de50e1be131da7` in Vita3K) because of
+denormals: 32-bit GPRs mask goalc's shift by 32 to a shift by 0, so `sort!`
+reads a symbol's address as the key-frame float, and those are denormals. Vita3K
+flushes them to zero, so tags whose names share their first 4 characters (all
+32-bit GPRs compare) stay in their first order; the desktop sorts them. The
+desktop bench with `--fz` (flush to zero) gets `22de50e1be131da7`, as Vita3K
+does. Found with `-DBENCH_TRACE`: page 0x4a000 (the tags) differed after the
+first `sort!`.
+
+How much the checks catch (`llvm-spike.py --steps mutate`): up to 3 operations
+in each function of the 64-bit IR (101 have one) swapped for another, one per
+build, 257 builds. 70 failed the checks (one by hanging). Of the 187 that
+passed, 181 are in functions no case calls directly (the three files' other
+functions). 6 are in functions the cases call, and were reviewed:
+
+- `vector-lerp-clamp!` (w = 1 + 0 or 1 − 0) and `method 9 res-lump` (sign or
+  zero extension of a tag index that is never negative there) change nothing.
+- `vector-normalize-copy!`: goalc's divide-by-zero path, which the zero-length
+  branch before it makes unreachable.
+- `method 19 res-lump`: the check for `'id` and the other names that `crash!`.
+- `vector=` (a 128-bit shift in its `ppach`) and `method 12 res-lump` (size 16
+  against 8 in a float conversion): likely no change, not proven.
+
+The first sweep found real gaps, now covered: `lerp-scale` and `lerp-clamp`
+cases had zero for the operand a mutant changed (4 math cases added to
+`test/goal2c/math_cases.txt`), and `vector=`, `vector-normalize-copy!`,
+`vector-seek-3d-smooth!` and `get-property-value` on a `uint64` tag had no case
+that took their other branch. The res-lump has 30 tags since (it had 24), which
+is why res.gc's time below grew.
 
 Code size: bytes of code per file (the sizes of the function symbols, from `nm`;
 wrappers and link functions included):
@@ -288,9 +318,9 @@ timed functions; the per-function table is in the bench's log):
 
 | File      |    C | LLVM | LLVM/C |
 | --------- | ---: | ---: | -----: |
-| math.gc   |  268 |  243 |   0.91 |
-| vector.gc | 2530 |  649 |   0.26 |
-| res.gc    | 6532 | 4474 |   0.68 |
+| math.gc   |  264 |  239 |   0.90 |
+| vector.gc | 2484 |  635 |   0.26 |
+| res.gc    | 8381 | 5644 |   0.67 |
 
 What the numbers show so far:
 
@@ -313,12 +343,16 @@ What the numbers show so far:
 - Provisional reading: the LLVM route is smaller on all three files and works
   end to end. The decision waits for the bench on a Vita.
 
-On a Vita (to do): install `out/build/vita/bench.vpk` with VitaShell (unsafe
-homebrew enabled in HENkaku's settings), start "OpenGOAL bench", wait until it
-returns to the LiveArea (about a minute or less; the screen stays black), and
-copy back `ux0:data/opengoal/bench.log`. Its `check:` lines must agree and its
-last line must be `RESULT: OK`; its timing table replaces the Vita3K one above,
-and its `denormals` lines say whether the Vita's VFP flushes them.
+On a Vita (to do): install the VPK with VitaShell (unsafe homebrew enabled in
+HENkaku's settings). `mise run vita:bench` builds it at
+`out/build/vita/bench.vpk`; the build measured here is kept outside the
+repository at `~/.cache/jak-vita-port/bench/opengoal-bench.vpk` (SHA-256
+`50940651…`), with its Vita3K and desktop logs beside it. Start "OpenGOAL
+bench", wait until it returns to the LiveArea (about a minute or less; the
+screen stays black), and copy back `ux0:data/opengoal/bench.log`. Its `check:`
+lines must agree and its last line must be `RESULT: OK`; its timing table
+replaces the Vita3K one above, and its `denormals` lines say whether the Vita's
+VFP flushes them.
 
 ## Notes
 

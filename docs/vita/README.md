@@ -151,7 +151,7 @@ the runs are deterministic.
 goalc-test also runs jak-vita's case tests (`--gtest_filter='Goal2C*'`, cases in
 `test/goal2c/`). `Goal2CTests` translates engine files into
 `out/goal2c/jak1-test/`, builds math.gc's C into `test/goal2c/harness.c` and
-compares 75 calls with goalc's code, and records what the other files' cases
+compares 79 calls with goalc's code, and records what the other files' cases
 print. `Goal2CMixedTests` (arm64 only) runs the same cases with those files in C
 and expects the same output. They need the build's C compiler, and skip without
 one.
@@ -277,13 +277,27 @@ The bench (`vita/bench/bench.c`) links four variants of the three files: C and
 LLVM IR, with 64-bit GPRs and again with 32-bit ones. Each gets its own fake
 GOAL memory with the same layout: symbols with their name strings, the segments
 of goalc's objects (so statics hold their constants), type objects with method
-tables, a res-lump with 24 tags. It checks that C and LLVM return the same on
-510 calls and leave the same memory, and math.gc's calls against goalc's results
-from goalc-test (`out/goal2c/jak1-test/math_reference.txt`). Then it times 23
-functions (ns per call, the median of 7 runs of at least 20 ms, the variants
-alternated) and prints the code sizes. The log is `ux0:data/opengoal/bench.log`;
-the last line is `RESULT: OK` or `RESULT: FAIL`. It also prints whether float
-math flushes denormals, which differs between NEON and VFP.
+tables, a res-lump with 30 tags. It runs 599 calls, one at a time in every
+variant, and checks that C and LLVM return the same and leave the same memory
+after each call, and math.gc's calls against goalc's results from goalc-test
+(`out/goal2c/jak1-test/math_reference.txt`). Then it times 23 functions (ns per
+call, the median of 7 runs of at least 20 ms, the variants alternated) and
+prints the code sizes. The log is `ux0:data/opengoal/bench.log`; the last line
+is `RESULT: OK` or `RESULT: FAIL`. It also prints whether float math flushes
+denormals, which differs between NEON and VFP.
+
+To check that the checks catch wrong code, the `mutate` step swaps one operation
+at a time in the 64-bit IR (`fmul` for `fadd`, `slt` for `sge`...), up to three
+per function, rebuilds the desktop bench and expects it to fail. It takes about
+10 minutes and writes `out/goal2c/vita-bench/mutate.txt`:
+
+```sh
+python3 vita/scripts/llvm-spike.py --steps mutate
+```
+
+To compare the memory digests with another machine's: the desktop bench's `--fz`
+flushes denormals to zero, as Vita3K does. Built with `-DBENCH_TRACE`, the bench
+logs a digest after each call, to find the first call where two machines part.
 
 ## Develop
 

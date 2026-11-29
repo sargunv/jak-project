@@ -91,3 +91,8 @@ rand-vu-int-range int i:0 i:100
 rand-vu-int-count int i:10
 rand-vu-int-count int i:10
 rand-vu-int-count int i:1000
+# paths the cases above miss, found by vita/scripts/llvm-spike.py's mutate step
+lerp-scale float f:10 f:20 f:4 f:2 f:6
+lerp-scale float f:-5 f:5 f:7 f:6 f:10
+lerp-clamp float f:5 f:10 f:0.3
+lerp-clamp float f:-3 f:7 f:0.75
