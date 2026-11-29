@@ -504,8 +504,8 @@ void send_gfx_dma_chain(u32 /*bank*/, u32 chain) {
   }
   if (Gfx::GetCurrentRenderer()) {
     Gfx::GetCurrentRenderer()->send_chain(g_ee_main_mem, chain);
-  }
-  if (g_game_version == GameVersion::Jak1) {
+  } else if (g_game_version == GameVersion::Jak1) {
+    // without a display (a renderer may read the chain later, from game memory)
     goal2c_runtime::after_dma_chain(chain);  // only does something with GOAL2C_FINGERPRINT
   }
 }

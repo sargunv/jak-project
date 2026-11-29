@@ -2,24 +2,32 @@
 
 Mixed mode runs the real game with some objects' functions swapped for their C translation,
 loaded from a shared library, and the rest in goalc's code. The check boots the game twice without
-a display, in deterministic mode: once with goalc's code only and once in mixed mode. Both runs
-jump to a continue point and stand there, and the runtime hashes the DMA chain the game sends to
-the renderer each frame. Every frame's hash must match between the runs. The C code comes from
-goal2c (goalc/c_backend), from jak-vita; see docs/vita/README.md.
+a display, in deterministic mode: once with goalc's code (the reference: the library loaded but
+every object kept in goalc's code, so both have the native suspend) and once in mixed mode. Both
+runs jump to a continue point and play a pad script, and the runtime hashes the DMA chain the game
+sends to the renderer and the game state each frame. Every frame's hashes must match between the
+runs. The C code comes from goal2c (goalc/c_backend), from jak-vita; see docs/vita/README.md.
 
 Steps, all by default (run them one at a time with --steps):
 
 - translate: compile the game ((mi)), then translate each object's source with
   (asm-file <src> :goal2c out/goal2c/jak1/<obj>.c). goalc also writes the object it generated
   next to the C (<obj>.c.o): it must be the game's out/jak1/obj/<obj>.o byte for byte, or the C
-  file is set aside (<obj>.c.mismatch) and that object stays in goalc's code.
+  file is set aside (<obj>.c.mismatch) and that object stays in goalc's code. res-h and level-h
+  are translated during (mi) itself.
 - lib: build the C into out/goal2c/jak1/libgoal2c_jak1.<dylib|so>.
   With --llvm, translate to LLVM IR too (:goal2ll) and build each object from its IR instead
   (<obj>-mixed.ll, see goalc/c_backend/LLVMBackend.h).
-- check: the two runs, with GOAL2C_FINGERPRINT=1 and GOAL2C_JUMP=<place>, compared over --seconds
-  of game time after the jump (60 frames a second).
+- check: the two runs, with GOAL2C_FINGERPRINT=1, GOAL2C_STATE=1 and GOAL2C_JUMP=<place>,
+  compared over --seconds of game time after the jump (60 frames a second). On a difference it
+  runs again to show what differs. --jump '' starts from boot (for recorded play).
 
     python3 vita/scripts/goal2c-mixed.py [--objs engine/math] [--jump beach-start] [--seconds 60]
+    python3 vita/scripts/goal2c-mixed.py --suite --objs kernel engine levels pc
+    python3 vita/scripts/goal2c-mixed.py --jump robocave-start --bisect
+
+--suite runs translate and lib, then every level jump and replay (SUITE_PLACES, SUITE_MECHANICS,
+SUITE_REPLAYS). --bisect finds the object whose C makes the last check at --jump differ.
 
 Exit status: 0 when every step passed. Logs go to out/goal2c/jak1/check/.
 """
