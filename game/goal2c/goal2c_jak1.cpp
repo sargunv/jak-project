@@ -361,6 +361,11 @@ u32 g_entry_next = kEntryZoneStart + kEntrySlot;
 // a process field that holds a replaced function hashes the same in both runs)
 std::unordered_map<u32, u32> g_entry_orig;
 
+//! a GOAL address that can point to an object (not 0, #f or past GOAL memory)
+bool valid_goal(u32 a) {
+  return a >= 0x1000 && a < (u32)EE_MAIN_MEM_SIZE && a != (u32)s7.offset;
+}
+
 u32 symbol_value(const char* name) {
   auto sym = jak1::find_symbol_from_c(name);
   return sym.offset ? *Ptr<u32>(sym.offset).c() : 0;
@@ -649,7 +654,7 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
     return;
   }
   static const char* keep_objs = std::getenv("GOAL2C_OBJ_GOAL");  // bisecting: obj,obj
-  if (in_list(keep_objs, obj)) {
+  if (in_list(keep_objs, obj) || (keep_objs && strcmp(keep_objs, "all") == 0)) {
     lg::info("[goal2c] {}: kept in goalc code (GOAL2C_OBJ_GOAL)", obj);
     return;
   }
@@ -1328,11 +1333,21 @@ u64 jump_fn() {
   }
   lg::info("[jump] frame {}: (start 'play {})", g_fingerprint_frame, name);
   u64 ret = call_goal_fn(start, play.offset, cont);
-  // progress the level's mechanics need (flut flut, zoomer...)
+  // progress the level's mechanics need (flut flut, zoomer...): close each stage of the task.
+  // Only stages the task has: for another status, close-specific-task! prints an error with
+  // task-status->string, a defun-debug, which isn't defined without -debug (format then gets the
+  // status itself as a string and the runtime asserts).
   u32 close_task = symbol_value("close-specific-task!");
+  u32 get_control = symbol_value("get-task-control");
   for (int task : g_progress_tasks) {
-    for (u64 status = 2; status <= 7; status++) {  // need-hint .. need-resolution
-      call_goal_fn(close_task, (u64)task, status);
+    u32 control = (u32)call_goal_fn(get_control, (u64)task, 0);
+    u32 stages = valid_goal(control) ? *Ptr<u32>(control + 4).c() : 0;  // (array task-cstage)
+    s32 n = valid_goal(stages) ? *Ptr<s32>(stages).c() : 0;
+    for (s32 i = 0; i < n && i < 64; i++) {
+      u32 stage = *Ptr<u32>(stages + 12 + 4 * (u32)i).c();  // array data: references
+      if (valid_goal(stage) && *Ptr<u64>(stage).c() == (u64)task) {
+        call_goal_fn(close_task, (u64)task, *Ptr<u64>(stage + 8).c());  // game-task, status
+      }
     }
   }
   if (g_progress_cells >= 0) {
@@ -1671,9 +1686,11 @@ void state_fingerprint() {
     }
     u64 own = st.end(nodes, p);
     if (detail) {
-      lg::info("[state-node] {} {} {} {} pid {} {:016x}", g_fingerprint_frame, nodes,
+      u32 state = is_proc ? *Ptr<u32>(p + 52).c() : 0;  // a state's name is at +0
+      lg::info("[state-node] {} {} {} {} pid {} {:016x} {}", g_fingerprint_frame, nodes,
                goal_name(Ptr<jak1::Type>(type)->symbol.offset, string_type),
-               goal_name(*Ptr<u32>(p).c(), string_type), is_proc ? *Ptr<s32>(p + 36).c() : -1, own);
+               goal_name(*Ptr<u32>(p).c(), string_type), is_proc ? *Ptr<s32>(p + 36).c() : -1, own,
+               valid_obj(state) ? goal_name(*Ptr<u32>(state).c(), string_type) : "-");
     }
   }
   auto global = [&](const char* what, u32 obj, u32 size, u32 tag) {
@@ -1933,6 +1950,23 @@ extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
   u32 sp = goal_field<u32>(thread, 24);
   u32 top = goal_field<u32>(thread, 28);
   u64 restored = 0;
+  static const bool scrub = std::getenv("GOAL2C_SCRUB_STACK") != nullptr;
+  if (scrub && deterministic_mode()) {
+    // GOAL2C_SCRUB_STACK: zero the dead part of the stack below where this thread's frames go
+    // back (PROCESS_STACK_SIZE below its top, past the temporary threads' cpu-thread at the
+    // bottom; on the fake scratchpad, only its stack half). Code that reads uninitialized stack
+    // ('stack-no-clear) then reads zeros, not what other processes' frames left, which differs
+    // between C and goalc frames. Seen at robocave-start: cam-los-spline-collide's C frame changed
+    // generic merc's packets later in the frame.
+    u32 lo = top - 0x6000 + 0x100;
+    u32 spad = symbol_value("*fake-scratchpad-stack*");
+    if (spad && top > spad && top <= spad + 0x10000) {
+      lo = std::max(lo, spad + 0x4000);
+    }
+    if (lo < sp && sp <= top) {
+      memset(g_ee_main_mem + lo, 0, sp - lo);
+    }
+  }
   if (sp < top) {
     restored = 1;
     int id = susp_lookup(thread);

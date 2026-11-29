@@ -25,6 +25,7 @@ Exit status: 0 when every step passed. Logs go to out/goal2c/jak1/check/.
 """
 
 import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -45,6 +46,7 @@ LIB = OUT / ("libgoal2c_jak1.dylib" if platform.system() == "Darwin" else "libgo
 FINGERPRINT = re.compile(r"\[fingerprint\] (\d+) ([0-9a-f]+) strict ([0-9a-f]+)")
 STATE = re.compile(r"\[state\] (\d+) ([0-9a-f]+) \((\d+) nodes, (\d+) processes")
 STATE_NODE = re.compile(r"\[state-(?:node|global)\] (\d+) (.*) ([0-9a-f]{16})")
+TARGET_STATE = re.compile(r"\[state-node\] \d+ \d+ target target pid \d+ [0-9a-f]{16} (\S+)")
 JUMP = re.compile(r"\[jump\] frame (\d+)")
 REPLACED = re.compile(
     r"\[goal2c\] ([^:]+): (\d+) functions in C .*?, (\d+) stay.*?\((\d+) write pp\)"
@@ -178,6 +180,15 @@ def states(log: pathlib.Path) -> dict[int, str]:
     return {int(f): h for f, h, _, _ in STATE.findall(log.read_text(errors="replace"))}
 
 
+# The reference run: goalc's code, but with the library loaded and every object kept in goalc's
+# code (GOAL2C_OBJ_GOAL=all), so it has the same native suspend as mixed mode. Both runs zero the
+# dead part of the process stack when a thread resumes (GOAL2C_SCRUB_STACK): code that reads
+# uninitialized stack then reads zeros in both, not what other processes' C or goalc frames left.
+# --plain-reference turns both off (REFERENCE = {} and no scrub).
+REFERENCE: dict[str, str] = {}
+SCRUB: dict[str, str] = {}
+
+
 def run_pair(
     tag: str, env: dict[str, str], lib: bool, until_frames, timeout: float
 ) -> tuple[dict[str, pathlib.Path], float]:
@@ -188,10 +199,10 @@ def run_pair(
     runs = {"goalc": logs / f"{tag}-goalc.log", "mixed": logs / f"{tag}-mixed.log"}
     dumps = {n: {"GOAL2C_DUMP_PREFIX": f"{logs}/{tag}-{n}-"} for n in runs}
     procs = {
-        "goalc": start_gk(runs["goalc"], {**env, **dumps["goalc"]}),
+        "goalc": start_gk(runs["goalc"], {**env, **REFERENCE, **dumps["goalc"]}),
         "mixed": start_gk(
             runs["mixed"],
-            {**env, **dumps["mixed"], **({"GOAL2C_LIB": str(LIB)} if lib else {})},
+            {**env, **dumps["mixed"], **({"GOAL2C_LIB": str(LIB)} if lib else REFERENCE)},
         ),
     }
     start = time.monotonic()
@@ -324,21 +335,33 @@ def dma_detail(jump: str, env: dict[str, str], frame: int, twice: bool, timeout:
     print(f"  dma: {len(a)} and {len(b)} transfers, dumps {paths[0]} {paths[1]}")
 
 
-def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool, state: bool) -> bool:
-    common = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump}
+def check(
+    jump: str, seconds: float, timeout: float, replay: str, twice: bool, state: bool, tag: str = ""
+) -> bool:
+    """The two runs compared. Without a jump (jump ''), from boot: frames count from frame 0, and
+    the logs are named after tag (default: the replay's name)."""
+    tag = tag or jump or "boot-" + pathlib.Path(replay or "still").stem
+    common = {"GOAL2C_FINGERPRINT": "1", **SCRUB}
+    if jump:
+        common["GOAL2C_JUMP"] = jump
     if state:
         common["GOAL2C_STATE"] = "1"
     if replay:
         common["GOAL2C_REPLAY"] = str(pathlib.Path(replay).resolve())
     need = int(seconds * 60)
 
-    def enough(_name, log):
-        fps, at = frames(log)
-        return at is not None and len(fps) > at + need
+    def jump_frame(log):
+        return frames(log)[1] if jump else 0
 
-    runs, took = run_pair(jump, common, not twice, enough, timeout)
+    def enough(_name, log):
+        at = jump_frame(log)
+        return at is not None and len(frames(log)[0]) > at + need
+
+    runs, took = run_pair(tag, common, not twice, enough, timeout)
     ok = True
     (a, ja), (b, jb) = frames(runs["goalc"]), frames(runs["mixed"])
+    if not jump:
+        ja = jb = 0
     for name, log in runs.items():
         text = log.read_text(errors="replace")
         if FATAL.search(text):
@@ -363,8 +386,9 @@ def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool, s
     strict = sum(1 for i in range(n) if a[i][1] != b[i][1])
     after = n - ja
     print(
-        f"check: {len(a)} frames (goalc) and {len(b)} (mixed) in {took:.0f} s, jump to {jump} at "
-        f"frame {ja}, {n} compared ({after / 60:.1f} s of game time after the jump)"
+        f"check: {len(a)} frames (goalc) and {len(b)} (mixed) in {took:.0f} s, "
+        + (f"jump to {jump} at frame {ja}, " if jump else "from boot, ")
+        + f"{n} compared ({after / 60:.1f} s of game time after the jump)"
     )
     print(f"  frames whose strict hash (with fields the hardware ignores) differs: {strict}")
     if state:
@@ -376,14 +400,14 @@ def check(jump: str, seconds: float, timeout: float, replay: str, twice: bool, s
             ok = False
         elif sfirst is not None:
             print(f"check: FAIL, game state differs from frame {sfirst}")
-            state_detail(jump, common, [sfirst], twice, timeout)
+            state_detail(tag, common, [sfirst], twice, timeout)
             ok = False
         else:
             print(f"  game state: {len(common_frames)} frames, all equal")
     if first is not None:
         print(f"check: FAIL, frame {first} differs: goalc {a[first][0]}, mixed {b[first][0]}")
         print(f"  logs: {runs['goalc']} {runs['mixed']}")
-        dma_detail(jump, common, first, twice, timeout)
+        dma_detail(tag, common, first, twice, timeout)
         return False
     if after < need:
         print(f"check: FAIL, only {after} frames after the jump, {need} needed")
@@ -419,7 +443,7 @@ def bisect(jump: str, replay: str, seconds: float, state: bool, timeout: float) 
     ref_frames, _ = frames(ref)
     limit = len(ref_frames) - 1
     objs = sorted(p.stem for p in OUT.glob("*.c"))
-    env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump, "GOAL2C_LIB": str(LIB)}
+    env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": jump, "GOAL2C_LIB": str(LIB), **SCRUB}
     if state:
         env["GOAL2C_STATE"] = "1"
     if replay:
@@ -475,6 +499,97 @@ def bisect(jump: str, replay: str, seconds: float, state: bool, timeout: float) 
     return 0
 
 
+# The suite (--suite): a jump to one continue point of every level, compared for --seconds while
+# the pad script plays, places whose mechanics need progress first (zoomer, flut flut, bosses;
+# tasks and cells from jak-vita's grabar.sh), and the recorded play from boot.
+ZOOMER = {"GOAL2C_PROGRESS": "17,103,105", "GOAL2C_CELLS": "72"}
+SUITE_PLACES = [
+    "training-start",
+    "village1-hut",
+    "beach-start",
+    "jungle-start",
+    "jungle-tower",
+    "misty-start",
+    "firecanyon-start",
+    "village2-start",
+    "sunken-start",
+    "sunkenb-start",
+    "swamp-start",
+    "rolling-start",
+    "ogre-start",
+    "village3-start",
+    "snow-start",
+    "maincave-start",
+    "darkcave-start",
+    "robocave-start",
+    "lavatube-start",
+    "citadel-start",
+    "finalboss-start",
+]
+SUITE_MECHANICS = {
+    "misty-bike": ZOOMER,
+    "firecanyon-start": ZOOMER,
+    "lavatube-start": ZOOMER,
+    "ogre-race": ZOOMER,
+    "snow-flut-flut": {"GOAL2C_PROGRESS": "17,103,105"},
+    "finalboss-fight": {"GOAL2C_PROGRESS": "17,103,105", "GOAL2C_CELLS": "100"},
+}
+SUITE_REPLAYS = [ROOT / "vita/scripts/replays/jak-vita-route.txt"]
+
+
+def suite(args) -> int:
+    """Every check of the suite, --parallel at a time (each is two gk runs), each in its own
+    process of this script. Prints one line per check and the totals."""
+    jobs = []  # (name, command, env)
+    base = [sys.executable, __file__, "--steps", "check", "--seconds", str(args.seconds)]
+    base += ["--timeout", str(args.timeout)] + (["--no-state"] if args.no_state else [])
+    for place in SUITE_PLACES:
+        jobs.append((place, [*base, "--jump", place], {}))
+    for place, progress in SUITE_MECHANICS.items():
+        name = place + "+progress"
+        jobs.append((name, [*base, "--jump", place, "--tag", name], progress))
+    for replay in SUITE_REPLAYS:
+        cmd = [*base, "--jump", "", "--replay", str(replay), "--seconds", str(args.replay_seconds)]
+        jobs.append(("boot+" + replay.stem, cmd, {}))
+
+    def run(job):
+        name, cmd, extra = job
+        t = time.monotonic()
+        env = {**os.environ, **extra}
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env)
+        return name, r.returncode, r.stdout + r.stderr, time.monotonic() - t
+
+    start = time.monotonic()
+    failed, frames_total = [], 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.parallel) as pool:
+        for name, code, out, took in pool.map(run, jobs):
+            m = re.search(r"(\d+) compared \(([\d.]+) s of game time", out)
+            fns = re.search(r"mixed mode ran (\d+) functions in C from (\d+) objects", out)
+            state = re.search(r"game state: (\d+) frames, all equal", out)
+            frames_total += int(m.group(1)) if m else 0
+            ok = code == 0
+            print(
+                f"suite: {name:28} {'ok  ' if ok else 'FAIL'} "
+                f"{(m.group(1) + ' frames') if m else '':>12} "
+                f"{(m.group(2) + ' s after') if m else '':>13} "
+                f"{(fns.group(1) + ' fns in C') if fns else '':>14} "
+                f"{'state ok' if state else ('state off' if args.no_state else 'state -'):>9} "
+                f"{took:5.0f} s",
+                flush=True,
+            )
+            if not ok:
+                failed.append(name)
+                for line in out.splitlines():
+                    if "FAIL" in line or "crashed" in line or "frame " in line:
+                        print(f"    {line}")
+    total = time.monotonic() - start
+    print(
+        f"suite: {len(jobs) - len(failed)} of {len(jobs)} passed, {frames_total} frames compared, "
+        f"{total:.0f} s" + (f"; failed: {' '.join(failed)}" if failed else "")
+    )
+    return 1 if failed else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--objs", nargs="+", default=["engine/math"], help="folders or objects")
@@ -514,17 +629,47 @@ def main() -> int:
         action="store_true",
         help="find the object whose C makes the last check's run differ (others in goalc code)",
     )
+    ap.add_argument(
+        "--plain-reference",
+        action="store_true",
+        help="compare with goalc's code alone (GOAL's suspend), without stack scrubbing",
+    )
+    ap.add_argument(
+        "--suite",
+        action="store_true",
+        help="translate and build --objs, then run the level-jump and replay suite",
+    )
+    ap.add_argument("--parallel", type=int, default=2, help="suite checks at once")
+    ap.add_argument(
+        "--replay-seconds",
+        type=float,
+        default=180,
+        help="game time the suite compares for each recorded replay from boot",
+    )
+    ap.add_argument("--tag", default="", help="name of the check's logs (default: the place)")
     args = ap.parse_args()
+    if not args.plain_reference:
+        REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})
+        SCRUB["GOAL2C_SCRUB_STACK"] = "1"
     if args.bisect:
         return bisect(args.jump, args.replay, args.seconds, not args.no_state, args.timeout)
     if args.state_detail is not None:
-        env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": args.jump, "GOAL2C_STATE": "1"}
+        env = {"GOAL2C_FINGERPRINT": "1", "GOAL2C_JUMP": args.jump, "GOAL2C_STATE": "1", **SCRUB}
         if args.replay:
             env["GOAL2C_REPLAY"] = str(pathlib.Path(args.replay).resolve())
         sites = state_detail(args.jump, env, args.state_detail, args.twice, args.timeout)
         for (kind, off), n in sorted(sites.items(), key=lambda kv: -kv[1]):
             print(f"  site: {kind} +{off:#x} in {n} frames")
         return 0
+    if args.suite:
+        steps = [st for st in args.steps if st != "check"]
+        if "translate" in steps:
+            objs = objects(args.objs)
+            if not objs or not translate(objs, args.llvm):
+                return 1
+        if "lib" in steps and not build_lib(args.llvm):
+            return 1
+        return suite(args)
     if "translate" in args.steps:
         objs = objects(args.objs)
         if not objs:
@@ -535,7 +680,13 @@ def main() -> int:
     if "lib" in args.steps and not build_lib(args.llvm):
         return 1
     if "check" in args.steps and not check(
-        args.jump, args.seconds, args.timeout, args.replay, args.twice, not args.no_state
+        args.jump,
+        args.seconds,
+        args.timeout,
+        args.replay,
+        args.twice,
+        not args.no_state,
+        args.tag,
     ):
         return 1
     return 0
