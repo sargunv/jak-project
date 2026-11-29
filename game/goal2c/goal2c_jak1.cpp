@@ -22,8 +22,10 @@
  *   object being linked. The same for the addresses of lambdas (mov-fa).
  * - Functions without a symbol or method (lambdas: states, anonymous behaviors): their goalc code
  *   is patched in place with a jump to the C entry (if it's at least 20 bytes long).
- * - Functions that write pp (suspend, with-proc) stay in goalc code: jak-vita's native suspend,
- *   which makes room for C frames on a suspended stack, isn't ported to arm64 yet.
+ * - suspend: cpu-thread's thread-suspend and thread-resume are replaced with native ones that save
+ *   the whole stack and register context outside the process, so C frames survive a suspension
+ *   (see install_native_suspend). GOAL2C_SUSPEND_GOAL keeps GOAL's, and then the functions that
+ *   write pp (suspend, with-proc) stay in goalc code.
  * - C entry objects live outside GOAL's heaps, in the unused gap between the end of the global
  *   heap and the debug heap, so the heap matches an all-goalc run byte for byte and the DMA
  *   chains of both runs can be compared.
@@ -199,6 +201,120 @@ g2c_call_goal_q:
   ldp x29, x30, [sp], #16
   ret
 )");
+
+// Native suspend and resume (see install_native_suspend). cpu-thread fields, from the thread's
+// GOAL address t: process t+4, pc t+20, sp t+24, stack-top t+28, stack-size t+32, rreg[7] t+36,
+// freg[8] t+92, stack (save area) t+124.
+extern "C" {
+void g2c_native_suspend() asm("g2c_native_suspend");
+void g2c_native_resume() asm("g2c_native_resume");
+// C++ halves: copy the stack out (returns the kernel's host sp) and back (returns 1 if a saved
+// stack was restored, 0 for a thread that starts at pc)
+u64 g2c_suspend_save(u64 thread, u64 sp, u64 pc) asm("g2c_suspend_save");
+u64 g2c_resume_restore(u64 thread, u64 kernel_sp) asm("g2c_resume_restore");
+}
+
+asm(R"(
+  // thread-suspend: x20 = thread, lr = where to resume (GOAL memory: GOAL code or the C -> GOAL
+  // pad). The whole AAPCS64 callee-saved context goes on the process stack, which is then copied
+  // out, so C frames on it survive; then back to the kernel as GOAL's suspend does.
+  .text
+  .p2align 2
+  .globl g2c_native_suspend
+g2c_native_suspend:
+  stp x29, x30, [sp, #-16]!
+  stp x27, x28, [sp, #-16]!
+  stp x25, x26, [sp, #-16]!
+  stp x23, x24, [sp, #-16]!
+  stp x19, x22, [sp, #-16]!
+  stp d14, d15, [sp, #-16]!
+  stp d12, d13, [sp, #-16]!
+  stp d10, d11, [sp, #-16]!
+  stp d8, d9, [sp, #-16]!
+  mov x0, x20
+  mov x1, sp
+  sub x2, x30, x27
+  bl g2c_suspend_save
+  mov sp, x0
+  mov x20, #0
+  ldr x26, [sp], #16
+  ldr x25, [sp], #16
+  ldr x24, [sp], #16
+  ldr x23, [sp], #16
+  ldr x19, [sp], #16
+  ldr x30, [sp], #16
+  ret
+
+  // thread-resume: x0 = thread, called by the kernel. Saves the kernel context in GOAL's layout
+  // (so return-from-thread works too) with a return address into this function, which then
+  // restores what GOAL's layout leaves out (x27, x28, fp, d8-d15).
+  .p2align 2
+  .globl g2c_native_resume
+g2c_native_resume:
+  stp x29, x30, [sp, #-16]!
+  stp x27, x28, [sp, #-16]!
+  stp d14, d15, [sp, #-16]!
+  stp d12, d13, [sp, #-16]!
+  stp d10, d11, [sp, #-16]!
+  stp d8, d9, [sp, #-16]!
+  adr x9, 2f
+  str x9, [sp, #-16]!
+  str x19, [sp, #-16]!
+  str x23, [sp, #-16]!
+  str x24, [sp, #-16]!
+  str x25, [sp, #-16]!
+  str x26, [sp, #-16]!
+  mov x20, x0
+  mov x1, sp
+  bl g2c_resume_restore
+  add x11, x22, x20
+  ldr w10, [x11, #24]
+  add x10, x10, x22
+  mov sp, x10
+  cbz x0, 1f
+  // a stack saved by g2c_native_suspend: pop its context and return to its caller
+  ldp d8, d9, [sp], #16
+  ldp d10, d11, [sp], #16
+  ldp d12, d13, [sp], #16
+  ldp d14, d15, [sp], #16
+  ldp x19, x22, [sp], #16
+  ldp x23, x24, [sp], #16
+  ldp x25, x26, [sp], #16
+  ldp x27, x28, [sp], #16
+  ldp x29, x30, [sp], #16
+  ldr w20, [x11, #4]
+  ret
+1:
+  // a thread that starts (set-to-run): as GOAL's thread-resume
+  ldur x19, [x11, #36]
+  ldur x23, [x11, #44]
+  ldur x24, [x11, #52]
+  ldur x25, [x11, #60]
+  ldur x26, [x11, #68]
+  ldr s8, [x11, #92]
+  ldr s9, [x11, #96]
+  ldr s10, [x11, #100]
+  ldr s11, [x11, #104]
+  ldr s12, [x11, #108]
+  ldr s13, [x11, #112]
+  ldr s14, [x11, #116]
+  ldr s15, [x11, #120]
+  ldur x4, [x11, #76]
+  ldur x5, [x11, #84]
+  ldr w9, [x11, #20]
+  add x9, x9, x27
+  ldr w20, [x11, #4]
+  br x9
+2:
+  // back in the kernel (suspend, return-from-thread): GOAL's layout is popped
+  ldp d8, d9, [sp], #16
+  ldp d10, d11, [sp], #16
+  ldp d12, d13, [sp], #16
+  ldp d14, d15, [sp], #16
+  ldp x27, x28, [sp], #16
+  ldp x29, x30, [sp], #16
+  ret
+)");
 #endif
 
 namespace jak1 {
@@ -311,7 +427,20 @@ u32 host_static(const char* obj, int seg, int off) {
   return g_cur_ofh->code_infos[seg].offset + (u32)off;
 }
 
+// With the native suspend, the KERNEL_DEBUG check of the suspend macro (gkernel-h.gc: "ERROR:
+// suspend called without enough stack", when the stack used doesn't fit the 256-byte save area)
+// doesn't apply: the stack is saved elsewhere, and C frames are bigger. C code skips that format.
+u32 g_format_fn = 0;
+bool g_suspend_native = false;
+constexpr char kSuspendStackMsg[] = "ERROR: suspend called without enough stack";
+
 u64 host_call(u32 fn, int nargs, const u64* args) {
+  if (fn == g_format_fn && g_suspend_native && nargs >= 2 && (u32)args[1]) {
+    const char* str = Ptr<String>((u32)args[1])->data();
+    if (strncmp(str, kSuspendStackMsg, sizeof(kSuspendStackMsg) - 1) == 0) {
+      return 0;
+    }
+  }
   u64 a8[8] = {0, 0, 0, 0, 0, 0, 0, 0};
   for (int i = 0; i < nargs && i < 8; i++) {
     a8[i] = args[i];
@@ -528,8 +657,8 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       skipped++;
       continue;
     }
-    if (e->flags & G2C_FN_WRITES_PP) {
-      kept_pp++;  // suspend / with-proc: needs the native suspend, not ported to arm64 yet
+    if ((e->flags & G2C_FN_WRITES_PP) && !g_suspend_native) {
+      kept_pp++;  // suspend / with-proc: needs the native suspend
       continue;
     }
     if (e->seg == DEBUG_SEGMENT && ofh->code_infos[DEBUG_SEGMENT].size == 0) {
@@ -586,6 +715,129 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       obj, replaced, patched, skipped + kept_pp, kept_pp);
 }
 
+/*!
+ * Native suspend. GOAL's thread-suspend copies the process's used stack ([sp, stack-top), on
+ * *dram-stack*) to the cpu-thread's 256-byte save area (PROCESS_STACK_SAVE_SIZE), and restores
+ * only GOAL's callee-saved registers. C frames don't fit there, and C needs all of AAPCS64's
+ * callee-saved registers back. So cpu-thread's thread-suspend and thread-resume (methods 10 and
+ * 11) become g2c_native_suspend / g2c_native_resume: the same model (every process runs on the
+ * same stack; suspending copies the used part out, resuming copies it back to the SAME address,
+ * so pointers into the stack from C frames stay valid), but the copy goes to a host buffer
+ * without a size limit, and the whole register context is saved on the stack before the copy.
+ * - The thread's save area holds {magic, id, cookie}, which moves with the process if it's
+ *   relocated. The cookie (unique per suspension) keeps a stale area from matching a live
+ *   buffer that reused the id.
+ * - As GOAL's suspend, a copy lasts until the thread's next suspension or the process's death:
+ *   a thread can be resumed twice without suspending in between.
+ * - A process that dies suspended is never resumed: deactivate (process method 10) goes
+ *   through deactivate_hook, which frees its buffer.
+ * Only with the goal2c library loaded (runs of goalc's code alone keep GOAL's).
+ * GOAL2C_SUSPEND_GOAL=1 keeps GOAL's, and with it the functions that write pp stay in goalc's code.
+ */
+constexpr u32 kSuspendMagic = 0x53433247;  // "G2CS"
+struct SuspendBuf {
+  u32 cookie = 0;    // 0 = free
+  u32 pid = 0;       // pid of the owner process (a relocated process keeps its pid)
+  u32 restored = 0;  // times restored
+  std::vector<u8> data;
+};
+u64 g_susp_double_resume = 0;
+std::vector<SuspendBuf> g_susp;
+std::vector<u32> g_susp_free;
+u32 g_susp_cookie = 0;
+u32 g_susp_live = 0, g_susp_live_max = 0;
+size_t g_susp_bytes_max = 0;
+u64 g_susp_count = 0;
+u32 g_sym_kernel_sp = 0, g_sym_suspended = 0, g_sym_running = 0;
+u32 g_deactivate_orig = 0;
+
+template <typename T>
+T& goal_field(u32 obj, u32 off) {
+  return *(T*)(g_ee_main_mem + obj + off);
+}
+
+void susp_free(u32 id) {
+  g_susp[id].cookie = 0;
+  g_susp[id].data.clear();  // keeps the capacity
+  g_susp_free.push_back(id);
+  g_susp_live--;
+}
+
+//! pid of the thread's process (process pid: field offset 40 -> p + 36)
+u32 thread_pid(u32 thread) {
+  u32 proc = goal_field<u32>(thread, 4);
+  return proc ? goal_field<u32>(proc, 36) : 0;
+}
+
+//! The buffer of the thread's last suspension, if its area points to a live one of this process.
+int susp_lookup(u32 thread) {
+  u32 magic = goal_field<u32>(thread, 124), id = goal_field<u32>(thread, 128),
+      cookie = goal_field<u32>(thread, 132);
+  if (magic != kSuspendMagic || id >= g_susp.size() || g_susp[id].cookie == 0 ||
+      g_susp[id].cookie != cookie || g_susp[id].pid != thread_pid(thread)) {
+    return -1;
+  }
+  return (int)id;
+}
+
+u64 deactivate_hook(u64 proc) {
+  u32 p = (u32)proc;
+  u32 thread = p ? goal_field<u32>(p, 40) : 0;  // main-thread
+  if (thread) {
+    int id = susp_lookup(thread);
+    if (id >= 0) {
+      susp_free((u32)id);
+      goal_field<u32>(thread, 124) = 0;
+    }
+  }
+  // deactivate of the current process doesn't return (it jumps to return-from-thread-dead)
+  return host_call(g_deactivate_orig, 1, &proc);
+}
+
+//! A GOAL function object whose code is  movz/movk x16, target ; br x16  (into host asm).
+u32 make_jmp_entry(void* target) {
+  u32 slot = g_entry_next;
+  g_entry_next += kEntrySlot;
+  memset(Ptr<u8>(slot).c(), 0, kEntrySlot);
+  *Ptr<u32>(slot + 16).c() = *(s7 + FIX_SYM_FUNCTION_TYPE);
+  auto mem = Ptr<u8>(slot + 20);
+  int off = emit_arm64_mov64(mem.c(), 16, (u64)target);
+  put_u32(mem.c(), &off, kBrX16);
+  flush_icache_goal(mem.offset, off);
+  return mem.offset;
+}
+
+//! After gkernel links (cpu-thread, process and their methods exist).
+void install_native_suspend() {
+  g_susp.clear();
+  g_susp_free.clear();
+  g_susp_live = g_susp_live_max = 0;
+  g_susp_bytes_max = 0;
+  g_susp_count = 0;
+  g_suspend_native = false;
+  g_format_fn = 0;
+  if (std::getenv("GOAL2C_SUSPEND_GOAL")) {
+    lg::info("[goal2c] suspend: GOAL's (GOAL2C_SUSPEND_GOAL)");
+    return;
+  }
+  u32 cpu_thread = symbol_value("cpu-thread");
+  u32 process = symbol_value("process");
+  g_sym_kernel_sp = jak1::find_symbol_from_c("*kernel-sp*").offset;
+  g_sym_suspended = jak1::find_symbol_from_c("suspended").offset;
+  g_sym_running = jak1::find_symbol_from_c("running").offset;
+  if (!cpu_thread || !process || !g_sym_kernel_sp || !g_sym_suspended || !g_sym_running) {
+    lg::error("[goal2c] native suspend: kernel types or symbols are missing; keeping GOAL's");
+    return;
+  }
+  jak1::method_set(cpu_thread, 10, make_jmp_entry((void*)g2c_native_suspend));
+  jak1::method_set(cpu_thread, 11, make_jmp_entry((void*)g2c_native_resume));
+  g_deactivate_orig = Ptr<jak1::Type>(process)->get_method(10).offset;
+  jak1::method_set(process, 10, make_c_entry((void*)deactivate_hook, Entry::ARGS));
+  g_suspend_native = true;
+  g_format_fn = symbol_value("format");
+  lg::info("[goal2c] native suspend installed (stacks saved outside the heap)");
+}
+
 #endif  // GOAL2C_MIXED_SUPPORTED
 
 }  // namespace
@@ -615,6 +867,9 @@ void after_link_jak1(const char* object_name, ObjectFileHeader* ofh) {
     reset_entry_zone();
   }
   if (!g_files.empty()) {
+    if (obj == "gkernel") {
+      install_native_suspend();
+    }
     replace_functions(obj, ofh);
   }
 #else
@@ -1222,3 +1477,80 @@ void frame_fingerprint(u32 chain) {
 }
 
 }  // namespace goal2c_runtime
+
+#ifdef GOAL2C_MIXED_SUPPORTED
+extern "C" u64 g2c_suspend_save(u64 thread64, u64 sp_host, u64 pc) {
+  using namespace goal2c_runtime;
+  u32 thread = (u32)thread64;
+  u32 sp = (u32)(sp_host - (u64)g_ee_main_mem);
+  u32 top = goal_field<u32>(thread, 28);
+  if (top < sp || top - sp > 0x100000 || goal_field<s32>(thread, 32) < 12) {
+    lg::die("[goal2c] native suspend: thread 0x{:x} with sp 0x{:x} and stack-top 0x{:x}", thread,
+            sp, top);
+  }
+  goal_field<u32>(thread, 20) = (u32)pc;
+  goal_field<u32>(thread, 24) = sp;
+  // free the buffer of this thread's previous suspension
+  if (int prev = susp_lookup(thread); prev >= 0) {
+    susp_free((u32)prev);
+  }
+  u32 id;
+  if (!g_susp_free.empty()) {
+    id = g_susp_free.back();
+    g_susp_free.pop_back();
+  } else {
+    id = (u32)g_susp.size();
+    g_susp.emplace_back();
+  }
+  if (++g_susp_cookie == 0) {
+    g_susp_cookie = 1;
+  }
+  auto& b = g_susp[id];
+  b.cookie = g_susp_cookie;
+  b.pid = thread_pid(thread);
+  b.restored = 0;
+  b.data.assign(g_ee_main_mem + sp, g_ee_main_mem + top);
+  goal_field<u32>(thread, 124) = kSuspendMagic;
+  goal_field<u32>(thread, 128) = id;
+  goal_field<u32>(thread, 132) = b.cookie;
+  g_susp_live++;
+  g_susp_count++;
+  g_susp_live_max = std::max(g_susp_live_max, g_susp_live);
+  g_susp_bytes_max = std::max(g_susp_bytes_max, b.data.size());
+  if ((g_susp_count & 0x3ffff) == 0) {
+    lg::info("[goal2c] native suspend: {} suspensions, {} live (max {}), largest stack {} bytes",
+             g_susp_count, g_susp_live, g_susp_live_max, g_susp_bytes_max);
+  }
+  goal_field<u32>(goal_field<u32>(thread, 4), 32) = g_sym_suspended;  // process status
+  return (u64)g_ee_main_mem + *Ptr<u32>(g_sym_kernel_sp).c();
+}
+
+extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
+  using namespace goal2c_runtime;
+  u32 thread = (u32)thread64;
+  *Ptr<u32>(g_sym_kernel_sp).c() = (u32)(kernel_sp - (u64)g_ee_main_mem);
+  u32 sp = goal_field<u32>(thread, 24);
+  u32 top = goal_field<u32>(thread, 28);
+  u64 restored = 0;
+  if (sp < top) {
+    restored = 1;
+    int id = susp_lookup(thread);
+    if (id < 0 || g_susp[id].data.size() != top - sp) {
+      lg::die(
+          "[goal2c] native resume: thread 0x{:x} (sp 0x{:x}, stack-top 0x{:x}) has no valid "
+          "saved stack (area magic {:x} id {} cookie {})",
+          thread, sp, top, goal_field<u32>(thread, 124), goal_field<u32>(thread, 128),
+          goal_field<u32>(thread, 132));
+    }
+    memcpy(g_ee_main_mem + sp, g_susp[id].data.data(), top - sp);
+    if (g_susp[id].restored++ > 0 && g_susp_double_resume++ < 20) {
+      lg::warn("[goal2c] native resume: thread 0x{:x} resumes again from the same suspension",
+               thread);
+    }
+  }
+  u32 proc = goal_field<u32>(thread, 4);
+  goal_field<u32>(proc, 44) = thread;         // top-thread
+  goal_field<u32>(proc, 32) = g_sym_running;  // status
+  return restored;
+}
+#endif

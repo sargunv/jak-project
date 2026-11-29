@@ -194,10 +194,18 @@ How mixed mode works on arm64 (`game/goal2c/goal2c_jak1.cpp`):
   bits.
 - Functions with a symbol or a method are replaced there. Lambdas (states,
   behaviors) are patched in place with a jump to their C entry.
-- Functions that write pp (`suspend`, `with-proc`) stay in goalc's code for now.
-  jak-vita runs them in C with a native `thread-suspend` that saves the stack
-  outside the process (C frames don't fit the 256-byte save area); that isn't
-  ported to arm64 yet.
+- Functions that write pp (`suspend`, `with-proc`) run in C too, with jak-vita's
+  native suspend, ported to arm64: `thread-suspend` and `thread-resume` of
+  `cpu-thread` are replaced. GOAL's copy the used process stack to a 256-byte
+  save area and restore only GOAL's callee-saved registers; C frames don't fit
+  there, and C needs all of AAPCS64's callee-saved registers. The native ones
+  push the whole context on the process stack and copy the stack to a host
+  buffer (no size limit), and copy it back to the same address on resume. The
+  kernel's context is pushed in GOAL's layout, so `return-from-thread` still
+  works, with a return into the resume stub, which restores the rest (`x27`,
+  `x28`, `fp`, `d8`-`d15`). A process that dies suspended frees its buffer
+  through a hook on `deactivate`. `GOAL2C_SUSPEND_GOAL=1` keeps GOAL's, and
+  those functions in goalc's code.
 
 The C follows the edge cases of goalc's arm64 backend when built with
 `G2C_SEM_ARM64`, which `build_pc_lib.py` sets on arm64: float compares with NaN,

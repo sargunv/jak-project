@@ -18,7 +18,7 @@ come after Jak 1.
   `mise run desktop:smoke` boots Jak 1 without a display and starts play at a
   continue point in each of 13 levels, unattended.
 - goal2c, jak-vita's GOAL to C backend, is in goalc. On the desktop, Jak 1 runs
-  in mixed mode with engine/math, geometry, collide and camera in C (759
+  in mixed mode with engine/math, geometry, collide and camera in C (788
   functions), and every frame matches goalc's code over a minute of play after a
   level jump.
 - Nothing of the game runs on the Vita yet.
@@ -83,9 +83,11 @@ Ahead-of-time backend (goal2c, from jak-vita):
       and engine/camera (62 objects, 1063 functions) in C, frames identical to
       goalc's code at `beach-start`, `village1-hut`, `misty-start` and
       `training-start`.
-- [ ] Functions that write pp (30 of those 1063: `suspend`, `with-proc`) in C:
-      port jak-vita's native `thread-suspend` (stack saved outside the process)
-      to arm64.
+- [x] Functions that write pp (`suspend`, `with-proc`) in C, with jak-vita's
+      native suspend ported to arm64: the stack and the whole AAPCS64 context
+      saved outside the process. In the runs below, 262144 suspensions in the
+      first 30 s or so, up to 162 suspended at once, stacks up to 1984 bytes
+      (GOAL's save area is 256).
 - [ ] The rest of Jak 1. jak-vita has 9637 of 9648 functions in C on x86-64,
       validated batch by batch with recorded play.
 - [x] jak-vita's case tests in goalc-test (`Goal2C*`, 28 tests, about 8 s):
@@ -186,19 +188,23 @@ Each frame's DMA chain is hashed, masking fields the hardware ignores.
 | C code                          | Functions in C | Place            | Frames compared | Differ |
 | ------------------------------- | -------------: | ---------------- | --------------: | -----: |
 | engine/math                     |            272 | `beach-start`    |            4486 |      0 |
-| math, geometry, collide, camera |            759 | `misty-start`    |            4577 |      0 |
-| math, geometry, collide, camera |            759 | `beach-start`    |            4521 |      0 |
-| math, geometry, collide, camera |            759 | `village1-hut`   |            4622 |      0 |
-| math, geometry, collide, camera |            759 | `training-start` |            4366 |      0 |
+| math, geometry, collide, camera |            788 | `misty-start`    |            4336 |      0 |
+| math, geometry, collide, camera |            788 | `beach-start`    |            4485 |      0 |
+| math, geometry, collide, camera |            788 | `village1-hut`   |            4243 |      0 |
+| math, geometry, collide, camera |            788 | `training-start` |            4538 |      0 |
 
 Functions in C count the ones loaded: functions in the debug segment (inspect
 methods, `defun-debug`) only load with `-debug`, which the check doesn't use,
-and the 30 that write pp stay in goalc's code. A run takes 12 to 14 s (the game
-runs about 6 times faster than real time without a display). The check does
+and the rest are in C (with the native suspend). A run takes 12 to 14 s (the
+game runs about 6 times faster than real time without a display). The check does
 catch a wrong translation: with `g2c_qf_mul` swapped for `g2c_qf_add` in
 matrix.c, frame 1 differs. Built with goalc's x86 edge cases instead
 (`--sem x86`), engine/math still matches, so the check doesn't exercise those
 edge cases yet. Those two were measured standing still, before the pad script.
+Flipping every float multiply to an add in the 30 functions that write pp
+(mostly camera state code) changed no frame at `misty-start`, though a trap
+there shows the code runs: what the check sees depends on what the jump and the
+route exercise, and a still camera doesn't interpolate.
 
 The strict hash also covers fields the hardware ignores (the 4th word of STQ,
 dead stacks), which the original code leaves uninitialized. In mixed mode it
