@@ -51,9 +51,10 @@ come after Jak 1.
    mode under the suite, then in a Vita3K kernel test app.
 3. Recorded play for the mechanics. The pad script doesn't get Jak onto the
    zoomer or the flut flut, and doesn't fight the bosses; the suite's progress
-   places only load those levels with their tasks closed. Recording needs a
-   window: jak-vita's `game_display()` changes in `kmachine.cpp` for
-   `GOAL2C_RECORD`, and a player.
+   places only load those levels with their tasks closed. Recording with a
+   window works now (in deterministic mode the game sees no display, as in
+   jak-vita, so a recording replays the same headless); it needs a player
+   (README, "Recording play").
 4. Decide on `draw-bones`' blerc weights: jak-vita zeroes them in `bones.gc`,
    which would let the DMA hash check them too.
 5. Once the backend is chosen, phase 2's 32-bit values, in the IR if LLVM wins.
