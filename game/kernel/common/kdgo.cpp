@@ -1,6 +1,7 @@
 #include "kdgo.h"
 
 #include <cstring>
+#include <thread>
 
 #include "common/log/log.h"
 
@@ -10,6 +11,7 @@
 #include "game/common/player_rpc_types.h"
 #include "game/common/ramdisk_rpc_types.h"
 #include "game/common/str_rpc_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/Ptr.h"
 #include "game/kernel/common/kprint.h"
 #include "game/sce/sif_ee.h"
@@ -64,6 +66,10 @@ u64 RpcCall_wrapper(void* _args) {
   auto send_size = args->get_as<s32>(4);
   auto recv_buff = args->get_as<u64>(5);
   auto recv_size = args->get_as<s32>(6);
+  // goal2c deterministic mode: the sound info the game sees comes from these commands
+  if (rpcChannel == PLAY_RPC_CHANNEL && g_game_version == GameVersion::Jak1) {
+    goal2c_runtime::det_play_rpc(Ptr<u8>(send_buff).c(), send_size);
+  }
   return sceSifCallRpc(&cd[rpcChannel], fno, async, Ptr<u8>(send_buff).c(), send_size,
                        Ptr<u8>(recv_buff).c(), recv_size, nullptr, nullptr);
 }
@@ -72,6 +78,15 @@ u64 RpcCall_wrapper(void* _args) {
  * Check if the given RPC is busy, by channel.
  */
 u32 RpcBusy(s32 channel) {
+  // goal2c deterministic mode (GOAL2C_FINGERPRINT, GOAL2C_RECORD): wait for the IOP instead of
+  // going on, so each load finishes on the same frame in every run.
+  static const bool deterministic = goal2c_runtime::deterministic_mode();
+  if (deterministic) {
+    while (sceSifCheckStatRpc(&cd[channel].rpcd)) {
+      std::this_thread::yield();
+    }
+    return 0;
+  }
   return sceSifCheckStatRpc(&cd[channel].rpcd);
 }
 

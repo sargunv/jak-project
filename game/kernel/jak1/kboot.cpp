@@ -17,6 +17,7 @@
 #include "common/util/Timer.h"
 
 #include "game/common/game_common_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/klisten.h"
 #include "game/kernel/common/kprint.h"
 #include "game/kernel/common/kscheme.h"
@@ -115,6 +116,7 @@ void KernelCheckAndDispatch() {
       ProcessListenerMessage(new_message);
     }
 
+    goal2c_runtime::before_kernel_dispatch();  // GOAL2C_JUMP (off by default)
     // remember the old listener function
     auto old_listener = ListenerFunction->value;
     // dispatch the kernel

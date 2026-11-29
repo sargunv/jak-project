@@ -1,0 +1,65 @@
+#pragma once
+
+/*!
+ * @file goal2c_jak1.h
+ * goal2c mixed mode for Jak 1 in the desktop runtime, and the deterministic runs that check it.
+ * From jak-vita (https://github.com/Diegoio68/jak-vita, ISC), by Diego and contributors; ported
+ * to arm64 in this fork.
+ *
+ * Everything here is off unless an environment variable turns it on:
+ *
+ * - GOAL2C_LIB=<library>: a library built by goalc/c_backend/tools/build_pc_lib.py. After an
+ *   object is linked and its top level has run, its functions and methods are replaced with
+ *   their C translation from the library. The rest of the game stays in goalc's code; calls
+ *   between the two go through trampolines. An object whose segments differ from the one that
+ *   was translated stays in goalc's code.
+ * - GOAL2C_FINGERPRINT=1: deterministic mode (virtual clock, synchronous IOP loads, sound info
+ *   computed on the EE) and a hash of each frame's DMA chain in the log:
+ *   "[fingerprint] <frame> <hash> strict <hash> ...". Two runs that compute the same frames
+ *   log the same hashes.
+ * - GOAL2C_JUMP=<continue point> (with GOAL2C_FINGERPRINT): GOAL2C_JUMP_FRAME frames (600) after
+ *   *target* exists, start play there, as the REPL's (start 'play (get-continue-by-name ...)).
+ * - GOAL2C_REPLAY=<script> / GOAL2C_RECORD=<file>: pad 0 from a script, or recorded to one.
+ *
+ * Mixed mode exists on arm64 (macOS and Linux). jak-vita's x86-64 Linux trampolines aren't
+ * ported yet; there GOAL2C_LIB is ignored with a warning.
+ */
+
+struct ObjectFileHeader;
+
+namespace goal2c_runtime {
+
+//! Call right after running the top level of a Jak 1 v3 object.
+void after_link_jak1(const char* object_name, ObjectFileHeader* ofh);
+
+//! Functions of that object replaced with C in its last link (for tests).
+int replaced_functions(const char* object_name);
+
+//! With GOAL2C_FINGERPRINT, hashes the DMA chain the game sends to the renderer and logs it.
+//! Called from send_gfx_dma_chain. The chain holds the geometry, camera matrices, colors... of
+//! everything drawn: if anything computes differently, it changes.
+void frame_fingerprint(unsigned int chain);
+
+//! In deterministic mode, a virtual clock for __read-ee-timer (300 MHz): exactly 1/60 s per
+//! frame, and a little on each read. Returns false when deterministic mode is off.
+bool virtual_ee_timer(unsigned long long* ticks);
+
+//! GOAL2C_REPLAY / GOAL2C_RECORD: replaces (or records) pad 0's data for this frame. Script
+//! frames count from when *target* exists, so every run gets the same input on the same frame.
+void scripted_pad(unsigned long long cpad_info);
+
+//! Deterministic mode (GOAL2C_FINGERPRINT or GOAL2C_RECORD): virtual 1/60 s clock per frame,
+//! and IOP loads that finish in the frame they're checked.
+bool deterministic_mode();
+
+//! GOAL2C_JUMP: called by the kernel before each dispatch.
+void before_kernel_dispatch();
+
+//! Deterministic sound (det_sound_jak1.cpp): in deterministic mode *sound-iop-info* (strpos...)
+//! is computed on the EE from the game's stream commands (RPC channel 5), not by the IOP.
+bool det_sound_on();
+void det_play_rpc(const void* send, int size);
+void det_sound_frame();
+void det_sound_reset();
+
+}  // namespace goal2c_runtime

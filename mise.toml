@@ -77,6 +77,15 @@ description = "Boot Jak 1 without a display and start play at continue points ov
 usage = 'arg "[place]..." default="training-start" help="Continue points, from level-info.gc"'
 run = 'python3 vita/scripts/desktop-smoke.py ${usage_place}'
 
+[tasks."desktop:goal2c"]
+description = "Translate Jak 1 files to C with goal2c and compare them with goalc's code in the game"
+usage = '''
+arg "[objs]..." default="engine/math" help="Folders or objects from goal_src/jak1/build/all_objs.json"
+flag "--jump <place>" default="beach-start" help="Continue point to compare at"
+flag "--seconds <seconds>" default="60" help="Game time to compare after the jump"
+'''
+run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}"'
+
 # ---- android -----------------------------------------------------------------
 
 [tasks."android:native"]

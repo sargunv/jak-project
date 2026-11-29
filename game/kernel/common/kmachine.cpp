@@ -11,6 +11,7 @@
 #include "common/util/string_util.h"
 
 #include "game/external/discord.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
 #include "game/graphics/screenshot.h"
@@ -159,6 +160,14 @@ u64 CPadOpen(u64 cpad_info, s32 pad_number) {
  */
 u64 CPadGetData(u64 cpad_info) {
   using namespace ee;
+  struct ScriptedPad {  // goal2c: GOAL2C_REPLAY / GOAL2C_RECORD, after the pad is read
+    u64 info;
+    ~ScriptedPad() {
+      if (g_game_version == GameVersion::Jak1) {
+        goal2c_runtime::scripted_pad(info);
+      }
+    }
+  } scripted_pad{cpad_info};
   auto cpad = Ptr<CPadInfo>(cpad_info).c();
   auto pad_state = scePadGetState(cpad->number, 0);
   if (pad_state == scePadStateDiscon) {
@@ -477,6 +486,10 @@ u64 pc_filter_debug_string(u32 str_ptr, u32 dist_ptr) {
 CommonPCPortFunctionWrappers g_pc_port_funcs;
 
 u64 read_ee_timer() {
+  unsigned long long vticks;
+  if (g_game_version == GameVersion::Jak1 && goal2c_runtime::virtual_ee_timer(&vticks)) {
+    return vticks;  // goal2c deterministic mode: virtual clock
+  }
   u64 ns = ee_clock_timer.getNs();
   return (ns * 3) / 10;
 }
@@ -486,6 +499,9 @@ void pc_memmove(u32 dst, u32 src, u32 size) {
 }
 
 void send_gfx_dma_chain(u32 /*bank*/, u32 chain) {
+  if (g_game_version == GameVersion::Jak1) {
+    goal2c_runtime::frame_fingerprint(chain);  // only does something with GOAL2C_FINGERPRINT
+  }
   if (Gfx::GetCurrentRenderer()) {
     Gfx::GetCurrentRenderer()->send_chain(g_ee_main_mem, chain);
   }

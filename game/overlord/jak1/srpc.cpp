@@ -13,6 +13,7 @@
 #include "game/common/game_common_types.h"
 #include "game/common/loader_rpc_types.h"
 #include "game/common/player_rpc_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/gfx.h"
 #include "game/overlord/common/iso.h"
 #include "game/overlord/common/sbank.h"
@@ -477,6 +478,12 @@ s32 VBlank_Handler(void*) {
   //  }
   //  dmaid = 0;
   //}
+
+  // goal2c deterministic mode: the EE computes this info (game/goal2c/det_sound_jak1.cpp), since
+  // here it depends on real time
+  if (goal2c_runtime::det_sound_on()) {
+    return 1;
+  }
 
   info.frame = gFrameNum;
   info.strpos = GetVAGStreamPos();
