@@ -1,5 +1,6 @@
 #include "Tie3.h"
 
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "common/global_profiler/GlobalProfiler.h"
 #include "common/log/log.h"
 #include "common/util/Assert.h"
@@ -220,6 +221,9 @@ bool Tie3::try_loading_level(const std::string& level, SharedRenderState* render
   // make sure we have the level data.
   Timer tfrag3_setup_timer;
   auto lev_data = render_state->loader->get_tfrag3_level(level);
+  if (lev_data && render_state->capture) {
+    render_state->capture->note_level(level);
+  }
 
   if (!lev_data) {
     // not loaded

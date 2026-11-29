@@ -57,6 +57,9 @@ int main(int argc, char** argv) {
                  "Times to draw the capture before the screenshot, for effects that use the "
                  "previous frame");
   app.add_option("--proj-path", project_path, "The jak-project folder");
+  std::vector<std::string> levels;
+  app.add_option("--levels", levels,
+                 "Load only these of the capture's levels (default: the ones it looked up)");
   CLI11_PARSE(app, argc, argv);
 
   lg::initialize();
@@ -108,6 +111,9 @@ int main(int argc, char** argv) {
       level_count(version));
   OpenGLRenderer renderer(texture_pool, loader, version);
 
+  if (!levels.empty()) {
+    capture.used_levels = levels;
+  }
   FrameReplay replay(std::move(capture));
   replay.prepare(*loader, *texture_pool);
 

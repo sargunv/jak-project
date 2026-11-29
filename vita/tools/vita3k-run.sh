@@ -3,6 +3,7 @@
 #
 #   vita3k-run.sh <vpk> [--out DIR] [--timeout SECONDS] [--log UX0_PATH]...
 #                       [--screenshot-at SECONDS]... [--screenshot-frames N,N...]
+#                       [--config 'key: value']...
 #
 # Vita3K runs with its SDL frontend, which quits when the app exits. If the app is still running
 # after --timeout seconds (default 60), Vita3K is stopped. Then DIR (default
@@ -19,7 +20,8 @@
 #
 # Vita3K keeps its state in $VITA3K_HOME/home (through CFFIXED_USER_HOME, which macOS honors for
 # the home folder), so it never touches a Vita3K you use yourself. The memory card is
-# $VITA3K_HOME/home/Library/Application Support/Vita3K/Vita3K/fs/ux0.
+# $VITA3K_HOME/home/Library/Application Support/Vita3K/Vita3K/fs/ux0. OG_VITA3K_STATE names another
+# folder instead, for two runs at once.
 #
 # Exits 0 when the app exited with code 0 by itself, wrote every --log file and every screenshot
 # asked for while it ran was saved.
@@ -38,6 +40,7 @@ out=
 timeout=60
 logs=()
 shots_at=()
+configs=()
 shot_frames=
 while (($#)); do
   case $1 in
@@ -46,6 +49,7 @@ while (($#)); do
     --log) logs+=("$2"); shift 2 ;;
     --screenshot-at) shots_at+=("$2"); shift 2 ;;
     --screenshot-frames) shot_frames=$2; shift 2 ;;
+    --config) configs+=("$2"); shift 2 ;;
     -*) echo "error: unknown option $1" >&2; exit 2 ;;
     *) vpk=$1; shift ;;
   esac
@@ -62,7 +66,9 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 rm -f "$out"/*
 
-home="$VITA3K_HOME/home"
+# OG_VITA3K_STATE: another state folder, so runs of different apps at once don't share
+# Vita3K's log and memory card
+home="${OG_VITA3K_STATE:-$VITA3K_HOME/home}"
 base="$home/Library/Application Support/Vita3K/Vita3K"
 fs="$base/fs"
 mkdir -p "$base"
@@ -74,13 +80,14 @@ host_path() {
 }
 
 # Vita3K fills in every key left out, then rewrites the file. These are the ones that matter here.
-cat >"$base/config.yml" <<'EOF'
----
-discord-rich-presence: false
-check-for-updates-mode: 0
-log-level: 2
-...
-EOF
+{
+  printf '%s\n' --- "discord-rich-presence: false" "check-for-updates-mode: 0" "log-level: 2"
+  # --config: more keys, such as 'texture-cache: false'
+  for c in ${configs[@]+"${configs[@]}"}; do
+    printf '%s\n' "$c"
+  done
+  echo ...
+} >"$base/config.yml"
 
 # A fresh install and no files left from the last run.
 rm -rf "$fs/ux0/app/$title"

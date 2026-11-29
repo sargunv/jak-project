@@ -96,7 +96,9 @@ inline void og_glPrimitiveRestartIndex(GLuint) {}
 #define glPrimitiveRestartIndex og_glPrimitiveRestartIndex
 
 // Integer attributes: sce_gxm reads 8 and 16-bit integers into float inputs, which is what the
-// Vita's shaders take (vita_glsl.cpp). It has no 32-bit integer attributes.
+// Vita's shaders take. They're read normalized, and the shaders scale them back (vita_glsl.cpp,
+// from the "// u8" or "// u16" on the declaration): unnormalized ones become Vulkan's USCALED
+// formats in Vita3K, which MoltenVK can't use. There are no 32-bit integer attributes.
 inline void og_glVertexAttribIPointer(GLuint index,
                                       GLint size,
                                       GLenum type,
@@ -105,7 +107,8 @@ inline void og_glVertexAttribIPointer(GLuint index,
   if (type == GL_INT || type == GL_UNSIGNED_INT) {
     fprintf(stderr, "glVertexAttribIPointer: no 32-bit integer attributes on the Vita\n");
   }
-  glVertexAttribPointer(index, size, type, GL_FALSE, stride, pointer);
+  const bool normalized = type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_SHORT;
+  glVertexAttribPointer(index, size, type, normalized ? GL_TRUE : GL_FALSE, stride, pointer);
 }
 #define glVertexAttribIPointer og_glVertexAttribIPointer
 
@@ -225,3 +228,68 @@ inline void og_glDebugMessageControl(GLenum, GLenum, GLenum, GLsizei, const GLui
 #define GL_READ_BUFFER 0x0C02
 #define GL_TEXTURE_MAX_LEVEL 0x813D
 #define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
+
+// Queries vitaGL doesn't answer, which would leave the renderer's variables uninitialized.
+// Uniform buffer views (merc's bones) can start at any 16-byte vector.
+inline void og_glGetIntegerv(GLenum pname, GLint* data) {
+  if (pname == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) {
+    *data = 16;
+    return;
+  }
+  glGetIntegerv(pname, data);
+}
+#define glGetIntegerv og_glGetIntegerv
+
+// OG_VITA_GL_TRACE: log the calls that hand vitaGL memory, to find what crashes (the app defines
+// og_vita_gl_trace).
+#ifdef OG_VITA_GL_TRACE
+void og_vita_gl_trace(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+#define OG_VITA_TRACE(...) og_vita_gl_trace(__VA_ARGS__)
+#else
+#define OG_VITA_TRACE(...)
+#endif
+
+// Render targets: 24-bit RGB ones become RGBA, which sce_gxm draws to everywhere and Vita3K's
+// Vulkan renderer handles on macOS (it crashes on RGB ones).
+inline void og_glTexImage2D(GLenum target,
+                            GLint level,
+                            GLint internal_format,
+                            GLsizei width,
+                            GLsizei height,
+                            GLint border,
+                            GLenum format,
+                            GLenum type,
+                            const void* pixels) {
+  OG_VITA_TRACE("glTexImage2D %dx%d level %d format 0x%x type 0x%x data %p", width, height, level,
+                format, type, pixels);
+  if (!pixels && format == GL_RGB) {
+    internal_format = GL_RGBA;
+    format = GL_RGBA;
+  }
+  glTexImage2D(target, level, internal_format, width, height, border, format, type, pixels);
+}
+#define glTexImage2D og_glTexImage2D
+
+// Empty buffers and draws: the renderers make them when a bucket has nothing, and vitaGL hands
+// them to sce_gxm as they are. Skipping them changes nothing drawn.
+inline void og_glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
+  OG_VITA_TRACE("glBufferData 0x%x %d bytes data %p", target, (int)size, data);
+  if (size > 0) {
+    glBufferData(target, size, data, usage);
+  }
+}
+#define glBufferData og_glBufferData
+inline void og_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
+  OG_VITA_TRACE("glDrawElements mode %d count %d", (int)mode, (int)count);
+  if (count > 0) {
+    glDrawElements(mode, count, type, indices);
+  }
+}
+#define glDrawElements og_glDrawElements
+inline void og_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
+  OG_VITA_TRACE("glDrawArrays mode %d first %d count %d", (int)mode, (int)first, (int)count);
+  if (count > 0) {
+    glDrawArrays(mode, first, count);
+  }
+}
+#define glDrawArrays og_glDrawArrays

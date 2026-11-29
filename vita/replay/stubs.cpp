@@ -32,3 +32,40 @@ extern "C" void funlockfile(FILE*) {}
 // DebugSettings' key bindings, which the replay never reads
 #include "game/system/hid/input_bindings.h"
 InputModifiers::InputModifiers(const u16) {}
+
+#ifdef OG_VITA_GL_TRACE
+#include <cstdarg>
+
+#include "../common/log.h"
+void og_vita_gl_trace(const char* fmt, ...) {
+  char buf[512];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  vita_log::log("gl: %s", buf);
+}
+#endif
+
+#ifdef OG_VITA_GL_TRACE
+// and allocations of 1 MB or more, to see what the renderer reserves
+#include <new>
+extern std::string g_current_renderer;
+void* operator new(std::size_t size) {
+  void* p = std::malloc(size ? size : 1);
+  if (!p) {
+    throw std::bad_alloc();
+  }
+  if (size >= 1024 * 1024) {
+    vita_log::log("alloc: %u KB at %p in %s", (unsigned)(size / 1024), p,
+                  g_current_renderer.c_str());
+  }
+  return p;
+}
+void operator delete(void* p) noexcept {
+  std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept {
+  std::free(p);
+}
+#endif

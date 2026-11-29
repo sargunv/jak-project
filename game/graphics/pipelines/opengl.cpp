@@ -719,6 +719,7 @@ void render_game_frame(int game_width,
       // levels that finish loading in this frame's loader update are drawn by it, so ask after
       capture.loaded_levels = g_gfx_data->loader->loaded_level_names();
       capture.active_levels = g_gfx_data->loader->active_level_names();
+      capture.used_levels = recorder->used_levels();
       capture.memory = recorder->copy_ranges(chain_memory);
       const auto path = capture_path(cap_frames.back());
       write_frame_capture(path, capture);

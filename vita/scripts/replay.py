@@ -70,11 +70,15 @@ def capture(place: str, frame: int, out: pathlib.Path) -> None:
     (out / f"frame-{frame:05}.shaders.json").unlink(missing_ok=True)
 
 
-def render_replay(out: pathlib.Path, name: str, res: tuple[int, int, int]) -> pathlib.Path:
+def render_replay(
+    out: pathlib.Path, name: str, res: tuple[int, int, int], levels: list[str] | None = None
+) -> pathlib.Path:
     png = out / name
     w, h, msaa = res
     cmd = [str(REPLAY), str(out / "capture.fcap"), "-o", str(png), "--proj-path", str(ROOT)]
     cmd += ["--width", str(w), "--height", str(h), "--msaa", str(msaa)]
+    if levels:
+        cmd += ["--levels", *levels]
     with open(out / f"{png.stem}.log", "w") as log:
         subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True)
     return png
@@ -92,6 +96,24 @@ def compare(a: pathlib.Path, b: pathlib.Path, diff: pathlib.Path, resize=False) 
     return result
 
 
+def prune_levels(out: pathlib.Path, levels: list[str]) -> list[str]:
+    """Drop each level whose absence leaves render-replay's frame identical to the game's.
+
+    The frame's renderers look up every loaded level, but often draw from fewer, and the Vita
+    has the memory for few levels while their textures aren't compressed."""
+    kept = list(levels)
+    for level in levels:
+        trial = [k for k in kept if k != level]
+        if not trial:
+            continue
+        render_replay(out, "prune.png", GAME_RES, trial)
+        if compare(out / "game.png", out / "prune.png", out / "prune-diff.png")["mean"] == 0:
+            kept = trial
+    for name in ["prune.png", "prune-diff.png", "prune.log", "prune.shaders.json"]:
+        (out / name).unlink(missing_ok=True)
+    return kept
+
+
 def levels_of(out: pathlib.Path) -> list[str]:
     for line in (out / "desktop-game-res.log").read_text().splitlines():
         if "frame replay:" in line and "levels loaded:" in line:
@@ -101,19 +123,31 @@ def levels_of(out: pathlib.Path) -> list[str]:
 
 
 def vita(out: pathlib.Path, seconds: int) -> dict:
+    # A Vita3K state folder of its own (vita3k-run.sh's OG_VITA3K_STATE), so other runs at the
+    # same time don't touch its memory card
     home = pathlib.Path(os.environ["VITA3K_HOME"])
-    ux0 = home / "home/Library/Application Support/Vita3K/Vita3K/fs/ux0"
+    state = pathlib.Path(os.environ.get("OG_VITA3K_STATE", home / "home-replay"))
+    fs = state / "Library/Application Support/Vita3K/Vita3K/fs"
+    ux0 = fs / "ux0"
+    # libshacccg.suprx, from a Vita, where vita:run's state has it (docs/vita/README.md)
+    shacccg = fs / "ur0/data/libshacccg.suprx"
+    default = home / "home/Library/Application Support/Vita3K/Vita3K/fs/ur0/data/libshacccg.suprx"
+    if not shacccg.exists() and default.exists():
+        shacccg.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(default, shacccg)
     data = ux0 / "data/opengoal"
     (data / "replay").mkdir(parents=True, exist_ok=True)
     (data / "out/jak1/fr3").mkdir(parents=True, exist_ok=True)
     shutil.copy(out / "capture.fcap", data / "replay/capture.fcap")
-    for level in ["GAME", *levels_of(out)]:
+    shutil.copy(out / "levels.txt", data / "replay/levels.txt")
+    for level in ["GAME", *(out / "levels.txt").read_text().split()]:
         shutil.copy(ROOT / f"out/jak1/fr3/{level}.fr3", data / f"out/jak1/fr3/{level}.fr3")
     run_dir = out / "vita3k"
     cmd = ["vita/tools/vita3k-run.sh", str(VPK), "--out", str(run_dir)]
     cmd += ["--timeout", str(seconds + 60), "--log", "ux0:data/opengoal/replay.log"]
     cmd += ["--screenshot-at", str(seconds)]
-    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    env = dict(os.environ, OG_VITA3K_STATE=str(state))
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=env)
     (out / "vita3k-run.txt").write_text(result.stdout + result.stderr)
     log = (run_dir / "replay.log").read_text() if (run_dir / "replay.log").exists() else ""
     report = {"vita3k_exit": result.returncode, "log": log.strip().splitlines()[-3:]}
@@ -150,7 +184,10 @@ def main() -> int:
         report["replay_vs_game"] = compare(
             out / "game.png", out / "desktop-game-res.png", out / "diff-replay.png"
         )
-        render_replay(out, "desktop.png", VITA_RES)
+        levels = prune_levels(out, levels_of(out))
+        (out / "levels.txt").write_text("".join(f"{level}\n" for level in levels))
+        report["levels"] = levels
+        render_replay(out, "desktop.png", VITA_RES, levels)
     if "vita" in steps:
         report["vita"] = vita(out, args.seconds)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")

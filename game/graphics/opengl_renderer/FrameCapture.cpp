@@ -24,6 +24,7 @@ void FrameCapture::serialize(Serializer& ser) {
   ser.from_ptr(&pmode_alp);
   ser.from_string_vector(&loaded_levels);
   ser.from_string_vector(&active_levels);
+  ser.from_string_vector(&used_levels);
   u64 count = memory.size();
   ser.from_ptr(&count);
   memory.resize(count);

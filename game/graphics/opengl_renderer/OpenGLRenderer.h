@@ -18,6 +18,7 @@
 #include "game/tools/subtitle_editor/subtitle_editor.h"
 
 class FrameCaptureRecorder;
+extern std::string g_current_renderer;
 
 struct RenderOptions {
   bool draw_render_debug_window = false;
@@ -111,6 +112,7 @@ class OpenGLRenderer {
                          bool quick_screenshot);
   template <typename T, typename U, class... Args>
   T* init_bucket_renderer(const std::string& name, BucketCategory cat, U id, Args&&... args) {
+    g_current_renderer = name;  // names what the constructor does, in logs
     auto renderer = std::make_unique<T>(name, (int)id, std::forward<Args>(args)...);
     T* ret = renderer.get();
     m_bucket_renderers.at((int)id) = std::move(renderer);

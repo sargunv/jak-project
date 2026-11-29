@@ -1,5 +1,6 @@
 #include "Shrub.h"
 
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "common/log/log.h"
 
 Shrub::Shrub(const std::string& name, int my_id) : BucketRenderer(name, my_id) {
@@ -173,6 +174,9 @@ bool Shrub::setup_for_level(const std::string& level, SharedRenderState* render_
   // make sure we have the level data.
   Timer tfrag3_setup_timer;
   auto lev_data = render_state->loader->get_tfrag3_level(level);
+  if (lev_data && render_state->capture) {
+    render_state->capture->note_level(level);
+  }
 
   if (!lev_data) {
     // not loaded

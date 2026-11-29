@@ -61,6 +61,9 @@ JAK1_SHADERS = [
     "simple_texture",
 ]
 
+# what vita/CMakeLists.txt builds vitaGL with, for its translator
+VITAGL_FLAGS = ["-DHAVE_GLSL_UBOS", "-DHAVE_GLSL_TEXTURE_SIZE"]
+
 sys.path.insert(0, str(ROOT / "android/scripts"))
 check_shaders = __import__("check-shaders")
 
@@ -121,8 +124,8 @@ def build_tool() -> pathlib.Path:
     cxx = os.environ.get("CXX", "clang++")
     objs = []
     jobs = [
-        # as vita/CMakeLists.txt builds vitaGL: with uniform blocks (merc's bones)
-        ([cc, "-std=gnu11", "-DHAVE_GLSL_UBOS"], src / "utils/glsl_utils.c"),
+        # as vita/CMakeLists.txt builds vitaGL: with uniform blocks (merc's bones) and textureSize
+        ([cc, "-std=gnu11", *VITAGL_FLAGS], src / "utils/glsl_utils.c"),
         ([cxx, "-std=c++17"], src / "utils/preprocessor/preprocessor.cpp"),
         ([cxx, "-std=c++17"], src / "utils/preprocessor/expression.cpp"),
         ([cxx, "-std=c++17", f"-I{ROOT}"], src / "main.cpp"),

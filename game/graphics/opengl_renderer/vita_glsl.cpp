@@ -40,8 +40,21 @@ std::string signed_type(const std::string& type) {
 struct IntegerInput {
   std::string type;
   std::string name;
-  bool round;  // varyings are interpolated, so round them
+  bool round;    // varyings are interpolated, so round them
+  float scale;   // normalized 8 or 16-bit attributes: 255 or 65535
 };
+
+// The declaration's comment says how wide an integer attribute is ("// u8" or "// u16").
+// vitagl_compat.h reads those normalized: sce_gxm's unnormalized integer formats become
+// Vulkan's USCALED formats in Vita3K, which MoltenVK (macOS) can't use.
+float attribute_scale(const std::string& comment) {
+  static const std::regex width(R"(//\s*(u8|u16)\b)");
+  std::smatch m;
+  if (std::regex_search(comment, m, width)) {
+    return m[1].str() == "u8" ? 255.f : 65535.f;
+  }
+  return 1.f;
+}
 
 }  // namespace
 
@@ -69,14 +82,15 @@ VitaShaderSource vita_shader_source(const std::string& prelude,
   static const std::regex main_start(R"(\bvoid\s+main\s*\(\s*(void)?\s*\)\s*\{)");
 
   std::vector<IntegerInput> integer_inputs;
+  std::vector<IntegerInput> integer_outputs;
   // declare an input, converting integers as above
   auto declare = [&](const char* keyword, const std::string& type, const std::string& name,
-                     bool round, bool is_input) {
+                     bool round, bool is_input, float scale = 1.f) {
     std::string decl_name = name;
     std::string extra;
     if (is_input && std::regex_match(type, integer_type())) {
       decl_name = "og_" + name;
-      integer_inputs.push_back({signed_type(type), name, round});
+      integer_inputs.push_back({signed_type(type), name, round, scale});
       extra = " " + signed_type(type) + " " + name + ";";
     }
     return std::string(keyword) + " " + float_type(type) + " " + decl_name + ";" + extra;
@@ -95,7 +109,8 @@ VitaShaderSource vita_shader_source(const std::string& prelude,
     }
     if (vertex) {
       if (std::regex_match(line, m, attribute)) {
-        auto decl = declare("attribute", m[2].str(), m[3].str(), false, true);
+        auto decl =
+            declare("attribute", m[2].str(), m[3].str(), false, true, attribute_scale(m[4].str()));
         bool renamed = std::regex_match(m[2].str(), integer_type());
         result.attributes.emplace_back(std::stoi(m[1].str()),
                                        (renamed ? "og_" : "") + m[3].str());
@@ -103,8 +118,15 @@ VitaShaderSource vita_shader_source(const std::string& prelude,
         continue;
       }
       if (std::regex_match(line, m, vertex_varying)) {
-        // written as integers, converted to float on assignment
-        out << declare("varying", m[1].str(), m[2].str(), false, false) << m[3].str() << "\n";
+        if (std::regex_match(m[1].str(), integer_type())) {
+          // An integer output: the shader writes the integer, and main() ends by copying it to the
+          // float varying og_<name>, the name the fragment shader reads (see below).
+          integer_outputs.push_back({signed_type(m[1].str()), m[2].str(), false, 1.f});
+          out << "varying " << float_type(m[1].str()) << " og_" << m[2].str() << "; "
+              << signed_type(m[1].str()) << " " << m[2].str() << ";" << m[3].str() << "\n";
+        } else {
+          out << declare("varying", m[1].str(), m[2].str(), false, false) << m[3].str() << "\n";
+        }
         continue;
       }
     } else {
@@ -124,14 +146,42 @@ VitaShaderSource vita_shader_source(const std::string& prelude,
   if (!integer_inputs.empty()) {
     std::string prologue;
     for (auto& input : integer_inputs) {
-      prologue += "\n  " + input.name + " = " + input.type + "(" +
-                  (input.round ? "floor(og_" + input.name + " + 0.5)" : "og_" + input.name) +
-                  ");";
+      std::string value = "og_" + input.name;
+      if (input.scale != 1.f) {
+        value = "floor(" + value + " * " + (input.scale == 255.f ? "255.0" : "65535.0") + " + 0.5)";
+      } else if (input.round) {
+        value = "floor(" + value + " + 0.5)";
+      }
+      prologue += "\n  " + input.name + " = " + input.type + "(" + value + ");";
     }
     std::smatch main_match;
     if (std::regex_search(result.source, main_match, main_start)) {
       auto pos = main_match.position(0) + main_match.length(0);
       result.source.insert(pos, prologue);
+    }
+  }
+
+  if (!integer_outputs.empty()) {
+    // find main()'s closing brace
+    std::smatch main_match;
+    if (std::regex_search(result.source, main_match, main_start)) {
+      size_t pos = main_match.position(0) + main_match.length(0);
+      int depth = 1;
+      while (pos < result.source.size() && depth > 0) {
+        if (result.source[pos] == '{') {
+          depth++;
+        } else if (result.source[pos] == '}') {
+          depth--;
+        }
+        pos++;
+      }
+      std::string epilogue;
+      for (auto& output : integer_outputs) {
+        epilogue += "  og_" + output.name + " = " + float_type(output.type) + "(" + output.name +
+                    ");\n";
+      }
+      // before the closing brace (main() of these shaders has no early return)
+      result.source.insert(pos - 1, epilogue);
     }
   }
 

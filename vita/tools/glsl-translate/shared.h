@@ -43,10 +43,17 @@ typedef struct {
   GLboolean color_used[MAX_CG_COLOR_ID];
 } binds_map;
 
+#define SCE_GXM_MAX_TEXTURE_UNITS 16
+typedef struct {
+  char name[64];
+} glsl_samplers_info;
+
 typedef struct {
   GLenum type;
   GLboolean is_glsl;
   binds_map semantics;
+  glsl_samplers_info sized_samplers[SCE_GXM_MAX_TEXTURE_UNITS];
+  uint8_t sized_samplers_num;
   const void* prog;
   uint32_t size;
   char* source;

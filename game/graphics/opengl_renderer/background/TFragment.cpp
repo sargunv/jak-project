@@ -1,5 +1,6 @@
 #include "TFragment.h"
 
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/opengl_renderer/dma_helpers.h"
 
 #include "third-party/imgui/imgui.h"
@@ -362,6 +363,9 @@ bool TFragment::setup_for_level(const std::vector<tfrag3::TFragmentTreeKind>& tr
   // make sure we have the level data.
   Timer tfrag3_setup_timer;
   auto lev_data = render_state->loader->get_tfrag3_level(level);
+  if (lev_data && render_state->capture) {
+    render_state->capture->note_level(level);
+  }
 
   if (!lev_data) {
     // not loaded

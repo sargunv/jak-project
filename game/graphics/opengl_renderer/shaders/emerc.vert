@@ -6,7 +6,7 @@ layout (location = 1) in vec3 normal_in;
 layout (location = 2) in vec3 weights_in;
 layout (location = 3) in vec2 st_in;
 layout (location = 4) in vec3 rgba;
-layout (location = 5) in uvec3 mats;
+layout (location = 5) in uvec3 mats;  // u8: the Vita reads it normalized
 
 // camera control
 uniform vec4 hvdf_offset;
@@ -24,12 +24,12 @@ out float fog;
 
 #ifdef VITA
 // vitaGL's uniform blocks can't hold structs, so on the Vita the block is MercMatrixData's std140
-// layout as vec4s: 8 per bone, X in 0-3 and R in 4-6.
+// layout as vec4s: 8 per bone, X in 0-3 and R in 4-6. Sony's Cg wants the block named.
 layout (std140) uniform ub_bones {
-  vec4 bone_data[128 * 8];
-};
-#define BONE_X(i) mat4(bone_data[(i) * 8], bone_data[(i) * 8 + 1], bone_data[(i) * 8 + 2], bone_data[(i) * 8 + 3])
-#define BONE_R(i) mat3(bone_data[(i) * 8 + 4].xyz, bone_data[(i) * 8 + 5].xyz, bone_data[(i) * 8 + 6].xyz)
+  vec4 data[128 * 8];
+} bones;
+#define BONE_X(i) mat4(bones.data[(i) * 8], bones.data[(i) * 8 + 1], bones.data[(i) * 8 + 2], bones.data[(i) * 8 + 3])
+#define BONE_R(i) mat3(bones.data[(i) * 8 + 4].xyz, bones.data[(i) * 8 + 5].xyz, bones.data[(i) * 8 + 6].xyz)
 #else
 struct MercMatrixData {
   mat4 X;

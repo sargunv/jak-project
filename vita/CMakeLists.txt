@@ -109,9 +109,10 @@ else()
 endif()
 
 # vitaGL for the renderer, built from source at the commit of the vitaGL package
-# (vita/tools/versions.sh), with uniform blocks for merc's bones, libshacccg's error messages in
-# glGetShaderInfoLog, and compiled shaders cached in ux0:data/opengoal/shader_cache, so a Vita
-# compiles each shader once. The other apps use the package.
+# (vita/tools/versions.sh), with uniform blocks for merc's bones, textureSize (direct_basic_textured)
+# and libshacccg's error messages in glGetShaderInfoLog. Not HAVE_SHADER_CACHE: its cache drops
+# what vitaGL knows of a shader's uniform blocks, so merc's bones break on the second run. The
+# other apps use the package.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/tools/versions.sh" og_vitagl_pins REGEX "^VITAGL_")
 foreach(line ${og_vitagl_pins})
   if(line MATCHES "^(VITAGL_[A-Z_0-9]+)=(.*)$")
@@ -127,7 +128,7 @@ ExternalProject_Add(og_vitagl_build
   CONFIGURE_COMMAND ""
   BUILD_IN_SOURCE ON
   BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}"
-                make -j6 NO_DEBUG=1 HAVE_GLSL_UBOS=1 HAVE_SHARK_LOG=1 HAVE_SHADER_CACHE=1
+                make -j6 NO_DEBUG=1 HAVE_GLSL_UBOS=1 HAVE_GLSL_TEXTURE_SIZE=1 HAVE_SHARK_LOG=1
   INSTALL_COMMAND ""
   BUILD_BYPRODUCTS "<SOURCE_DIR>/libvitaGL.a")
 ExternalProject_Get_Property(og_vitagl_build SOURCE_DIR)
@@ -180,6 +181,10 @@ target_include_directories(replay PRIVATE "${og_root}" "${og_root}/third-party/f
                                           "${og_root}/third-party/zstd/lib")
 set_source_files_properties(${og_zstd_sources} PROPERTIES COMPILE_OPTIONS "-w")
 # fpng (FileUtil.cpp) wants the byte order spelled out
+option(OG_VITA_GL_TRACE "replay: log texture and buffer uploads (vitagl_compat.h)" OFF)
+if(OG_VITA_GL_TRACE)
+  target_compile_definitions(replay PRIVATE OG_VITA_GL_TRACE)
+endif()
 target_compile_definitions(replay PRIVATE ZSTD_DISABLE_ASM __BYTE_ORDER=1234
                                           IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_compile_options(replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>
@@ -192,6 +197,10 @@ target_link_libraries(replay
 # libstdc++'s std::thread (the loader's thread) finds pthreads through weak symbols, so link all
 # of it
 target_link_options(replay PRIVATE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive)
+# Drop unused code. Besides the size: vita-elf-create needs a few KB free after the code segment,
+# before the data segment's 64 KB boundary, and fails when the code ends just short of it.
+target_compile_options(replay PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(replay PRIVATE -Wl,--gc-sections)
 file(GLOB og_shader_files RELATIVE "${og_root}"
   "${og_root}/game/graphics/opengl_renderer/shaders/*")
 set(og_shader_vpk_files "")

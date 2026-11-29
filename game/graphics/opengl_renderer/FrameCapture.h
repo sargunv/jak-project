@@ -13,6 +13,7 @@
  * render-replay (desktop) and the Vita's replay app draw them.
  */
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,7 @@
 
 struct FrameCapture {
   static constexpr u32 kMagic = 0x50414346;  // "FCAP"
-  static constexpr u32 kVersion = 1;
+  static constexpr u32 kVersion = 2;
 
   struct MemoryRange {
     u32 addr = 0;
@@ -38,6 +39,8 @@ struct FrameCapture {
   float pmode_alp = 1.f;
   std::vector<std::string> loaded_levels;
   std::vector<std::string> active_levels;
+  // the loaded levels this frame drew from: a replay needs only these
+  std::vector<std::string> used_levels;
   std::vector<MemoryRange> memory;
   TexturePoolVramState vram;
 
@@ -58,6 +61,9 @@ class FrameCaptureRecorder {
   // what TexturePool::handle_upload_now reads for a texture page
   void add_texture_page(const u8* memory, u32 page, u32 s7);
   void add_range(u32 addr, u32 size);
+  // a level a renderer looked up this frame
+  void note_level(const std::string& name) { m_levels.insert(name); }
+  std::vector<std::string> used_levels() const { return {m_levels.begin(), m_levels.end()}; }
 
   // merged ranges, with their contents copied from memory
   std::vector<FrameCapture::MemoryRange> copy_ranges(const u8* memory) const;
@@ -65,6 +71,7 @@ class FrameCaptureRecorder {
  private:
   void add_goal_string(const u8* memory, u32 ptr);
   std::vector<std::pair<u32, u32>> m_ranges;  // begin, end
+  std::set<std::string> m_levels;
 };
 
 bool write_frame_capture(const std::string& path, FrameCapture& capture);

@@ -3,7 +3,7 @@
 layout (location = 0) in vec3 position_in;
 layout (location = 1) in vec4 rgba_in;
 layout (location = 2) in vec3 tex_coord_in;
-layout (location = 3) in uvec4 byte_info;
+layout (location = 3) in uvec4 byte_info;  // u8: the Vita reads it normalized
 
 
 out vec4 fragment_color;

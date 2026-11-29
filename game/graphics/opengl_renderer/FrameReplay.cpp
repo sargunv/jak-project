@@ -1,5 +1,6 @@
 #include "FrameReplay.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "common/log/log.h"
@@ -31,8 +32,21 @@ u8* FrameReplay::memory_base() {
   return m_span - m_memory_begin;
 }
 
+std::vector<std::string> FrameReplay::levels() const {
+  // The loaded levels the frame drew from (merc models of the common level count as "used" too,
+  // so keep to the loaded ones). The others only take memory.
+  std::vector<std::string> result;
+  for (auto& name : m_capture.loaded_levels) {
+    if (std::find(m_capture.used_levels.begin(), m_capture.used_levels.end(), name) !=
+        m_capture.used_levels.end()) {
+      result.push_back(name);
+    }
+  }
+  return result;
+}
+
 void FrameReplay::prepare(Loader& loader, TexturePool& texture_pool) {
-  loader.set_want_levels(m_capture.loaded_levels);
+  loader.set_want_levels(levels());
   loader.update_blocking(texture_pool);
   loader.set_active_levels(m_capture.active_levels);
   texture_pool.restore_vram_state(m_capture.vram);

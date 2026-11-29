@@ -9,8 +9,10 @@
 
 #include <cstdint>
 #include <exception>
+#include <malloc.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <vitaGL.h>
 
@@ -34,7 +36,7 @@ using vita_log::log;
 
 // The newlib heap: what the renderer, the loader's level data and the capture get
 // (VitaSDK reads this symbol).
-unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
+unsigned int _newlib_heap_size_user = 300 * 1024 * 1024;
 
 namespace {
 
@@ -43,6 +45,28 @@ constexpr int kHeight = 544;
 constexpr int kRunSeconds = 20;
 constexpr const char* kData = "ux0:data/opengoal";
 
+unsigned heap_mb() {
+  return (unsigned)(mallinfo().uordblks / (1024 * 1024));
+}
+
+std::vector<std::string> split_lines(const std::string& text) {
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start <= text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    std::string line = text.substr(start, end - start);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+      line.pop_back();
+    }
+    lines.push_back(line);
+    start = end + 1;
+  }
+  return lines;
+}
+
 bool file_exists(const char* path) {
   SceIoStat st;
   return sceIoGetstat(path, &st) >= 0;
@@ -50,9 +74,10 @@ bool file_exists(const char* path) {
 
 // Reads the capture's levels as the loader does, without OpenGL: checks the data on the Vita's
 // 32-bit CPU where shaders can't compile (no libshacccg.suprx), and stops there.
-int check_levels(const FrameCapture& capture) {
+int check_levels(const FrameReplay& replay) {
   std::vector<std::string> names = {"GAME"};
-  names.insert(names.end(), capture.loaded_levels.begin(), capture.loaded_levels.end());
+  auto levels = replay.levels();
+  names.insert(names.end(), levels.begin(), levels.end());
   for (auto& name : names) {
     const std::string path = std::string(kData) + "/out/jak1/fr3/" + name + ".fr3";
     auto data = file_util::read_binary_file(path);
@@ -76,7 +101,7 @@ int check_levels(const FrameCapture& capture) {
   return 0;
 }
 
-int run(bool shacccg) {
+int run(bool can_compile) {
   const std::string capture_path = std::string(kData) + "/replay/capture.fcap";
   log("replay: reading %s", capture_path.c_str());
   FrameCapture capture;
@@ -88,10 +113,22 @@ int run(bool shacccg) {
   }
   log("replay: frame %u, %u levels, %u memory ranges", (unsigned)capture.frame,
       (unsigned)capture.loaded_levels.size(), (unsigned)capture.memory.size());
+  // levels.txt: the levels to load, one per line, when fewer than the capture names draw the same
+  // frame (vita/scripts/replay.py finds them on the desktop), to save memory
+  const std::string levels_path = std::string(kData) + "/replay/levels.txt";
+  if (file_exists(levels_path.c_str())) {
+    capture.used_levels.clear();
+    for (auto& line : split_lines(file_util::read_text_file(levels_path))) {
+      if (!line.empty()) {
+        capture.used_levels.push_back(line);
+        log("replay: loads %s (levels.txt)", line.c_str());
+      }
+    }
+  }
 
-  if (!shacccg) {
+  if (!can_compile) {
     log("replay: without libshacccg.suprx vitaGL can't compile shaders; checking the data only");
-    int result = check_levels(capture);
+    int result = check_levels(FrameReplay(std::move(capture)));
     log("replay: data OK, stopped before drawing");
     return result;
   }
@@ -99,10 +136,8 @@ int run(bool shacccg) {
   // The shaders are in the VPK, at the same path as in the repository.
   file_util::setup_project_path(fs::path("app0:"), true);
 
-  // vitaGL keeps each shader libshacccg compiles there, and loads it from there next time
-  vglSetShaderCachePath("ux0:data/opengoal/shader_cache");
   constexpr int MB = 1024 * 1024;
-  if (vglInitWithCustomSizes(4 * MB, kWidth, kHeight, 64 * MB, 96 * MB, 16 * MB, 1 * MB,
+  if (vglInitWithCustomSizes(4 * MB, kWidth, kHeight, 16 * MB, 96 * MB, 16 * MB, 1 * MB,
                              SCE_GXM_MULTISAMPLE_NONE)) {
     log("replay: vitaGL lowered the resolution below %dx%d", kWidth, kHeight);
   }
@@ -112,11 +147,18 @@ int run(bool shacccg) {
   auto texture_pool = std::make_shared<TexturePool>(version);
   auto loader = std::make_shared<Loader>(fs::path(std::string(kData) + "/out/jak1/fr3"),
                                          jak1::LEVEL_TOTAL);
-  log("replay: creating the renderer (compiles the shaders)");
+  log("replay: creating the renderer (compiles the shaders), heap %u MB used", heap_mb());
   OpenGLRenderer renderer(texture_pool, loader, version);
-  log("replay: loading levels");
+  log("replay: renderer created, heap %u MB used", heap_mb());
   FrameReplay replay(std::move(capture));
+  log("replay: loading levels, heap %u MB used", heap_mb());
   replay.prepare(*loader, *texture_pool);
+  log("replay: levels loaded, heap %u MB used", heap_mb());
+  // Vita3K loses what an open file holds when it crashes: close the renderer's log here, and
+  // start another for the frames
+  lg::finish();
+  lg::set_file("replay-lg-frames.log", false, false, kData);
+  lg::set_flush_level(lg::level::trace);
 
   RenderOptions options;
   options.game_res_w = kWidth;
@@ -160,6 +202,24 @@ int main() {
       file_exists("ur0:data/libshacccg.suprx") || file_exists("ur0:data/external/libshacccg.suprx");
   log("replay: libshacccg.suprx %s", shacccg ? "found" : "not found");
   lg::initialize();
+  // the renderer's own log, and assertion failures
+  lg::set_file("replay-lg.log", false, false, "ux0:data/opengoal");
+  lg::set_flush_level(lg::level::trace);
+  std::set_terminate([] {
+    auto e = std::current_exception();
+    try {
+      if (e) {
+        std::rethrow_exception(e);
+      }
+      log("replay: terminate without an exception");
+    } catch (const std::exception& ex) {
+      log("replay: uncaught exception: %s", ex.what());
+    } catch (...) {
+      log("replay: uncaught exception");
+    }
+    vita_log::close();
+    sceKernelExitProcess(3);
+  });
   int result = 1;
   try {
     result = run(shacccg);

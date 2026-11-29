@@ -428,6 +428,9 @@ void Merc2::handle_pc_model(const DmaTransfer& setup,
   // for stuff shared between models of the same level
   m_capture = render_state->capture;
   auto model_ref = render_state->loader->get_merc_model(name);
+  if (model_ref && m_capture) {
+    m_capture->note_level(model_ref->level->level->level_name);
+  }
   if (!model_ref) {
     // it can fail, if the game is faster than the loader. In this case, we just don't draw.
     stats->num_missing_models++;

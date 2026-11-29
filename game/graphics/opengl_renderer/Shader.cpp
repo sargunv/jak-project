@@ -96,6 +96,17 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
 #endif
   glLinkProgram(m_program);
 
+#ifdef __vita__
+  // vitaGL compiles at link time (VGL_MODE_POSTPONED) and keeps libshacccg's messages per shader
+  for (GLuint shader : {m_vert_shader, m_frag_shader}) {
+    GLsizei log_len = 0;
+    glGetShaderInfoLog(shader, len, &log_len, err);
+    if (log_len > 0) {
+      lg::error("Shader {} ({}):\n{}", shader_name, shader == m_vert_shader ? "vertex" : "fragment",
+                err);
+    }
+  }
+#endif
   glGetProgramiv(m_program, GL_LINK_STATUS, &compile_ok);
   if (!compile_ok) {
     glGetProgramInfoLog(m_program, len, nullptr, err);
@@ -120,6 +131,12 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
   }
   // assuming that the bones uniform block is always using binding point 1
   GLint bonesLoc = glGetUniformBlockIndex(m_program, "ub_bones");
+#ifdef __vita__
+  // libshacccg names the block by its instance name (merc2.vert)
+  if (bonesLoc == -1) {
+    bonesLoc = glGetUniformBlockIndex(m_program, "bones");
+  }
+#endif
   if (bonesLoc != -1) {
     glUniformBlockBinding(m_program, bonesLoc, 1);
   }

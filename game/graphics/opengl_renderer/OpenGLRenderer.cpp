@@ -40,9 +40,8 @@
 #endif
 #include "common/util/string_util.h"
 
-namespace {
+// what the renderer is doing, for logs (OpenGLRenderer.h)
 std::string g_current_renderer;
-}
 
 /*!
  * OpenGL Error callback. If we do something invalid, this will be called.
@@ -872,9 +871,17 @@ void OpenGLRenderer::init_bucket_renderers_jak1() {
 
   init_bucket_renderer<Sprite3>("sprite", BucketCategory::SPRITE, BucketId::SPRITE);  // 66
 
-  init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG, 0x20000);
+#ifdef __vita__
+  // Debug drawing is rare, and these batches cost 30 MB at the desktop's sizes. A full batch just
+  // draws sooner.
+  constexpr int debug_batch = 0x2000, debug_no_zbuf_batch = 0x1000;
+#else
+  constexpr int debug_batch = 0x20000, debug_no_zbuf_batch = 0x8000;
+#endif
+  init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG,
+                                       debug_batch);
   init_bucket_renderer<DirectRenderer>("debug-no-zbuf", BucketCategory::OTHER,
-                                       BucketId::DEBUG_NO_ZBUF, 0x8000);
+                                       BucketId::DEBUG_NO_ZBUF, debug_no_zbuf_batch);
   // an extra custom bucket!
   init_bucket_renderer<DirectRenderer>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE, 6000);
 

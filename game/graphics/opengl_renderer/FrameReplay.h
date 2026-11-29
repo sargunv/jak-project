@@ -16,6 +16,8 @@ class FrameReplay {
  public:
   explicit FrameReplay(FrameCapture capture);
   const FrameCapture& capture() const { return m_capture; }
+  // the levels a replay loads
+  std::vector<std::string> levels() const;
 
   // Load the capture's levels (blocks until they're loaded) and restore its VRAM slots.
   void prepare(Loader& loader, TexturePool& texture_pool);

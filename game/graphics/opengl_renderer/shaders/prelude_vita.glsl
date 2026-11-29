@@ -10,6 +10,7 @@
 // GLSL 1.30's sampling function names
 #define texture texture2D
 #define textureLod texture2DLod
+#define textureProj texture2DProj
 
 // The Vita's textures are at most 4096 texels wide, and the renderer's 1D textures are up to
 // 8192 wide (time of day palettes). On the Vita, a 1D texture is 128 texels wide and 64 high, the
