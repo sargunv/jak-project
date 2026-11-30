@@ -9,6 +9,8 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "common/link_types.h"
+
 #include "goalc/compiler/Env.h"
 #include "goalc/compiler/IR.h"
 #include "goalc/compiler/StaticObject.h"
@@ -363,6 +365,9 @@ std::string LLFunctionWriter::mem_ptr(const std::string& goal_addr) {
 }
 
 std::string LLFunctionWriter::symbol(const std::string& name) {
+  if (!m_file->in_debug_segment) {
+    m_file->loaded_symbols.insert(name);
+  }
   auto it = m_file->symbols.find(name);
   int idx;
   if (it == m_file->symbols.end()) {
@@ -519,6 +524,9 @@ void LLFunctionWriter::call(const RegVal* ret,
   // native: the function object holds the C function's pointer where its code would be
   // (G2C_NATIVE_FN), called with the caller's arity and the arguments' types
   auto fp = emit(fmt::format("load ptr, ptr {}", mem_ptr(fv)));
+  if (m_opt.native_check) {
+    fp = emit(fmt::format("call ptr @g2c_native_fn(ptr {}, i32 {})", fp, from_gpr(fv, "i32")));
+  }
   std::string arglist;
   for (size_t i = 0; i < vals.size(); i++) {
     arglist += fmt::format("{}{} {}", i ? ", " : "", is_q(args[i]) ? kQ : gpr(), vals[i]);
@@ -906,17 +914,28 @@ LLFileResult emit_file_llvm(FileEnv* env,
     bool writes_pp;
     bool kernel_jump;
     FunctionLocation loc;
+    // only in the native file (the all-native runtime, as the C's #ifndef G2C_PC_MIXED): the
+    // top level, and untranslated functions (no function, so the runtime can put its own there)
+    bool top_level = false;
+    bool untranslated = false;
   };
   std::vector<TableEntry> table;
   std::set<std::string> used_names;
+  auto location = [&](const FunctionEnv* fe) {
+    auto lit = func_locs.find(fe);
+    return lit != func_locs.end() ? lit->second : FunctionLocation{};
+  };
 
   const FunctionEnv* top = &env->top_level_function();
   for (auto& fe_ptr : env->functions()) {
     FunctionEnv* fe = fe_ptr.get();
-    if (fe == top) {
-      continue;  // the file's top-level code stays in the runtime
+    // In desktop mixed mode the top level runs in goalc's code (functions are replaced after it
+    // runs); the all-native runtime runs it from here, flagged G2C_FN_TOP_LEVEL.
+    const bool is_top = fe == top;
+    if (is_top && opt.mixed) {
+      continue;
     }
-    auto goal_name = function_goal_name(fe);
+    auto goal_name = is_top ? std::string("(top-level)") : function_goal_name(fe);
     auto name = mangle(goal_name);
     while (used_names.count(name)) {
       name += "_";
@@ -924,6 +943,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
     used_names.insert(name);
 
     auto state_backup = state;
+    state.in_debug_segment = location(fe).seg == DEBUG_SEGMENT && func_locs.count(fe);
     try {
       auto tf = translate_function(fe, name, &state, opt);
       functions += fmt::format("; {}\n", one_line(goal_name));
@@ -933,18 +953,29 @@ LLFileResult emit_file_llvm(FileEnv* env,
       } else if (tf.nargs > 6) {
         functions += arr_wrapper(name, tf.nargs, opt);
       }
-      FunctionLocation loc;
-      auto lit = func_locs.find(fe);
-      if (lit != func_locs.end()) {
-        loc = lit->second;
+      TableEntry entry{goal_name,    name,           tf.nargs,    tf.has_q,
+                       tf.writes_pp, tf.kernel_jump, location(fe)};
+      entry.top_level = is_top;
+      table.push_back(entry);
+      if (!is_top) {
+        result.translated.push_back(goal_name);
       }
-      table.push_back({goal_name, name, tf.nargs, tf.has_q, tf.writes_pp, tf.kernel_jump, loc});
-      result.translated.push_back(goal_name);
     } catch (Unsupported& e) {
       state = state_backup;
-      result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
+      if (is_top) {
+        result.top_level_skipped = e.what();
+      } else {
+        result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
+      }
       functions +=
           fmt::format("; NOT TRANSLATED: {} -- {}\n\n", one_line(goal_name), one_line(e.what()));
+      if (!opt.mixed) {
+        // the all-native runtime still gets its name and place
+        TableEntry entry{goal_name, name, 0, false, false, false, location(fe)};
+        entry.top_level = is_top;
+        entry.untranslated = true;
+        table.push_back(entry);
+      }
     }
   }
 
@@ -979,6 +1010,12 @@ LLFileResult emit_file_llvm(FileEnv* env,
   }
   out += "declare float @llvm.sqrt.f32(float)\n";
   out += "declare void @llvm.debugtrap()\n";
+  if (!opt.mixed) {
+    out += "declare void @g2c_rt_break() nounwind\n";
+  }
+  if (opt.native_check && !opt.mixed) {
+    out += "declare i32 @g2c_rt_symbol_debug(ptr) nounwind\n";
+  }
   out += "declare void @g2c_rt_jr(i32, i64, i64, i64, i64, i64, i64) noreturn nounwind\n";
   out += "declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)\n";
   out += "declare ptr @llvm.frameaddress.p0(i32)\n";
@@ -998,12 +1035,40 @@ LLFileResult emit_file_llvm(FileEnv* env,
   out += fmt::format("@g2c_fn = internal global [{} x i32] zeroinitializer\n\n",
                      std::max<size_t>(1, state.func_addr_idx.size()));
   out += prelude(isa == emitter::InstructionSet::ARM64) + "\n";
+  if (opt.native_check && !opt.mixed) {
+    // G2C_NATIVE_CHECK's g2c_native_fn: a native pointer outside the range of the natives the
+    // runtime installed is a function object without native code
+    out +=
+        "@g2c_native_lo = external global ptr\n"
+        "@g2c_native_hi = external global ptr\n"
+        "declare ptr @g2c_rt_bad_call(i32) nounwind\n"
+        "define internal ptr @g2c_native_fn(ptr %p, i32 %f) alwaysinline nounwind {\n"
+        "  %lo = load ptr, ptr @g2c_native_lo\n"
+        "  %hi = load ptr, ptr @g2c_native_hi\n"
+        "  %pi = ptrtoint ptr %p to i64\n"
+        "  %loi = ptrtoint ptr %lo to i64\n"
+        "  %hii = ptrtoint ptr %hi to i64\n"
+        "  %d = sub i64 %pi, %loi\n"
+        "  %r = sub i64 %hii, %loi\n"
+        "  %bad = icmp ugt i64 %d, %r\n"
+        "  br i1 %bad, label %b, label %ok\n"
+        "ok:\n"
+        "  ret ptr %p\n"
+        "b:\n"
+        "  %q = call ptr @g2c_rt_bad_call(i32 %f)\n"
+        "  ret ptr %q\n"
+        "}\n\n";
+  }
 
   // link: resolve symbols, statics and function objects
   out += fmt::format("define void @{}_link() nounwind {{\n", file);
   int t = 0;
   for (size_t i = 0; i < sym_names.size(); i++) {
-    out += fmt::format("  %t{} = call i32 @g2c_rt_symbol(ptr {})\n", t, str(sym_names[i]));
+    // a symbol only the debug segment's functions use: in the all-native runtime,
+    // g2c_rt_symbol_debug (goal2c_rt.h)
+    bool debug_only = opt.native_check && !opt.mixed && !state.loaded_symbols.count(sym_names[i]);
+    out += fmt::format("  %t{} = call i32 @{}(ptr {})\n", t,
+                       debug_only ? "g2c_rt_symbol_debug" : "g2c_rt_symbol", str(sym_names[i]));
     out += fmt::format("  %p{} = getelementptr i32, ptr @g2c_sym, i32 {}\n", t, i);
     out += fmt::format("  store i32 %t{}, ptr %p{}\n", t, t);
     t++;
@@ -1046,13 +1111,17 @@ LLFileResult emit_file_llvm(FileEnv* env,
   // {name, fn, nargs, fn_arr, fn_q, flags, seg, offset, length}
   out += fmt::format("@{}_funcs = constant [{} x %g2c_func_entry] [\n", file, table.size() + 1);
   for (auto& e : table) {
+    // goal2c_rt.h's G2C_FN_WRITES_PP (1), G2C_FN_TOP_LEVEL (2), G2C_FN_UNTRANSLATED (4) and
+    // G2C_FN_KERNEL_JUMP (8)
+    int flags = (e.writes_pp ? 1 : 0) | (e.top_level ? 2 : 0) | (e.untranslated ? 4 : 0) |
+                (e.kernel_jump ? 8 : 0);
     out += fmt::format(
-        "  %g2c_func_entry {{ ptr {}, ptr @{}, i32 {}, ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, "
+        "  %g2c_func_entry {{ ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, "
         "i32 {} }},\n",
-        str(e.goal_name), e.name, e.nargs,
-        (!e.has_q && e.nargs > 6) ? "@" + e.name + "__arr" : std::string("null"),
-        e.has_q ? "@" + e.name + "__q" : std::string("null"),
-        (e.writes_pp ? 1 : 0) | (e.kernel_jump ? 8 : 0), e.loc.seg, e.loc.offset, e.loc.length);
+        str(e.goal_name), e.untranslated ? std::string("null") : "@" + e.name, e.nargs,
+        (!e.untranslated && !e.has_q && e.nargs > 6) ? "@" + e.name + "__arr" : std::string("null"),
+        (!e.untranslated && e.has_q) ? "@" + e.name + "__q" : std::string("null"), flags, e.loc.seg,
+        e.loc.offset, e.loc.length);
   }
   out += "  %g2c_func_entry zeroinitializer\n]\n";
   out += fmt::format(
@@ -1574,7 +1643,9 @@ void IR_JumpReg::do_codegen_llvm(LLFunctionWriter& w) {
 }
 
 void IR_AsmBreak::do_codegen_llvm(LLFunctionWriter& w) {
-  w.line("call void @llvm.debugtrap()");
+  // a breakpoint, as goalc's code, in desktop mixed mode; the all-native runtime has no debugger
+  // to stop in, and logs it (the C's g2c_break)
+  w.line(w.mixed() ? "call void @llvm.debugtrap()" : "call void @g2c_rt_break()");
 }
 
 void IR_AsmFNop::do_codegen_llvm(LLFunctionWriter& w) {

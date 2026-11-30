@@ -40,8 +40,9 @@ void start_watchdog();
 //! file Jak 1 boots on the screen (without a display in a build without the renderer, which adds
 //! --no-display):
 //!   --disable-ansi -g jak1 --proj-path <data> --config-path <data>/user -- -boot -fakeiso
-//! Before that, <data_dir>/env.txt (NAME=VALUE lines) sets environment variables, which the
-//! desktop's tools take (OG_FRAME_CAPTURE_FRAMES, OG_SCREENSHOT_DIR).
+//! It also sets the environment variables of <data_dir>/env.txt (KEY=VALUE lines), which a Vita
+//! has no other way to set: the desktop tools' (OG_FRAME_CAPTURE_FRAMES, OG_SCREENSHOT_DIR) and
+//! the switches of game/goal2c/goal2c_jak1.h (GOAL2C_FINGERPRINT...).
 std::vector<char*> runtime_args(int argc, char** argv);
 
 }  // namespace vita

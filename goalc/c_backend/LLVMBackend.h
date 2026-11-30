@@ -25,6 +25,12 @@
  *   math.ll        native calls (the Vita, and the harness)
  *   math-mixed.ll  calls through g2c_host_call (desktop mixed mode, G2C_PC_MIXED in the C)
  *   math-gpr32.ll  32-bit GPRs, only to measure their cost (not equivalent, like G2C_GPR32)
+ *
+ * The native file (math.ll) is also what the all-native runtime (the Vita) builds, so it has
+ * what the C has outside G2C_PC_MIXED: the file's top level (G2C_FN_TOP_LEVEL), a table entry
+ * without a function for each function it can't translate (G2C_FN_UNTRANSLATED), and (break) as
+ * a call to g2c_rt_break (the C's G2C_NATIVE_PP). With GOAL2C_LL_VITA=1, goalc writes only that
+ * file, with each call checking its native pointer (the C's G2C_NATIVE_CHECK).
  */
 #pragma once
 
@@ -42,6 +48,10 @@ struct LLOptions {
   bool mixed = false;
   //! 64, or 32 to measure 32-bit GPRs (not equivalent, like G2C_GPR32).
   int gpr_bits = 64;
+  //! The all-native runtime's check of each call's native pointer (G2C_NATIVE_CHECK in the C):
+  //! a function object without native code calls g2c_rt_bad_call's function instead. Symbols
+  //! that only debug-segment functions use are linked with g2c_rt_symbol_debug then too.
+  bool native_check = false;
 };
 
 /*!
@@ -151,10 +161,11 @@ struct LLFileResult {
   std::string ir;
   std::vector<std::string> translated;
   std::vector<std::string> skipped;
+  std::string top_level_skipped;  // why the top level wasn't translated ("" = it was, or mixed)
 };
 
-//! Translates every function (not the top level) of a FileEnv to an LLVM IR module, with the
-//! same arguments as emit_file.
+//! Translates every function of a FileEnv to an LLVM IR module (the top level too, except in
+//! mixed mode), with the same arguments as emit_file.
 LLFileResult emit_file_llvm(FileEnv* env,
                             const std::string& obj_name,
                             const StaticLocations& statics,

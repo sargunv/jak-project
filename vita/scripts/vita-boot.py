@@ -80,6 +80,12 @@ def main() -> int:
         default=8,
         help="with the display: seconds to wait at the place before the screenshot",
     )
+    ap.add_argument(
+        "--wait",
+        type=float,
+        default=0,
+        help="seconds to wait at the title before starting play",
+    )
     args = ap.parse_args()
     state = state_dir()
     env = dict(os.environ, OG_VITA3K_STATE=str(state))
@@ -171,6 +177,7 @@ def main() -> int:
             waited = args.settle or "title"
             print(f"{time.monotonic() - start:.0f} s: {waited}, starting {args.place}")
             (data / "cmd").mkdir(exist_ok=True)
+            time.sleep(args.wait)
             (data / "cmd/in.txt").write_text(f"start {args.place}\n")
             sent = time.monotonic()
         if booted_at is not None and args.place:
@@ -179,6 +186,14 @@ def main() -> int:
             m = re.findall(
                 r"ok level #x[0-9a-f]+ symbol (\S+) target-state (.*)", results
             )
+            if results.rstrip().endswith("busy a level is loading, try again"):
+                # sent while a level loads: again, once the command file is taken
+                if not (data / "cmd/in.txt").exists():
+                    with open(out, "a") as f:
+                        f.write("(resent)\n")
+                    (data / "cmd/in.txt").write_text(f"start {args.place}\n")
+                    sent = time.monotonic()
+                continue
             # in play: target-continue still waits for the continue point's levels
             if m and m[-1][0] != "#f" and re.search(r"target-(?!continue)", m[-1][1]):
                 level = m[-1]

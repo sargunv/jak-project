@@ -15,7 +15,8 @@
  *   set <symbol> <value>             set a global
  *   ps                               the process tree: name, pid, status, state
  *   level                            the level the player is in, and the player's state
- *   start <continue point>           (start 'play (get-continue-by-name *game-info* "<point>"))
+ *   start <continue point>           (start 'play (get-continue-by-name *game-info* "<point>")),
+ *                                    or "busy" while a level loads
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -300,6 +301,13 @@ std::string run(const std::string& line) {
     auto info = symbol("*game-info*");
     if (!sym_value(start.offset) || type_name(sym_value(info.offset)) != "game-info") {
       return "error the game isn't up";
+    }
+    // Not while a level loads (loading-level is that level's heap until its login is done): the
+    // title screen loads village1 after it starts, and a start then kills the title level in the
+    // middle of that load, after which the next level overruns the title's old heap
+    // (docs/vita/ROADMAP.md). A menu never starts play then.
+    if (sym_value(symbol("loading-level").offset) != sym_value(symbol("global").offset)) {
+      return "busy a level is loading, try again";
     }
     u64 point = call(method_of(sym_value(info.offset), kGameInfoGetContinueByName),
                      {sym_value(info.offset), jak1::make_string_from_c(words[1].c_str())});

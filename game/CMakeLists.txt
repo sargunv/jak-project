@@ -435,6 +435,16 @@ else()
     add_library(runtime STATIC ${RUNTIME_SOURCE} "../third-party/glad/src/glad.c")
 endif()
 
+# vita/scripts/vita-replay.py compares the game's floats on the desktop with the Vita's, whose
+# Cortex-A9 (VFPv3, NEON) has no fused multiply-add. clang fuses a * b + c in C++ by default on
+# arm64, so OG_NO_FP_CONTRACT builds Jak 1's mips2c code without it, for that comparison. Off by
+# default: the desktop game is unchanged.
+option(OG_NO_FP_CONTRACT "Build Jak 1's mips2c code without fused multiply-adds" OFF)
+if(OG_NO_FP_CONTRACT AND NOT VITA)
+    file(GLOB OG_JAK1_MIPS2C CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mips2c/jak1_functions/*.cpp")
+    set_source_files_properties(${OG_JAK1_MIPS2C} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 if(VITA)
     target_link_libraries(runtime common fmt SDL3::SDL3 discord-rpc sound stb_image libco)
     if(OG_VITA_RENDERER)
@@ -462,21 +472,58 @@ endif()
 if(VITA)
     include("${VITASDK}/share/vita.cmake" REQUIRED)
     add_executable(gk main.cpp)
-    # Jak 1's GOAL code as C (vita/scripts/vita-goal2c.py). Without it the runtime builds, but
-    # can't run the game.
+    # Jak 1's GOAL code from goal2c (vita/scripts/vita-goal2c.py): its LLVM IR (<obj>.ll, built
+    # with clang, the default) or its C (<obj>.c, with --backend c), whichever the folder holds.
+    # Without it the runtime builds, but can't run the game.
     set(OG_VITA_GOAL2C_DIR "${PROJECT_SOURCE_DIR}/out/goal2c/vita/jak1" CACHE PATH
-        "goal2c's C for Jak 1 (vita/scripts/vita-goal2c.py)")
+        "goal2c's code for Jak 1 (vita/scripts/vita-goal2c.py)")
+    set(OG_VITA_CLANG "" CACHE FILEPATH "clang for goal2c's LLVM IR (mise's conda:clang)")
     if(EXISTS "${OG_VITA_GOAL2C_DIR}/registry.c")
-        file(GLOB OG_VITA_GOAL2C_SOURCES CONFIGURE_DEPENDS "${OG_VITA_GOAL2C_DIR}/*.c")
-        list(LENGTH OG_VITA_GOAL2C_SOURCES OG_VITA_GOAL2C_COUNT)
-        message(STATUS "Vita: ${OG_VITA_GOAL2C_COUNT} files of goal2c C from ${OG_VITA_GOAL2C_DIR}")
-        add_library(goal2c_jak1 OBJECT ${OG_VITA_GOAL2C_SOURCES})
-        target_include_directories(goal2c_jak1 PRIVATE ${PROJECT_SOURCE_DIR}/goalc/c_backend/runtime)
-        # The edge cases (NaN compares, float to int, fmin/fmax) follow goalc's arm64 backend, the
-        # one the C was translated from, so traces can be compared with an arm64 desktop.
-        target_compile_definitions(goal2c_jak1 PRIVATE G2C_NATIVE_PP G2C_SEM_ARM64 G2C_NATIVE_CHECK)
-        target_compile_options(goal2c_jak1 PRIVATE -std=gnu11 -O2 -g -fno-strict-aliasing -w)
-        target_sources(gk PRIVATE $<TARGET_OBJECTS:goal2c_jak1>)
+        file(GLOB OG_VITA_GOAL2C_IR CONFIGURE_DEPENDS "${OG_VITA_GOAL2C_DIR}/*.ll")
+        list(LENGTH OG_VITA_GOAL2C_IR OG_VITA_GOAL2C_IR_COUNT)
+        if(OG_VITA_GOAL2C_IR_COUNT GREATER 0)
+            if(NOT OG_VITA_CLANG)
+                message(FATAL_ERROR "Vita: goal2c's LLVM IR needs a clang: -DOG_VITA_CLANG=<clang> "
+                                    "(mise run vita:runtime passes mise's)")
+            endif()
+            message(STATUS "Vita: ${OG_VITA_GOAL2C_IR_COUNT} files of goal2c LLVM IR from "
+                           "${OG_VITA_GOAL2C_DIR}, with ${OG_VITA_CLANG}")
+            # The IR has no target: clang builds it for the Vita's Cortex-A9 (Thumb-2, as gcc's
+            # default, NEON and hard float, the AAPCS-VFP that VitaSDK uses), as the phase 0 bench
+            # (vita/CMakeLists.txt). Its objects link with gcc's as they are.
+            set(OG_VITA_GOAL2C_OBJS "")
+            foreach(ll ${OG_VITA_GOAL2C_IR})
+                get_filename_component(stem "${ll}" NAME_WE)
+                set(o "${CMAKE_CURRENT_BINARY_DIR}/goal2c-ll/${stem}.o")
+                add_custom_command(
+                    OUTPUT "${o}"
+                    COMMAND "${OG_VITA_CLANG}" --target=armv7a-none-eabihf -mthumb -mcpu=cortex-a9
+                            -mfpu=neon -mfloat-abi=hard -O2 -Wno-override-module -c -x ir "${ll}"
+                            -o "${o}"
+                    DEPENDS "${ll}"
+                    COMMENT "clang ${stem}.ll"
+                    VERBATIM)
+                list(APPEND OG_VITA_GOAL2C_OBJS "${o}")
+            endforeach()
+            file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/goal2c-ll")
+            add_library(goal2c_jak1 OBJECT "${OG_VITA_GOAL2C_DIR}/registry.c")
+            target_include_directories(goal2c_jak1 PRIVATE ${PROJECT_SOURCE_DIR}/goalc/c_backend/runtime)
+            target_compile_options(goal2c_jak1 PRIVATE -std=gnu11 -O2 -w)
+            target_sources(gk PRIVATE $<TARGET_OBJECTS:goal2c_jak1> ${OG_VITA_GOAL2C_OBJS})
+            set_source_files_properties(${OG_VITA_GOAL2C_OBJS} PROPERTIES EXTERNAL_OBJECT TRUE
+                                        GENERATED TRUE)
+        else()
+            file(GLOB OG_VITA_GOAL2C_SOURCES CONFIGURE_DEPENDS "${OG_VITA_GOAL2C_DIR}/*.c")
+            list(LENGTH OG_VITA_GOAL2C_SOURCES OG_VITA_GOAL2C_COUNT)
+            message(STATUS "Vita: ${OG_VITA_GOAL2C_COUNT} files of goal2c C from ${OG_VITA_GOAL2C_DIR}")
+            add_library(goal2c_jak1 OBJECT ${OG_VITA_GOAL2C_SOURCES})
+            target_include_directories(goal2c_jak1 PRIVATE ${PROJECT_SOURCE_DIR}/goalc/c_backend/runtime)
+            # The edge cases (NaN compares, float to int, fmin/fmax) follow goalc's arm64 backend,
+            # the one the C was translated from, so traces can be compared with an arm64 desktop.
+            target_compile_definitions(goal2c_jak1 PRIVATE G2C_NATIVE_PP G2C_SEM_ARM64 G2C_NATIVE_CHECK)
+            target_compile_options(goal2c_jak1 PRIVATE -std=gnu11 -O2 -g -fno-strict-aliasing -w)
+            target_sources(gk PRIVATE $<TARGET_OBJECTS:goal2c_jak1>)
+        endif()
     else()
         message(WARNING "Vita: no goal2c C in ${OG_VITA_GOAL2C_DIR}: the runtime won't run the game "
                         "(run vita/scripts/vita-goal2c.py)")
