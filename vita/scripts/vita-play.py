@@ -9,10 +9,10 @@ run vita:data) as a player would, with pad input sent through the command channe
 3. the intro plays until Jak stands at Geyser Rock (training);
 4. at Geyser Rock: run forward, jump, punch, spin, checked by Jak's position, height and states;
 5. the warp gate's switch opens only with Geyser Rock's four power cells: Jak plays the training
-   course for them by pad (training_course.py: the cell on the path and the seven scout fly
-   crates; the precursor door's and the cliff's cells, which the route doesn't play yet, are
-   given as their pickups do, (adjust *game-info* 'fuel-cell <task>)). --give-cells gives all
-   four and skips the course;
+   course for them by pad (training_course.py: the cell on the path, the seven scout fly crates,
+   and the precursor door's cell with blue eco from the vent; the cliff's cell, which the route
+   doesn't play yet, is given as its pickup does, (adjust *game-info* 'fuel-cell <task>)).
+   --give-cells gives all four and skips the course;
 6. Jak walks onto the switch, then to the warp gate, steered by the left stick from his position
    (a closed loop: each step corrects the stick for the camera from how he moved the step before),
    and circle, circle uses the gate to Sandover (village1), where he runs;
@@ -450,7 +450,7 @@ def play(p: Play, args):
             p.fail("the training course wasn't finished")
             return
         trail = []
-        # the cells the route doesn't play yet (the precursor door, the cliff), as their pickups
+        # the cell the route doesn't play yet (the cliff), as its pickup would
         for name, task in TRAINING_CELLS.items():
             if name not in played:
                 bits = struct.unpack("<I", struct.pack("<f", task))[0]

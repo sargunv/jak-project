@@ -9,9 +9,10 @@ The power cells the warp gate's switch wants, the way a player gets them:
   the ridge and runs to the door, which opens for him while the eco lasts;
 - the cell at the top of the cliff (training-climb): a climb of ledges, jump by jump.
 
-The route (level-nav.py training) holds the first two for now, then the way back to the warp
-gate's switch; the door and the cliff stopped Jak where the mesh shows a way, so vita-play.py
-gives those two cells (`level-nav.py training --door-and-cliff` writes the full route).
+The route (level-nav.py training) holds the first three, then the way back to the warp gate's
+switch. The door's way is set by hand in level-nav.py from where Jak stood in Vita3K (the mesh
+lacks the plank bridge to the vent). The cliff stopped Jak where the mesh shows a way, so
+vita-play.py gives that cell (`level-nav.py training --cliff` adds it to the route).
 
 Jak follows a route of waypoints (training-route.json) with the left stick, which the runtime's
 `walk` command aims every frame from his position and the camera, and jumps where the route
