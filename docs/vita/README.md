@@ -5,10 +5,10 @@ to the Android port. The plan is
 [issue #3](https://github.com/sargunv/jak-project/issues/3): compile GOAL ahead
 of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
 Vita runtime in Vita3K, all of its code native, and reaches a level without a
-display ([the game runtime](#the-game-runtime)). With the display, the title
-screen draws, and play stops soon after two levels are loaded (ROADMAP, Next).
-The renderer draws frames captured on the desktop in Vita3K close to the
-desktop's ([the renderer](#the-renderer)). No sound or input yet. Also here: the
+display ([the game runtime](#the-game-runtime)). With the display, Geyser Rock
+draws in play; Sandover doesn't yet (ROADMAP, Next). The renderer draws frames
+captured on the desktop in Vita3K close to the desktop's
+([the renderer](#the-renderer)). No sound or input yet. Also here: the
 toolchain, the emulator set up for unattended runs, the desktop reference on
 macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
 mode, and the phase 0 spikes and bench, run in Vita3K.
@@ -699,10 +699,15 @@ drops depth at the end of a scene, and the ocean, sky and eyes render to
 textures mid-frame); the other makes vitaGL's shader cache keep a shader's
 uniform blocks (merc's bones), so the cache can be on.
 
-`vitagl_compat` also deletes only GL names it made and hasn't deleted: vitaGL's
-names are pointers, and the loader deletes some twice. sce_gxm has no constant
-blend color, so blends with one use the nearest factors it has (exact when the
-constant is 0 or 1).
+`vitagl_compat` also deletes only GL names it made and hasn't deleted (vitaGL's
+names are pointers, and the loader deletes some twice), keeps element buffers
+uploaded each frame in main memory and draws them as client indices (vitaGL
+would allocate each upload anew), and turns what vitaGL lacks into no-ops
+instead of GL errors: debug output, `GL_TEXTURE_MAX_LEVEL`, depth textures (the
+glow sprites' depth probes) and 10-bit normals (etie's). Building `Release-vita`
+with `-DOG_VITAGL_LOG_ERRORS=ON` makes vitaGL log its errors in Vita3K's log.
+sce_gxm has no constant blend color, so blends with one use the nearest factors
+it has (exact when the constant is 0 or 1).
 
 ### Shaders on the Vita
 
