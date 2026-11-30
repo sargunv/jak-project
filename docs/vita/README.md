@@ -619,13 +619,20 @@ R2 (upper half) and L3 and R3 (lower half). The sticks pass through, and the
 game applies its own dead zone. SDL3's Vita gamepad would need the input
 manager, which belongs to the display. The command channel's
 `pad <buttons> [lx ly [rx ry]] [for <n>]` holds input on pad 0 instead of the
-controls, for tests. Vita3K's own controller mapping goes through SceCtrl too.
+controls, for tests. `ctrl <buttons> [lx ly [rx ry]] [touch x y]... [for <n>]`
+replaces SceCtrl's sample and the rear touches instead, before the mapping, so a
+test goes through the mapping too (`padread` says what the game read). Vita3K's
+own controller mapping goes through SceCtrl too.
 
 Saves: as on Android, each game's saves are the PS2 game's folder on a PS2
 folder memory card, `ux0:data/opengoal/memcards/Mcd001.ps2/BASCUS-97124AYBABTU!`
 for Jak 1, with `icon.sys`, the disc's icon, and eight bank files of the PS2
 game's size. VitaSDK's newlib can't truncate, so the runtime appends the zeros
-that pad a bank to that size. Settings are in `ux0:data/opengoal/config`.
+that pad a bank to that size. Settings are in `ux0:data/opengoal/config`
+(`OpenGOAL/jak1/settings/pc-settings.gc`). VitaSDK's `std::filesystem` doesn't
+count a device (`ux0:`) as a path's root, so `file_util::get_file_path` treats
+such a path as absolute on the Vita; before, the game wrote its settings under
+`ux0:data/opengoal/ux0:data/opengoal/config` and never found them again.
 
 `vita:platform` (`vita/scripts/vita-platform.py`) checks all three in Vita3K:
 
@@ -635,11 +642,17 @@ that pad a bank to that size. Settings are in `ux0:data/opengoal/config`.
   reports levels, spectra and the sounds and streams both started. The two
   desktop runs show how far apart two runs of one build are.
 - `input`: starts play at `training-start`, holds the left stick forward, then
-  x, and checks that Jak moved and jumped (`pos`, `track`).
+  x, and checks that Jak moved and jumped (`pos`, `track`). Then it checks the
+  mapping with `ctrl` and `padread`: the shoulders read as L1 and R1, the
+  touchpad's quarters as L2, R2, L3 and R3, buttons and sticks pass through, and
+  the left stick forward moves Jak.
 - `save`: starts play at `village1-hut`, saves to the first slot
   (`auto-save-command 'save`), checks the folder on the memory card, boots
   again, loads it from the title (`auto-save-command 'restore`), and checks that
-  Jak stands in village1. `--fresh-card` starts from an empty card.
+  Jak stands in village1. Between the boots it flips `hinttitles?` in
+  `pc-settings.gc`, and checks that the second boot loads the file and writes
+  the flipped value back out (`write-to-file`). `--fresh-card` starts from an
+  empty card and no settings.
 
 Results are in `out/vita/platform/`.
 

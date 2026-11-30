@@ -378,11 +378,13 @@ Vita runtime (phase 3):
       (below). `--audio-dump` taps the mixer on any platform.
 - [x] Input: SceCtrl as the PS2 pad (shoulders as L1 and R1), the rear
       touchpad's quarters for L2, R2, L3 and R3, and pad input from the command
-      channel. Injected input moves Jak and makes him jump at `training-start`.
+      channel. Injected input moves Jak and makes him jump at `training-start`;
+      a SceCtrl sample injected before the mapping (`ctrl`) checks the mapping.
 - [x] Saves: the PS2 game's folder on a PS2 folder memory card in
       `ux0:data/opengoal/memcards`, as on Android; settings in
       `ux0:data/opengoal/config`. A save at `village1-hut` survives a restart
-      and loads from the title.
+      and loads from the title, and so do the settings (until this was fixed
+      they went under `ux0:data/opengoal/ux0:data/...` and were never found).
 - [x] Streamed audio: the title's Naughty Dog and logo intros, VAG streams the
       overlord reads from `VAGWAD.ENG`, play and match the desktop's.
 - [ ] The renderer (only in the replay app so far).
@@ -485,25 +487,28 @@ the title's music, the Naughty Dog and logo intros (VAG streams from
 | --------------------------------------- | ----------------------- | ---------------------- |
 | Level (dBFS)                            | -29.33 and -29.33       | -29.33 and -29.33      |
 | Long-term spectrum correlation          | 1.0000                  | 1.0000                 |
-| Long-term spectrum difference           | 0.04 dB, 0.01 dB        | 0.05 dB, 0.03 dB       |
-| Spectrum correlation, 21 ms frames      | 0.991, 0.970            | 0.886, 0.921           |
+| Long-term spectrum difference           | 0.01 to 0.04 dB         | 0.01 to 0.05 dB        |
+| Spectrum correlation, 21 ms frames      | 0.970 to 0.991          | 0.886 to 0.953         |
 | Sounds started, first run               | 100 and 114, 95 matched | 100 and 96, 89 matched |
 | Streams `NDINTRO`, `LOINTRO`, first run | 0.35 s, 15.74 s         | 0.27 s, 15.75 s        |
 
-Two runs of the whole check; where a cell has one number, both runs gave it.
+Three runs of the whole check; where a cell has one number, every run gave it.
 Sounds match when the same bank and sound start within 1 s. Without
 `--headless-fps` the game runs as fast as it can (200 to 270 frames a second in
 Vita3K, more on the desktop) and the title's intro is cut short at a rate that
 depends on the machine: the long-term spectra then differ by 1.5 to 6.7 dB.
 
-| Input and saves                       | Result                                                |
-| ------------------------------------- | ----------------------------------------------------- |
-| Left stick forward for 120 frames     | Jak moves 19.0 m (to the same spot in every run)      |
-| x for 30 frames                       | `target-jump`, Jak rises 3.48 m, lands                |
-| Game frames a second, headless        | 200 to 270 (nothing paces the game without a display) |
-| Save at `village1-hut` (fresh card)   | `bank0.bin` 71680 bytes, the PS2 game's size          |
-| Restart, `'restore` from the title    | `village1`, `target-stance` 3 s later                 |
-| `'restore` from the title, empty card | stays at the title (`target-title-wait`)              |
+| Input and saves                       | Result                                                    |
+| ------------------------------------- | --------------------------------------------------------- |
+| Left stick forward for 120 frames     | Jak moves 19.0 m (to the same spot in every run)          |
+| x for 30 frames                       | `target-jump`, Jak rises 3.48 m, lands                    |
+| Game frames a second, headless        | 200 to 270 (nothing paces the game without a display)     |
+| Save at `village1-hut` (fresh card)   | `bank0.bin` 71680 bytes, the PS2 game's size              |
+| Restart, `'restore` from the title    | `village1`, `target-stance` 3 s later                     |
+| `'restore` from the title, empty card | stays at the title (`target-title-wait`)                  |
+| `ctrl`: shoulders, touch quarters     | L1, R1; L2, R2 (upper), L3, R3 (lower), as `padread`      |
+| `ctrl`: left stick forward, 120       | Jak moves 18.3 to 19.4 m (from where the checks left him) |
+| Settings, `hinttitles?` flipped       | found and loaded on the next boot, written back flipped   |
 
 ### Renderer replay (Geyser Rock, frame 1400)
 
