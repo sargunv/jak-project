@@ -247,6 +247,18 @@ static std::shared_ptr<GfxDisplay> gl_make_display(int width,
     }
     gl_inited = true;
     vita::log_gl_memory("renderer created");
+    // OG_RENDER_ONLY=tfrag,tie,...: draw only these kinds of bucket renderers (render-replay's
+    // --only), to find which one a problem comes from
+    if (const char* only = std::getenv("OG_RENDER_ONLY")) {
+      std::vector<std::string> names;
+      std::stringstream ss(only);
+      std::string name;
+      while (std::getline(ss, name, ',')) {
+        names.push_back(name);
+      }
+      lg::info("[vita] {} bucket renderers on (OG_RENDER_ONLY={})",
+               g_gfx_data->ogl_renderer.enable_only(names), only);
+    }
   }
   auto display = std::make_shared<GLDisplay>(window, nullptr, is_main);
   display->set_imgui_visible(false);

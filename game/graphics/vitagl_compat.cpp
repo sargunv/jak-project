@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <vitaGL.h>
 
@@ -316,8 +317,32 @@ void og_vita_gl_buffer_places(size_t* video, size_t* heap, size_t* pools) {
   *pools = g_where_total[kWherePool];
 }
 
+// vitaGL's names are pointers to its objects, so deleting a name twice or one never made frees
+// memory that isn't the object's: newlib's heap was corrupted when the loader unloaded a level
+// (it deletes a level's hfrag index buffer twice, and buffers Jak 1 never makes). Only live names
+// are deleted.
+std::unordered_set<GLuint> g_live_buffers, g_live_textures;
+
+void og_vita_gen_buffers(GLsizei n, GLuint* buffers) {
+  glGenBuffers(n, buffers);
+  for (GLsizei i = 0; i < n; i++) {
+    g_live_buffers.insert(buffers[i]);
+  }
+}
+
+void og_vita_gen_textures(GLsizei n, GLuint* textures) {
+  glGenTextures(n, textures);
+  for (GLsizei i = 0; i < n; i++) {
+    g_live_textures.insert(textures[i]);
+  }
+}
+
 void og_vita_delete_buffers(GLsizei n, const GLuint* buffers) {
   for (GLsizei i = 0; i < n; i++) {
+    if (!g_live_buffers.erase(buffers[i])) {
+      continue;
+    }
+    glDeleteBuffers(1, &buffers[i]);
     auto it = g_buffer_bytes.find(buffers[i]);
     if (it != g_buffer_bytes.end()) {
       (it->second.stream ? g_stream_total : g_static_total) -= it->second.bytes;
@@ -326,18 +351,20 @@ void og_vita_delete_buffers(GLsizei n, const GLuint* buffers) {
     }
     g_buffers.erase(buffers[i]);
   }
-  glDeleteBuffers(n, buffers);
 }
 
 void og_vita_delete_textures(GLsizei n, const GLuint* textures) {
   for (GLsizei i = 0; i < n; i++) {
+    if (!g_live_textures.erase(textures[i])) {
+      continue;
+    }
+    glDeleteTextures(1, &textures[i]);
     auto it = g_texture_bytes.find(textures[i]);
     if (it != g_texture_bytes.end()) {
       g_texture_total -= it->second;
       g_texture_bytes.erase(it);
     }
   }
-  glDeleteTextures(n, textures);
 }
 
 void og_vita_count_texture(size_t bytes) {

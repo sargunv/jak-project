@@ -263,8 +263,13 @@ void og_vita_gl_memory(size_t* static_buffers, size_t* stream_buffers, size_t* t
 // pools
 void og_vita_gl_buffer_places(size_t* video, size_t* heap, size_t* pools);
 void og_vita_count_texture(size_t bytes);
+// Deletes only names that were made and not deleted yet (vitagl_compat.cpp).
+void og_vita_gen_buffers(GLsizei n, GLuint* buffers);
+void og_vita_gen_textures(GLsizei n, GLuint* textures);
 void og_vita_delete_buffers(GLsizei n, const GLuint* buffers);
 void og_vita_delete_textures(GLsizei n, const GLuint* textures);
+#define glGenBuffers og_vita_gen_buffers
+#define glGenTextures og_vita_gen_textures
 #define glDeleteBuffers og_vita_delete_buffers
 #define glDeleteTextures og_vita_delete_textures
 
