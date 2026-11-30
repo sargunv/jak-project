@@ -115,9 +115,11 @@ def main() -> int:
 
     a, b = load(args.a), load(args.b)
     ea, eb = events(args.a), events(args.b)
-    plays_a = [(t, w) for t, w in ea if w.startswith("play ")]
-    plays_b = [(t, w) for t, w in eb if w.startswith("play ")]
-    align = args.align or (plays_a[0][1] if plays_a else None)
+    # sounds 989snd starts, and the overlord's VAG streams
+    plays_a = [(t, w) for t, w in ea if w.startswith(("play ", "vag "))]
+    plays_b = [(t, w) for t, w in eb if w.startswith(("play ", "vag "))]
+    first = [w for _, w in plays_a if w.startswith("play ")]
+    align = args.align or (first[0] if first else None)
     ta = next((t for t, w in ea if w == align), None)
     tb = next((t for t, w in eb if w == align), None)
     if ta is None or tb is None:
@@ -186,14 +188,18 @@ def main() -> int:
         "sounds_a": len(wa),
         "sounds_b": len(wb),
         "sounds_matched": matched,
+        "vag_a": sum(1 for _, w in wa if w.startswith("vag ")),
+        "vag_b": sum(1 for _, w in wb if w.startswith("vag ")),
         "loads_a": [w for _, w in ea if w.startswith("load ")],
         "loads_b": [w for _, w in eb if w.startswith("load ")],
     }
     for key, value in report.items():
         if not key.startswith("loads"):
             print(f"{key}: {value}")
-    print(f"sounds in a: {' '.join(f'{t}:{w[5:]}' for t, w in wa)}")
-    print(f"sounds in b: {' '.join(f'{t}:{w[5:]}' for t, w in wb)}")
+    for name, sounds in (("a", wa), ("b", wb)):
+        listed = " ".join(f"{t}:{w}" for t, w in sounds[:12])
+        more = f" ... ({len(sounds)} in all)" if len(sounds) > 12 else ""
+        print(f"sounds in {name}: {listed}{more}")
     if args.json:
         report["sounds_a_list"] = wa
         report["sounds_b_list"] = wb

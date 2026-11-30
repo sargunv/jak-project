@@ -19,6 +19,7 @@
 #include "common/versions/versions.h"
 
 #include "game/common/game_common_types.h"
+#include "game/graphics/gfx.h"
 #include "game/sound/989snd/output_dump.h"
 #ifndef OG_VITA_NO_RENDERER
 #include "graphics/gfx_test.h"
@@ -135,6 +136,7 @@ int main(int argc, char** argv) {
 #endif
   std::string audio_dump_path;
   int audio_dump_seconds = 0;
+  int headless_fps = 0;
   std::vector<std::string> game_args;
   CLI::App app{"OpenGOAL Game Runtime"};
   app.add_flag("--version", show_version, "Display the built revision");
@@ -171,6 +173,9 @@ int main(int argc, char** argv) {
   app.add_option("--audio-dump", audio_dump_path,
                  "Also write what the sound mixer outputs to this WAV file, and the sounds it "
                  "starts to a .events.txt file next to it (to compare audio between platforms)");
+  app.add_option("--headless-fps", headless_fps,
+                 "With --no-display, pace the game at this many frames a second (default: as fast "
+                 "as it runs)");
   app.add_option("--audio-dump-seconds", audio_dump_seconds,
                  "Stop the --audio-dump after this many seconds of audio (default: no limit)");
   app.footer(game_arg_documentation());
@@ -202,6 +207,7 @@ int main(int argc, char** argv) {
   if (!audio_dump_path.empty()) {
     snd::set_output_dump(audio_dump_path, audio_dump_seconds);
   }
+  Gfx::set_headless_fps(headless_fps);
 
   if (show_version) {
     lg::print("{}", build_revision());

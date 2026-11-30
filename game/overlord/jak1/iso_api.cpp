@@ -1,5 +1,8 @@
 #include "iso_api.h"
 
+#include <cstring>
+#include <string>
+
 #include "iso_queue.h"
 
 #include "common/log/log.h"
@@ -9,6 +12,7 @@
 #include "game/overlord/common/srpc.h"
 #include "game/overlord/jak1/iso.h"
 #include "game/sce/iop.h"
+#include "game/sound/989snd/output_dump.h"
 
 using namespace iop;
 
@@ -76,6 +80,10 @@ void PlayVAGStream(FileRecord* file,
                    s32 volume,
                    u32 priority,
                    Vec3w* trans) {
+  if (snd::output_dump_enabled()) {  // --audio-dump
+    snd::output_dump_event(
+        "vag " + (vag ? std::string(vag->name, strnlen(vag->name, sizeof(vag->name))) : "-"));
+  }
   auto cmd = GetVAGCommand();
   cmd->cmd_id = PLAY_VAG_STREAM;
   cmd->messagebox_to_reply = 0;

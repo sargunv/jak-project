@@ -10,9 +10,10 @@ Needs the runtime (mise run vita:runtime) and its data bundle (vita-data.py) on 
 the Vita3K state folder ($OG_VITA3K_STATE, default $VITA3K_HOME/home-runtime); audio also needs
 the desktop's gk (mise run desktop:build). Results go to out/vita/platform/.
 
-audio: boots the desktop's gk and the Vita runtime without a display, each with --audio-dump (the
-mixer's output as a WAV, and the sounds it starts), for --seconds from boot, and compares them with
-audio-compare.py, aligned on the title's music.
+audio: boots the desktop's gk (twice, for a baseline) and the Vita runtime without a display at 60
+frames a second (--headless-fps 60, so the title's intro plays at its speed), each with
+--audio-dump (the mixer's output as a WAV, and the sounds it starts), for --seconds from boot, and
+compares them with audio-compare.py, aligned on the title's music.
 input: starts play at training-start, holds the left stick forward through the command channel's
 `pad`, and checks that Jak moved (`pos`) and that he jumps with x.
 save: starts play at village1-hut, saves to slot 1 (auto-save-command 'save), stops Vita3K,
@@ -71,6 +72,8 @@ def desktop_dump(out: pathlib.Path, name: str, seconds: int):
                     "jak1",
                     "--config-path",
                     tmp,
+                    "--headless-fps",
+                    "60",
                     "--audio-dump",
                     str(out / f"{name}.wav"),
                     "--audio-dump-seconds",
@@ -129,7 +132,8 @@ def check_audio(args) -> bool:
 
     print(f"Vita3K: {seconds} s from boot")
     set_args(
-        f"--audio-dump ux0:data/opengoal/log/audio.wav --audio-dump-seconds {seconds}"
+        "--headless-fps 60 --audio-dump ux0:data/opengoal/log/audio.wav "
+        f"--audio-dump-seconds {seconds}"
     )
     data = vita_session.data_dir()
     for f in ("log/audio.wav", "log/audio.events.txt"):
@@ -322,9 +326,9 @@ def check_save(args) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("check", choices=["audio", "input", "save", "all"])
-    ap.add_argument("--seconds", type=int, default=40, help="audio: dump length")
+    ap.add_argument("--seconds", type=int, default=45, help="audio: dump length")
     ap.add_argument(
-        "--compare-seconds", type=int, default=25, help="audio: compared from the music"
+        "--compare-seconds", type=int, default=30, help="audio: compared from the music"
     )
     ap.add_argument(
         "--min-ltas",
