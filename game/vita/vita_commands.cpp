@@ -279,8 +279,8 @@ std::string run(const std::string& line) {
     if (type_name(sym_value(lev.offset)) != "level-group") {
       return "error the game isn't up";
     }
-    u64 l = call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside),
-                 {sym_value(lev.offset)});
+    u64 l =
+        call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside), {sym_value(lev.offset)});
     std::string level = "#f";
     if (type_name(l) == "level") {
       level = describe(*(u32*)host((u32)l + 4 - 4));  // level name, offset 4
