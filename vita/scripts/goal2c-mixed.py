@@ -642,11 +642,11 @@ SUITE_REPLAYS = sorted((ROOT / "vita/scripts/replays").glob("*.txt"))  # played 
 # Jak 2 (--game jak2): a jump to the -start continue point of every level on the disc (from
 # goal_src/jak2/engine/level/level-info.gc; the developers' test levels left out), the opening
 # cutscene without input, and places booted with -debug. No mechanics or recorded play yet
-# (GOAL2C_PROGRESS is Jak 1's, and there's no Jak 2 recording). Left out: title-start (goalc's
-# code dies too: the title's progress menu links progress-minimap, a file read as GOAL 0.0 in
-# deterministic mode) and demo-start (the jump leaves ctywide's traffic-manager alive after its
-# level is gone, and the kernel runs its trans-hook in freed memory, now hiphog-part's code:
-# goalc's code survives it by luck, mixed mode's different registers don't).
+# (GOAL2C_PROGRESS is Jak 1's, and there's no Jak 2 recording). title-start opens the title's
+# menu, whose map loads into the end of a DMA buffer (see after_dma_chain). Left out: demo-start
+# (the jump leaves ctywide's traffic-manager alive after its level is gone, and the kernel runs
+# its trans-hook in freed memory, now hiphog-part's code: goalc's code survives it by luck, mixed
+# mode's different registers don't).
 JAK2_SUITE_PLACES = [
     "game-start",
     "prison-start",
@@ -700,6 +700,7 @@ JAK2_SUITE_PLACES = [
     "village1-start",
     "nest-start",
     "nestb-start",
+    "title-start",
 ]
 JAK2_SUITE_STILL = ["intro-start"]
 JAK2_SUITE_DEBUG = ["ctysluma-start", "sewer-start", "castle-start"]
@@ -860,12 +861,20 @@ def main() -> int:
         action="store_true",
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
     )
+    ap.add_argument(
+        "--mixed-env",
+        nargs="+",
+        default=[],
+        metavar="NAME=VALUE",
+        help="extra environment for the mixed-mode run only (diagnosis, e.g. GOAL2C_OBJ_GOAL=all)",
+    )
     args = ap.parse_args()
     set_game(args.game)
+    MIXED.update(kv.split("=", 1) for kv in args.mixed_env)
     args.llvm = args.backend == "llvm"
     prune_configs()
     if args.goalc_kernel:
-        MIXED.clear()
+        MIXED.pop("GOAL2C_NATIVE_KERNEL", None)
     DEBUG["on"] = args.debug
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})

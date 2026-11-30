@@ -526,12 +526,17 @@ TextureAnimator::TextureAnimator(ShaderLibrary& shaders,
 
   // single integer index parameter
   glEnableVertexAttribArray(0);
+#ifdef __vita__
+  // no 32-bit integer attributes (vitagl_compat.h): the index's low byte (little-endian)
+  glVertexAttribIPointer(0, 1, GL_UNSIGNED_BYTE, sizeof(Vertex), nullptr);
+#else
   glVertexAttribIPointer(0,               // location 0 in the shader
                          1,               // 1 per vertex
                          GL_INT,          //
                          sizeof(Vertex),  //
                          nullptr          //
   );
+#endif
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindVertexArray(0);
 

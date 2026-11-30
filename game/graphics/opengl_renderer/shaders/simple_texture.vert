@@ -1,6 +1,6 @@
 #version 410 core
 
-layout (location = 0) in int index_in;
+layout (location = 0) in int index_in;  // u8: the Vita reads it normalized
 layout (location = 1) in vec4 color_in;
 
 uniform vec2 tex_coord_0;

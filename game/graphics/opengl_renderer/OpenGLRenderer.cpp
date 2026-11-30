@@ -143,6 +143,9 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
   }
 #ifdef __vita__
   vita::log_gl_memory("common level loaded");
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    lg::error("[vita] OpenGL error 0x{:x} before: common level loaded", (unsigned)error);
+  }
 #endif
 
   // initialize all renderers
@@ -160,7 +163,14 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
   }
 
 #ifdef __vita__
+  if (m_texture_animator) {
+    // (Jak 1 keeps them: its CPU sky blend reads the sky's)
+    m_render_state.loader->free_common_texture_pixels();
+  }
   vita::log_gl_memory("texture animator created");
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    lg::error("[vita] OpenGL error 0x{:x} before: texture animator created", (unsigned)error);
+  }
 #endif
   m_merc2 = std::make_shared<Merc2>(m_render_state.shaders, anim_slot_array());
 #ifdef __vita__
@@ -172,6 +182,9 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
 #endif
 #ifdef __vita__
   vita::log_gl_memory("merc and generic created");
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    lg::error("[vita] OpenGL error 0x{:x} before: merc and generic created", (unsigned)error);
+  }
 #endif
 
   // initialize all renderers
@@ -1092,6 +1105,15 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     auto prof = m_profiler.root()->make_scoped_child("blit-display");
     blit_display(prof);
   }
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} in blit-display", (unsigned)error);
+    }
+  }
+#endif
 
   // apply effects done with PCRTC registers, as well as blit the framebuffer to the window and
   // apply brightness/contrast
@@ -1104,6 +1126,15 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
       glFinish();
     }
   }
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} in pcrtc", (unsigned)error);
+    }
+  }
+#endif
 
   m_last_pmode_alp = settings.pmode_alp_register;
 
@@ -1476,6 +1507,15 @@ void OpenGLRenderer::dispatch_buckets_jak2(DmaFollower dma,
       glFinish();
     }
 
+#ifdef __vita__
+    // which renderer made an OpenGL error (vitaGL keeps the first until it's read), once each
+    if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+      static std::set<std::string> reported;
+      if (reported.insert(g_current_renderer).second) {
+        lg::error("[vita] OpenGL error 0x{:x} in {}", (unsigned)error, g_current_renderer);
+      }
+    }
+#endif
     // lg::info("Render: {} end", g_current_renderer);
     //  should have ended at the start of the next chain
     ASSERT(dma.current_tag_offset() == m_render_state.next_bucket);

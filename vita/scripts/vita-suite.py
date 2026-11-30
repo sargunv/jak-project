@@ -18,12 +18,19 @@ active. A place passes when:
 When the runtime stops (an abort or a crash), the place fails and Vita3K starts again for the
 next one. The logs of each place go to out/vita/suite/<place>.log.
 
-    python3 vita/scripts/vita-suite.py [--settle 10] [place ...]
+--game jak2 runs out/build/Release-vita-jak2/game/opengoal.vpk (vita:runtime --game jak2) with its
+bundle (vita:data --game jak2), args-jak2.txt and log/jak2.log, over the places of
+goal2c-mixed.py's Jak 2 suite (any continue point of goal_src/jak2/engine/level/level-info.gc can
+be named). A place's levels are those its continue point wants (up to six), the level status is
+level-group's method 28, and the logs go to out/vita/suite-jak2/.
+
+    python3 vita/scripts/vita-suite.py [--game jak1] [--settle 10] [--display] [place ...]
 
 Exit status: 0 when every place passed.
 """
 
 import argparse
+import importlib.util
 import os
 import pathlib
 import re
@@ -32,9 +39,14 @@ import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-VPK = ROOT / "out/build/Release-vita/game/opengoal.vpk"
 OUT = ROOT / "out/vita/suite"
 LEVEL_INFO = ROOT / "goal_src/jak1/engine/level/level-info.gc"
+# --game: the VPK's preset, the output folder, the args file, level-group's level-status method
+GAMES = {
+    "jak1": ("Release-vita", "suite", "args.txt", 25),
+    "jak2": ("Release-vita-jak2", "suite-jak2", "args-jak2.txt", 28),
+}
+GAME = "jak1"
 CONTINUE = re.compile(
     r"'continue-point\s+:name \"([a-z0-9-]+)\"\s+:level '([a-z0-9-]+)(.*?):lev0 '([a-z0-9-]+)"
     r".*?:lev1 (?:'([a-z0-9-]+)|#f)",
@@ -42,9 +54,11 @@ CONTINUE = re.compile(
 )
 # levels of level-info.gc that aren't in the game's data (no DGO on the disc)
 NOT_ON_DISC = {"halfpipe", "test-zone"}
-# what fails a place in the game's log and in Vita3K's
+# what fails a place in the game's log and in Vita3K's (Jak 2's kernel also says "dkernel: ... (this
+# is okay)" when a level's object defines a type the game already had)
 GAME_ERRORS = re.compile(
-    r"Message: \[ERROR\]|dkernel: |has overrun heap|\[vita\] call to .* without native code"
+    r"Message: \[ERROR\]|dkernel: (?!.*\(this is okay\))|has overrun heap"
+    r"|\[vita\] call to .* without native code"
 )
 VITA3K_ERRORS = re.compile(r"Invalid (read|write) at")
 TITLE = "GAMEPLAY: enter title"
@@ -52,8 +66,32 @@ TITLE = "GAMEPLAY: enter title"
 
 def places() -> list[tuple[str, str, set[str]]]:
     """(continue point, its level, the levels it loads (lev0, lev1)) in level-info.gc's order."""
+    if GAME == "jak2":
+        return jak2_places()
     found = CONTINUE.findall(LEVEL_INFO.read_text())
     return [(p, lev, {l0, l1} - {""}) for p, lev, _, l0, l1 in found if lev not in NOT_ON_DISC]
+
+
+def jak2_places() -> list[tuple[str, str, set[str]]]:
+    """Jak 2's continue points: (name, level, the levels its :want list loads), the suite's places
+    first (goal2c-mixed.py's JAK2_SUITE_PLACES, the default), then the others."""
+    text = (ROOT / "goal_src/jak2/engine/level/level-info.gc").read_text()
+    found = {}
+    for block in text.split("'continue-point")[1:]:
+        m = re.search(r':name "([a-z0-9-]+)"\s+:level \'([a-z0-9-]+)', block)
+        if m and m.group(1) not in found:
+            want = re.search(r":want (.*?)\n\s+\)", block, re.DOTALL)
+            loads = set(re.findall(r":name '([a-z0-9-]+)", want.group(1) if want else ""))
+            found[m.group(1)] = (m.group(1), m.group(2), loads | {m.group(2)})
+    suite = suite_places_jak2()
+    return [found[p] for p in suite if p in found] + [v for k, v in found.items() if k not in suite]
+
+
+def suite_places_jak2() -> list[str]:
+    spec = importlib.util.spec_from_file_location("mixed", ROOT / "vita/scripts/goal2c-mixed.py")
+    mixed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mixed)
+    return list(mixed.JAK2_SUITE_PLACES)
 
 
 class Vita3K:
@@ -68,17 +106,16 @@ class Vita3K:
         (self.data / "cmd").mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, OG_VITA3K_STATE=str(state))
         cmd = [str(ROOT / "vita/tools/vita3k-run.sh"), str(vpk), "--timeout", "100000"]
-        cmd += ["--out", str(out), "--log", "ux0:data/opengoal/log/jak1.log"]
+        cmd += ["--out", str(out), "--log", f"ux0:data/opengoal/log/{GAME}.log"]
         cmd += ["--log", "ux0:data/opengoal/log/boot.log"]
         self.run_log = open(out.parent / f"{out.name}-run.txt", "w")  # noqa: SIM115 (closed in stop)
         self.proc = subprocess.Popen(cmd, env=env, stdout=self.run_log, stderr=subprocess.STDOUT)
-        self.answered = 0  # results read from out.txt
 
     def running(self) -> bool:
         return self.proc.poll() is None
 
     def game_log(self) -> str:
-        p = self.data / "log/jak1.log"
+        p = self.data / f"log/{GAME}.log"
         return p.read_text(errors="replace") if p.exists() else ""
 
     def emu_log(self) -> str:
@@ -88,19 +125,26 @@ class Vita3K:
     def command(self, line: str, timeout: float = 15) -> str | None:
         """Sends one command and waits for its result (None if the runtime stopped or didn't
         answer)."""
-        cmd_in, cmd_out = self.data / "cmd/in.txt", self.data / "cmd/out.txt"
+        cmd_in = self.data / "cmd/in.txt"
         deadline = time.monotonic() + timeout
         while cmd_in.exists() and time.monotonic() < deadline and self.running():
             time.sleep(0.1)
+        # only a result for this line: one for a command that timed out can come in later
+        before = len(self.results())
         cmd_in.write_text(line + "\n")
         while time.monotonic() < deadline and self.running():
-            text = cmd_out.read_text(errors="replace") if cmd_out.exists() else ""
-            results = re.split(r"^> ", text, flags=re.MULTILINE)[1:]
-            if len(results) > self.answered:
-                self.answered = len(results)
-                return results[-1].split("\n", 1)[1].strip()
+            for result in self.results()[before:]:
+                sent, _, answer = result.partition("\n")
+                if sent.strip() == line.strip():
+                    return answer.strip()
             time.sleep(0.2)
         return None
+
+    def results(self) -> list[str]:
+        """out.txt's results: each the command line, then its answer."""
+        cmd_out = self.data / "cmd/out.txt"
+        text = cmd_out.read_text(errors="replace") if cmd_out.exists() else ""
+        return re.split(r"^> ", text, flags=re.MULTILINE)[1:]
 
     def stop(self) -> None:
         if self.running():
@@ -123,19 +167,21 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
     t0 = time.monotonic()
     while True:  # start answers busy while a level loads
         r = v.command(f"start {place}")
-        if r is None:
+        if r is None and not v.running():
             return False, "no answer to start (runtime stopped)"
-        if not r.startswith("busy"):
+        # no answer in 15 s while the runtime runs: the first command after boot can wait that
+        # long for the title's loads on a loaded machine; ask again, as for busy
+        if r is not None and not r.startswith("busy"):
             break
         if time.monotonic() - t0 > args.timeout:
-            return False, "start stayed busy"
+            return False, "start stayed busy" if r else "no answer to start"
         time.sleep(1)
     if not r.startswith("ok"):
         return False, f"start: {r}"
     status, where, active_at = "-", "-", None
     while time.monotonic() - t0 < args.timeout and v.running():
         time.sleep(1)
-        r = v.command(f"method *level* 25 '{level}")
+        r = v.command(f"method *level* {GAMES[GAME][3]} '{level}")
         m = re.search(r"symbol (\S+)", r or "")
         status = m.group(1) if m else (r or "-")
         r = v.command("level")
@@ -161,7 +207,7 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
         return False, note + "; the runtime stopped"
     if errors:
         lines = [line for line in game.splitlines() if GAME_ERRORS.search(line)]
-        return False, note + f"; {len(lines)} errors in jak1.log: {lines[0][:120]}"
+        return False, note + f"; {len(lines)} errors in {GAME}.log: {lines[0][:120]}"
     if bad_access:
         first = next(line for line in emu.splitlines() if VITA3K_ERRORS.search(line))
         return False, note + f"; {bad_access} invalid accesses: {first[-110:]}"
@@ -171,20 +217,29 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("places", nargs="*", help="continue points (default: all of level-info.gc)")
-    ap.add_argument("--vpk", default=str(VPK))
+    ap.add_argument("--game", choices=list(GAMES), default="jak1")
+    ap.add_argument("--vpk", default="", help="default: the game's opengoal.vpk")
     ap.add_argument("--timeout", type=float, default=60, help="seconds for a level to load")
     ap.add_argument("--settle", type=float, default=10, help="seconds to run once it's active")
     ap.add_argument("--boot-timeout", type=float, default=120, help="seconds to the title")
     ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     args = ap.parse_args()
+    global GAME, OUT
+    GAME = args.game
+    preset, out_name, args_name, _ = GAMES[GAME]
+    OUT = ROOT / "out/vita" / out_name
+    args.vpk = args.vpk or str(ROOT / f"out/build/{preset}/game/opengoal.vpk")
     home = os.environ.get("VITA3K_HOME")
     if not home:
         sys.exit("error: VITA3K_HOME isn't set (mise sets it)")
     state = pathlib.Path(os.environ.get("OG_VITA3K_STATE", os.path.join(home, "home-runtime")))
     data = state / "Library/Application Support/Vita3K/Vita3K/fs/ux0/data/opengoal"
-    if not (data / "out/jak1/iso/KERNEL.CGO").exists():
+    if not (data / f"out/{GAME}/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
     todo = places()
+    if GAME == "jak2" and not args.places:
+        suite = set(suite_places_jak2())
+        todo = [t for t in todo if t[0] in suite]
     if args.places:
         known = {p: (p, lev, loads) for p, lev, loads in todo}
         missing = [p for p in args.places if p not in known]
@@ -192,7 +247,7 @@ def main() -> int:
             sys.exit(f"error: not continue points: {' '.join(missing)}")
         todo = [known[p] for p in args.places]
     # args.txt: the default command line, without the display unless --display
-    (data / "args.txt").write_text("+\n" if args.display else "+ --no-display\n")
+    (data / args_name).write_text("+\n" if args.display else "+ --no-display\n")
     OUT.mkdir(parents=True, exist_ok=True)
     vpk = pathlib.Path(args.vpk).resolve()
     start = time.monotonic()

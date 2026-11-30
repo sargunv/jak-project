@@ -51,7 +51,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to LLVM IR (or C) for the Vita runtime                                           |
 | `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                                     |
 | `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                       |
-| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)           |
+| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point (Jak 2: its suite's) in one Vita3K run, checks each level        |
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
@@ -592,6 +592,13 @@ runtime stopping (Vita3K is started again for the next place). Logs per place go
 to `out/vita/suite/`. Like `vita:data` and `vita:boot`, it uses the state folder
 `$VITA3K_HOME/home-runtime` unless `OG_VITA3K_STATE` names another (one per
 checkout or task, so that runs at the same time don't share a memory card).
+`--game jak2` does the same over the places of Jak 2's desktop suite (53), with
+the levels each continue point wants, level-group's `level-status` (method 28)
+and logs in `out/vita/suite-jak2/`. Jak 2's kernel logs "dkernel: ... (this is
+okay)" when a level defines a type the game already has; that doesn't fail a
+place. The script reads only the result of the command it sent: under load, the
+first command after boot can wait more than its 15 s for the title's loads, and
+its late answer used to be taken for the next command's.
 
 `vita:replay-check` (`vita/scripts/vita-replay.py --place training-start`)
 compares the Vita with the desktop frame by frame. Both runs are deterministic,
@@ -872,8 +879,10 @@ mise run desktop:goal2c-suite --game jak2         # translate, build, compare (a
 mise run vita:runtime --game jak2                 # out/build/Release-vita-jak2/game/opengoal.vpk
 export OG_VITA3K_STATE=$VITA3K_HOME/home-jak2     # a Vita3K state of its own (a clone of home-runtime)
 mise run vita:data --game jak2                    # out/jak2's bundle, 5 GB, beside Jak 1's
-mise run vita:boot --game jak2                    # to the title (no --place yet)
-python3 vita/scripts/vita-jumps.py                # every suite place, one boot each
+mise run vita:boot --game jak2                    # to the title, with the display
+mise run vita:boot --game jak2 --place ctysluma-start --audio --walk   # Haven City
+mise run vita:suite --game jak2 [--display]       # every suite place in one Vita3K run
+python3 vita/scripts/vita-jumps.py                # every suite place, one boot each, no display
 ```
 
 Jak 2 goes through the same steps as Jak 1, with `--game jak2` (default `jak1`)
@@ -903,23 +912,37 @@ on `goal2c-mixed.py`, `vita-goal2c.py`, `vita-data.py`, `vita-boot.py`,
   `kboot`). Jak 2 has lambdas of 12 bytes, patched with a single `b` to their C
   entry (GOAL code and the entry zone are both in GOAL memory's executable view,
   less than 128 MB apart).
-- Two changes to Jak 2's GOAL sources, both for the translated code and neutral
-  for the game: `PROCESS_STACK_SIZE` goes from `#x4000` to `#x6000` as in Jak
-  1's PC port (temporary threads are made that far below the top of the stack
-  they run on, and a trans hook's C frames overwrote its own `cpu-thread`), and
-  `pc-draw-bones` zeroes its 40 blend shape weights as Jak 1's `draw-bones`.
+- Three changes to Jak 2's GOAL sources, for the translated code and neutral for
+  the game: `PROCESS_STACK_SIZE` goes from `#x4000` to `#x6000` as in Jak 1's PC
+  port (temporary threads are made that far below the top of the stack they run
+  on, and a trans hook's C frames overwrote its own `cpu-thread`),
+  `pc-draw-bones` zeroes its 40 blend shape weights as Jak 1's `draw-bones`, and
+  `mammoth-update-ik` sets its query's `ignore-pat` before it fills the collide
+  cache for the first leg (the other legs got the probe's from the leg before;
+  the first read old stack, which differs between goalc's and C's frames, and
+  moved a foot 4 cm at `nest-start`).
 - The masked DMA hash also zeroes the `w` of `(S, T, 1.0, w)` vectors in Jak 2's
   pc-port camera packet (`add-pc-camera-data` leaves 6 of its 25 qwords as the
   buffer held them) and in `texture-anim`'s pc-port packets.
 - The suite (`JAK2_SUITE_PLACES` in `goal2c-mixed.py`): a jump to the `-start`
   continue point of every level on the disc (52), `intro-start` without input
-  for 120 s, and `ctysluma-start`, `sewer-start`, `castle-start` with `-debug`.
-  Left out: `title-start` (goalc's code dies too: the title's menu links
-  `progress-minimap`, read as a GOAL 0.0 file in deterministic mode) and
-  `demo-start` (the jump leaves ctywide's `traffic-manager` alive after its
+  for 120 s, `title-start` (the route opens the title's menu), and
+  `ctysluma-start`, `sewer-start`, `castle-start` with `-debug`: 57 checks. Left
+  out: `demo-start` (the jump leaves ctywide's `traffic-manager` alive after its
   level is gone, and the kernel runs its trans hook in freed memory: goalc's
-  code survives it by luck). No mechanics or recorded play yet:
-  `GOAL2C_PROGRESS` is Jak 1's.
+  code survives it by luck).
+- Deterministic runs zero each sent frame's DMA buffers only as far as any frame
+  filled them: Jak 2's map (`bigmap`) loads the world map and the
+  `progress-minimap` texture page into the end of frame 0's `global-buf`, and
+  zeroing all of it erased them (goalc's code died at `title-start` too). The
+  camera packet's fog `w`, which the game doesn't set, is masked in the hash. No
+  mechanics or recorded play yet: `GOAL2C_PROGRESS` is Jak 1's.
+- Finding what differs: `--bisect` finds the object, and
+  `--mixed-env GOAL2C_OBJ_GOAL=...` or `GOAL2C_FN_GOAL=...` runs mixed mode with
+  chosen objects or functions kept in goalc's code.
+  `GOAL2C_MEM_DUMP=<frame>:<start>: <size>` dumps GOAL memory at a frame (start
+  past the first, unmapped page) and `GOAL2C_MEM_DUMP_SYMS=<symbol>,...` logs
+  those symbols' values with it, to tell what the differing words are.
 
 The Vita runtime builds one game per VPK, since the two games' translated files
 share names: CMake's `OG_VITA_GAME` (`jak1` or `jak2`, preset
@@ -928,13 +951,59 @@ function objects through `GOAL_C_FN` as Jak 1's does, links native code in
 `klink`, and the native kernel (`vita_kernel.cpp`) follows Jak 2's process
 fields and symbols. Its bundle sits beside Jak 1's in `ux0:data/opengoal`
 (`out/jak2/`), its command line is `args-jak2.txt` and its log `log/jak2.log`.
-The command channel is still Jak 1's, so `vita-jumps.py` boots once per place,
-in deterministic mode with `GOAL2C_JUMP`, and plays the pad route there as the
-desktop suite does. Without a display it reaches every level that way. With the
-display it draws its first screen and then calls function objects at address 0
-([ROADMAP](ROADMAP.md), Next); `OG_VITA_BAD_CALL_WATCH=<symbol>,...` in
+The command channel (`vita_commands.cpp`) works for both games, all but its
+`levels` and `cells` commands, so `vita:boot --game jak2 --place <point>` starts
+play at a continue point with the display. `--audio` dumps the sound mixer's
+output and fails if it's silent once the place is reached; `--walk` holds the
+Vita's left stick up for two seconds through the controls' mapping (`ctrl`) and
+fails unless the player moved. `vita-jumps.py` still boots once per place
+without a display, in deterministic mode with `GOAL2C_JUMP`, and plays the pad
+route there as the desktop suite does. `OG_VITA_BAD_CALL_WATCH=<symbol>,...` in
 `env.txt` logs those symbols' values, and the methods that are 0 of those that
-hold a type, at the first such call.
+hold a type, at the first call to a function object at address 0.
+
+What Jak 2 needed on the Vita, besides Jak 1's runtime:
+
+- GOAL code runs only on the game's thread. The renderer's thread used to call
+  Jak 2's VIF interrupt handler, which on the Vita ran on GOAL's kernel stack
+  over the game thread's frames (calls to address 0 everywhere). The Vita skips
+  that callback (`vif1-handler` does nothing without the debug segment), and
+  `vita_kernel::call_goal` refuses GOAL code from another thread.
+- Memory. The title loads four levels (title, ctywide, lwidea, ctysluma), and
+  the GPU data that doesn't fit in video memory used to go to newlib's heap,
+  between the loader's short-lived blocks: 100 MB were free in pieces under 1
+  MB, and each frame's re-made textures waited seconds for memory. Jak 2's build
+  gives 64 MB of the heap to vitaGL's main memory pool instead (heap 216 MB,
+  pool 72 MB), frees each level's texture pixels once they're uploaded (lwidea
+  alone has 37 MB; only Jak 1's CPU sky blend reads them later) and the common
+  level's once the texture animator has read them (12 MB), and its debug and
+  texture-upload DirectRenderers use small batches. For both games the loader
+  reads a level's other tie and tfrag levels of detail and its collision mesh
+  one tree at a time and drops them (`tfrag3::Level::load_tie_geo` and co.), so
+  a big level's peak isn't all of them at once.
+- Integer vertex attributes: the texture animator, the full-screen texture draw
+  and the slow-time effect give a 32-bit vertex index, which the Vita doesn't
+  have; on the Vita they read its low byte (`// u8` on the shader input).
+  `hfrag.vert`'s 32-bit index is still to do (its levels are untried).
+- The glow renderer's depth blit is skipped (vitaGL blits color only), so every
+  glow shows, unoccluded.
+- The level jump's entry zone (`GOAL2C_JUMP`) was at `0x4e00000`, past the
+  Vita's 64 MB of GOAL memory; on the Vita it's between the global heap and the
+  kernel stack.
+- Big trees. vitaGL needs each buffer in one piece of memory, and strip's shrub
+  tree (30 MB of vertices) and atoll's (19 MB) don't find one once the levels'
+  textures are in. On the Vita the loader cuts each shrub tree into pieces of at
+  most 4 MB, where no strip uses vertices on both sides, and the Shrub renderer
+  keeps a vertex array per piece and an index list made once at load (each
+  draw's strips sorted by piece, with the piece's own indices; shrubs have no
+  culling). Their CPU vertices are dropped once uploaded. Tie and tfrag trees
+  are still one buffer each. When vitaGL has no memory for a buffer anyway, the
+  loader sees it (`og_vitagl_failed_allocations`, counted by
+  `vita/patches/vitagl-alloc-failures.patch`'s hook), deletes the buffer and
+  keeps 0 as its name, and Tie3, Shrub and TFragment skip that tree or piece:
+  the level plays without it instead of the GPU reading address 0. On the Vita
+  the renderers draw from index lists made on the CPU (no multi-draw), so the
+  trees' static index buffers aren't uploaded there.
 
 ## Develop
 

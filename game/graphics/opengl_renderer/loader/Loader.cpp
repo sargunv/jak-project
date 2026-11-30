@@ -78,6 +78,11 @@ void free_uploaded_vertices(tfrag3::Level& level) {
       std::vector<tfrag3::PreloadedVertex>().swap(tree.unpacked.vertices);
     }
   }
+  // and shrub's (the renderer reads their indices; 30 MB at strip)
+  for (auto& tree : level.shrub_trees) {
+    freed += tree.unpacked.vertices.capacity() * sizeof(tfrag3::ShrubGpuVertex);
+    std::vector<tfrag3::ShrubGpuVertex>().swap(tree.unpacked.vertices);
+  }
   // Jak 2 on: and the textures' pixels. Only Jak 1's sky blend reads a level texture's pixels
   // after its upload (SkyBlendCPU); the eye renderer only checks the texture pool's pointer to
   // them isn't null, and the texture animator reads the common level's. Jak 2's title has 53 MB of
@@ -351,13 +356,10 @@ void Loader::loader_thread() {
       prof().begin_event("read-file");
       Timer import_timer;
       auto result = std::make_unique<tfrag3::Level>();
-      // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
-      // others are two thirds of its vertices. Changing the setting needs the level loaded again.
-      // The others are read a tree at a time and dropped, not kept until the level is read.
-      result->load_only_tie_geo = Gfx::g_global_settings.lod_tie;
-      result->load_only_tfrag_geo = Gfx::g_global_settings.lod_tfrag;
-      // The collision mesh is only drawn by the collision debug view, whose shader libshacccg
-      // can't compile: 5 to 10 MB a level, twice (here and in a GPU buffer).
+      // only the level of detail drawn, and no collision mesh (below), dropped as they're read:
+      // with every one at once, Jak 2's atoll ran newlib's heap out
+      result->load_tie_geo = Gfx::g_global_settings.lod_tie;
+      result->load_tfrag_geo = Gfx::g_global_settings.lod_tfrag;
       result->load_collision = false;
       {
         ZstdFileSource source((m_base_path / fmt::format("{}.fr3", lev)).string());
@@ -444,6 +446,20 @@ void Loader::loader_thread() {
  * Load a "common" FR3 file that has non-level textures.
  * This should be called during initialization, before any threaded loading goes on.
  */
+#ifdef __vita__
+void Loader::free_common_texture_pixels() {
+  // They're on the GPU; Jak 2's texture animator copies the ones it animates at its setup, and
+  // keeps only the index textures (for its CLUT blends). 12 MB in Jak 2.
+  size_t freed = 0;
+  for (auto& tex : m_common_level.level->textures) {
+    freed += tex.data.capacity() * sizeof(tex.data[0]);
+    std::vector<u32>().swap(tex.data);
+  }
+  lg::info("[vita] loader: common level's textures uploaded, {:.1f} MB freed",
+           freed / (1024. * 1024.));
+}
+#endif
+
 const tfrag3::Level& Loader::load_common(TexturePool& tex_pool, const std::string& name) {
   auto data = file_util::read_binary_file(m_base_path / fmt::format("{}.fr3", name));
 
@@ -650,6 +666,13 @@ void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
       m_garbage_buffers.push_back(tfrag_buff);
     }
   }
+#ifdef __vita__
+  for (auto& chunks : lev->shrub_chunks) {
+    for (auto buffer : chunks.buffers) {
+      m_garbage_buffers.push_back(buffer);
+    }
+  }
+#endif
 
   m_garbage_buffers.push_back(lev->hfrag_indices);
   m_garbage_buffers.push_back(lev->hfrag_indices);
@@ -869,6 +892,13 @@ void Loader::unload_level_data(const std::string& name, LevelData& lev, TextureP
   for (auto& buf : lev.shrub_vertex_data) {
     glDeleteBuffers(1, &buf);
   }
+#ifdef __vita__
+  for (auto& chunks : lev.shrub_chunks) {
+    for (auto& buffer : chunks.buffers) {
+      glDeleteBuffers(1, &buffer);
+    }
+  }
+#endif
   glDeleteBuffers(1, &lev.hfrag_indices);
   glDeleteBuffers(1, &lev.hfrag_vertices);
   glDeleteBuffers(1, &lev.collide_vertices);

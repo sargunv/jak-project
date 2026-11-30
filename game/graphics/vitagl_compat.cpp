@@ -430,6 +430,9 @@ void og_vita_count_texture(size_t bytes) {
   auto& entry = g_texture_bytes[name];
   if (entry) {
     report_remade("texture", bytes);
+  } else if (bytes >= 512 * 1024) {
+    // the big ones (render targets, mostly), for the memory budget
+    lg::info("[vita] {} KB texture made in {}", (int)(bytes / 1024), g_current_renderer);
   }
   g_texture_total += bytes - entry;
   entry = bytes;

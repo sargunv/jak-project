@@ -1,6 +1,6 @@
 #version 410 core
 
-layout (location = 0) in int vertex_index;
+layout (location = 0) in int vertex_index;  // u8: the Vita reads it normalized
 
 uniform vec3 positions[4];
 uniform vec2 uvs[4];

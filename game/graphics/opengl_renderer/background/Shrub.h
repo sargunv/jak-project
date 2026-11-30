@@ -43,6 +43,17 @@ class Shrub : public BucketRenderer {
     const u32* index_data = nullptr;
     std::vector<bool> proto_vis_mask;
     std::unordered_map<std::string, std::vector<u32>> proto_name_to_idx;
+#ifdef __vita__
+    // The tree's vertices in pieces (LevelData::ShrubChunks), a vertex array each. The indices,
+    // made once at load into single_draw_index_buffer, are each piece's own; a draw is one segment
+    // of them per piece it uses.
+    struct Segment {
+      u32 chunk, first, count;
+    };
+    std::vector<GLuint> chunk_buffers, chunk_vaos;
+    std::vector<Segment> segments;
+    std::vector<std::pair<u32, u32>> draw_segments;  // per draw: first segment, how many
+#endif
 
     struct {
       u32 draws = 0;
@@ -55,6 +66,12 @@ class Shrub : public BucketRenderer {
       Filtered<float> tree_time;
     } perf;
   };
+
+#ifdef __vita__
+  void set_up_vita_chunks(Tree& out,
+                          const tfrag3::ShrubTree& tree,
+                          const LevelData::ShrubChunks& chunks);
+#endif
 
   struct {
     GLuint decal;

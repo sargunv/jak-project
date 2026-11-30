@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "common/dma/dma_chain_read.h"
+#include "common/log/log.h"
 
 #include "game/graphics/opengl_renderer/BucketRenderer.h"
 #include "game/graphics/opengl_renderer/CollideMeshRenderer.h"
@@ -121,6 +122,11 @@ class OpenGLRenderer {
   T* init_bucket_renderer(const std::string& name, BucketCategory cat, U id, Args&&... args) {
     g_current_renderer = name;  // names what the constructor does, in logs
     auto renderer = std::make_unique<T>(name, (int)id, std::forward<Args>(args)...);
+#ifdef __vita__
+    if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+      lg::error("[vita] OpenGL error 0x{:x} setting up {}", (unsigned)error, name);
+    }
+#endif
     T* ret = renderer.get();
     m_bucket_renderers.at((int)id) = std::move(renderer);
     m_bucket_categories.at((int)id) = cat;
