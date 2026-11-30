@@ -796,10 +796,12 @@ void GlowRenderer::flush(SharedRenderState* render_state, ScopedProfilerNode& pr
   }
 
 #ifdef __vita__
-  // The Vita has no depth textures (vitagl_compat.h), so the probes can't test the scene's depth:
-  // their draws ended up over the scene's pixels still at the far plane (the sky went
-  // lime green at Rock Village and orange at the mountain pass). Glows are drawn unoccluded, as
-  // if every probe passed. OG_VITA_GLOW_PROBES=1 runs the probes anyway.
+  // The probes test the scene's depth, copied to a depth texture, which the Vita doesn't have
+  // (vitagl_compat.h), and vitaGL's glBlitFramebuffer copies color whatever the mask: the depth
+  // copy became a color blit from the render FBO mid-frame, after which, in Vita3K, what the frame
+  // had drawn so far went missing where nothing covered it later (the sky over Rock Village and
+  // the mountain pass came out lime green or orange; Sprite3_Distort.cpp). Glows are drawn
+  // unoccluded, as if every probe passed. OG_VITA_GLOW_PROBES=1 runs the probes anyway.
   static const bool probes = std::getenv("OG_VITA_GLOW_PROBES") != nullptr;
   if (!probes) {
     GLint old_viewport[4];

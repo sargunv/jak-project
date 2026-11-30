@@ -1,4 +1,7 @@
 #include "Sprite3.h"
+
+#include <cstdlib>
+
 #include "game/graphics/opengl_renderer/dma_helpers.h"
 
 namespace {
@@ -192,6 +195,17 @@ void Sprite3::render_distorter(DmaFollower& dma,
   // Draw
   {
     auto prof_node = prof.make_scoped_child("drawing");
+#ifdef __vita__
+    // The distort sprites (heat haze) draw a copy of the frame so far, which glBlitFramebuffer
+    // makes by sampling the render FBO's texture mid-frame. In Vita3K what was drawn before it
+    // then went missing where nothing covered it later (the sky over Rock Village came out black,
+    // lime green or orange). Skipped until a copy that keeps the frame is found; not seen on a
+    // Vita yet (OG_VITA_DISTORT=1 draws them).
+    static const bool distort = std::getenv("OG_VITA_DISTORT") != nullptr;
+    if (!distort) {
+      return;
+    }
+#endif
     if (m_enable_distort_instancing) {
       distort_draw_instanced(render_state, prof_node);
     } else {
