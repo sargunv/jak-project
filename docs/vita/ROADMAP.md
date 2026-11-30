@@ -3,7 +3,7 @@
 What works, what's measured, and what's left before Jak 1 is playable on a PS
 Vita. The plan and its phases are in
 [issue #3](https://github.com/sargunv/jak-project/issues/3). Jak 2 and Jak 3
-come after Jak 1.
+come after Jak 1; Jak 2's work has started (its own section below).
 
 ## Status
 
@@ -81,7 +81,51 @@ come after Jak 1.
   assembly and the final `gk` link are unchecked there. Linux and Windows are
   still unchecked.
 
+- Jak 2 ([README](README.md#jak-2)): goal2c translates all of it (840 objects,
+  17638 functions), and on the desktop every Jak 2 function runs translated in
+  mixed mode with the native kernel: `desktop:goal2c-suite --game jak2` matches
+  goalc's code frame for frame at the start of 51 of the 52 levels on the disc,
+  in the intro and in three places with `-debug` (`nest-start` differs, below).
+  The Vita runtime builds for Jak 2 (`Release-vita-jak2`, `OGVT00020`, 17.3 MB)
+  and, in Vita3K without a display, boots to the title in 6 s and jumps to each
+  place (`vita-jumps.py`). With the display it draws its first screen, then
+  calls function objects at address 0 (below).
+
 ## Next
+
+Jak 2:
+
+1. With the display, Jak 2 draws its first screen in Vita3K (the Dolby logo
+   before the title) and reaches the title's level, but GOAL code then calls
+   function objects at address 0, from a place that changes from run to run (the
+   camera combiner, the title's `post`, `subtitle2`'s font setup,
+   `generic-obs`), also in deterministic mode, and one run died on a corrupt
+   `function` type ("trying to redefine a type 'function' with 11 methods when
+   it had 0"). Without the display none of it happens. The symbols those
+   functions call all have values then (`OG_VITA_BAD_CALL_WATCH`), so the zeros
+   come from objects or method tables: GOAL memory overwritten, or an object
+   read at a bad address (on ARMv7 a GOAL address below 4 wraps to just before
+   GOAL memory, where the desktop would crash). Memory at the title: three
+   levels (title, ctywide, ctysluma), heap 169 MB used, 13 MB of main memory
+   free, vitaGL 49 MB of per-frame buffers. Then the renderers Jak 2 adds.
+2. `nest-start` in the desktop suite: 20 s after the jump (frame 1804, the same
+   in three suite runs), one renderer's vertices are about 1 cm off in mixed
+   mode, all in the same direction; the game state stays equal, and goalc's code
+   twice matches. The frame moves with the switches (1374 without
+   `GOAL2C_STATE`, 1141 with an earlier build). It isn't the sound info Jak 2's
+   overlord writes in real time (frozen, the same frame differs the same way;
+   Jak 2 still has no deterministic sound info, Jak 1's `det_sound_jak1.cpp`).
+   Object bisection pointed at `enemy`, but with all of `enemy`'s functions but
+   one in goalc's code it still differs.
+3. The command channel for Jak 2 (`start`, `where`, `pad`), then `vita:suite`,
+   `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
+   no-FMA build needs Jak 2's deterministic fixes) and `vita:play` into Haven
+   City; mechanics and progress (`GOAL2C_PROGRESS` is Jak 1's: Jak 2's tasks are
+   `game-task-node`s).
+4. Jak 2's data bundle is 5 GB (4.3 GB of it streams and music); a Vita's memory
+   card holds it, but copying it takes time.
+
+Jak 1:
 
 1. Run `vita:play`'s path on a Vita by hand (README's
    [On a Vita](README.md#on-a-vita)): New Game, the intro, Geyser Rock, the warp
@@ -523,6 +567,11 @@ Phase 0 spikes:
       cells are given). On a Vita: still to run.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
+  - [x] Jak 2 translated by goal2c and checked in desktop mixed mode at the
+        start of every level (51 of 52; `nest-start` open).
+  - [x] Jak 2's Vita runtime boots in Vita3K without a display and reaches each
+        level by a jump.
+  - [ ] Jak 2 with the display, sound and input in Vita3K, into Haven City.
 
 ## Measurements
 
@@ -532,17 +581,17 @@ Method: `mise run vita:boot --place <point>` and `mise run vita:suite` on an
 M-series Mac mini (Vita3K build 4477; times from the scripts, Vita3K's own
 startup included), the runtime built from goal2c's LLVM IR.
 
-| Check                                         | Result                                                |
-| --------------------------------------------- | ----------------------------------------------------- |
-| Boot to the title (`GAMEPLAY: enter title`)   | 5 s (12 s on a heavily loaded machine)                |
-| `start training-start`, `level` answers       | `training`, `target-stance` after 11 s                |
-| `start misty-start` (was a heap overrun)      | `misty`, `target-stance` after 13 s, 3 runs of 3      |
-| `vita:suite`: 74 continue points, one session | 74 pass in 977 s; level active 3 s after `start` (72) |
-| Asserts, overruns, invalid accesses there     | 0                                                     |
-| Calls to function objects without native code | 0                                                     |
-| Main memory left (extended mode)              | 13 MB after GOAL memory (64), heap (280), vitaGL (8)  |
-| VPK, with the renderer and its shaders        | 11.8 MB (11.4 MB without the renderer)                |
-| Building the IR for ARMv7 (518 files, -O2)    | 39 s at -j6 (the C with gcc: about 3.5 min)           |
+| Check                                         | Result                                                    |
+| --------------------------------------------- | --------------------------------------------------------- |
+| Boot to the title (`GAMEPLAY: enter title`)   | 5 s (12 s on a heavily loaded machine)                    |
+| `start training-start`, `level` answers       | `training`, `target-stance` after 11 s                    |
+| `start misty-start` (was a heap overrun)      | `misty`, `target-stance` after 13 s, 3 runs of 3          |
+| `vita:suite`: 74 continue points, one session | 74 pass in 977 s; level active 3 s after `start` (72)     |
+| Asserts, overruns, invalid accesses there     | 0                                                         |
+| Calls to function objects without native code | 0                                                         |
+| Main memory left (extended mode)              | 13 MB after GOAL memory (64), heap (280), vitaGL (8)      |
+| VPK, with the renderer and its shaders        | 12.6 MB (was 11.8 before goal2c kept the return register) |
+| Building the IR for ARMv7 (518 files, -O2)    | 39 s at -j6 (the C with gcc: about 3.5 min)               |
 
 The 3 s are the suite's minimum wait before it accepts an active level (a place
 in the level already loaded is a new start too); the first place, and
@@ -927,6 +976,25 @@ before the runtime, the renderer's buffers and audio. Ways to make room, to
 weigh in phase 3: extended memory mode, a smaller GOAL memory (the PS2 retail
 console had 32 MB in all; 128 MB is the devkit size), DXT textures (decision 5),
 and dropping CPU copies of data once it's on the GPU.
+
+### Jak 2
+
+Method: `goal2c-mixed.py --game jak2` and `vita-jumps.py` on the M-series Mac
+mini, under heavy load from other jobs (load average 20 to 37), Vita3K
+build 4477.
+
+| Check                                                | Result                                                         |
+| ---------------------------------------------------- | -------------------------------------------------------------- |
+| Extraction from the ISO (`desktop:extract jak2`)     | about 3 min; out/jak2: iso 4.3 GB, fr3 628 MB, obj 510 MB      |
+| goal2c, desktop mixed mode (kernel engine levels pc) | 839 objects, 17630 functions, 1 min; library from IR 30 s      |
+| goal2c for the Vita (every object built)             | 840 objects, 17638 functions and 840 top levels, 1 min         |
+| `desktop:goal2c-suite --game jak2`                   | 55 of 56 pass, 248829 frames, 553 s; `nest-start` from 1804    |
+| Vita VPK (`Release-vita-jak2`, renderer included)    | 17.3 MB (Jak 1's: 12.6 MB)                                     |
+| Boot to the title in Vita3K, no display              | 6 s; 577 objects linked; 0 calls without native code           |
+| `vita-jumps.py`: jump, route, 2400 frames from boot  | 52 of 52 in 1802 s: level entered, 0 calls without native code |
+| GOAL memory                                          | 64 MB as Jak 1's: the same 61.5 MB global heap, levels in it   |
+| With the display (Vita3K)                            | first screen drawn (Dolby logo); then calls to address 0       |
+| Jak 1 after this work (same runtime and backend)     | desktop suite 35 of 35; `vita:suite` 74 of 74 in 984 s         |
 
 ### goal2c in mixed mode (desktop, arm64)
 

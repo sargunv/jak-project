@@ -474,11 +474,24 @@ endif()
 if(VITA)
     include("${VITASDK}/share/vita.cmake" REQUIRED)
     add_executable(gk main.cpp)
-    # Jak 1's GOAL code from goal2c (vita/scripts/vita-goal2c.py): its LLVM IR (<obj>.ll, built
+    # The game this build runs (one per VPK: each game's code from goal2c is linked in, and the
+    # two games' files share names): jak1 (OGVT00010) or jak2 (OGVT00020, preset Release-vita-jak2)
+    set(OG_VITA_GAME "jak1" CACHE STRING "Vita: the game the runtime runs (jak1 or jak2)")
+    set_property(CACHE OG_VITA_GAME PROPERTY STRINGS jak1 jak2)
+    target_compile_definitions(gk PRIVATE OG_VITA_GAME="${OG_VITA_GAME}")
+    target_compile_definitions(runtime PRIVATE OG_VITA_GAME="${OG_VITA_GAME}")
+    if(OG_VITA_GAME STREQUAL "jak2")
+        set(OG_VITA_TITLE_ID OGVT00020)
+        set(OG_VITA_TITLE "OpenGOAL Jak II")
+    else()
+        set(OG_VITA_TITLE_ID OGVT00010)
+        set(OG_VITA_TITLE "OpenGOAL")
+    endif()
+    # The game's GOAL code from goal2c (vita/scripts/vita-goal2c.py): its LLVM IR (<obj>.ll, built
     # with clang, the default) or its C (<obj>.c, with --backend c), whichever the folder holds.
     # Without it the runtime builds, but can't run the game.
-    set(OG_VITA_GOAL2C_DIR "${PROJECT_SOURCE_DIR}/out/goal2c/vita/jak1" CACHE PATH
-        "goal2c's code for Jak 1 (vita/scripts/vita-goal2c.py)")
+    set(OG_VITA_GOAL2C_DIR "${PROJECT_SOURCE_DIR}/out/goal2c/vita/${OG_VITA_GAME}" CACHE PATH
+        "goal2c's code for the game (vita/scripts/vita-goal2c.py)")
     set(OG_VITA_CLANG "" CACHE FILEPATH "clang for goal2c's LLVM IR (mise's conda:clang)")
     if(EXISTS "${OG_VITA_GOAL2C_DIR}/registry.c")
         file(GLOB OG_VITA_GOAL2C_IR CONFIGURE_DEPENDS "${OG_VITA_GOAL2C_DIR}/*.ll")
@@ -562,9 +575,9 @@ if(VITA)
             list(APPEND OG_VITA_VPK_FILES "${PROJECT_SOURCE_DIR}/${f}" "${f}")
         endforeach()
     endif()
-    vita_create_vpk(opengoal.vpk OGVT00010 eboot.bin
+    vita_create_vpk(opengoal.vpk ${OG_VITA_TITLE_ID} eboot.bin
         VERSION 00.01
-        NAME "OpenGOAL"
+        NAME "${OG_VITA_TITLE}"
         ${OG_VITA_VPK_FILES})
 elseif(ANDROID)
     # SDLActivity loads libmain.so and calls its main()

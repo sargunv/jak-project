@@ -23,9 +23,11 @@
 #include "vita_kernel.h"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -39,6 +41,8 @@
 #include "game/kernel/common/kscheme.h"
 #include "game/kernel/jak1/kprint.h"
 #include "game/kernel/jak1/kscheme.h"
+#include "game/kernel/jak2/kprint.h"
+#include "game/kernel/jak2/kscheme.h"
 #include "game/runtime.h"
 #include "goalc/c_backend/runtime/goal2c_rt.h"
 
@@ -69,8 +73,6 @@ uintptr_t g2c_native_lo = UINTPTR_MAX, g2c_native_hi = 0;
 // The generated C (vita/scripts/vita-goal2c.py writes registry.c). Without it, this empty list.
 __attribute__((weak)) extern const g2c_file_info* const g2c_vita_files[] = {nullptr};
 }
-
-using namespace jak1_symbols;
 
 namespace vita_kernel {
 namespace {
@@ -104,14 +106,19 @@ inline u8* host(u32 goal) {
 // thread fields (gkernel-h.gc)
 constexpr u32 kThreadProcess = 8, kThreadPc = 24, kThreadSp = 28, kThreadStackTop = 32,
               kThreadRreg = 40, kThreadStack = 128;
-// process fields
-constexpr u32 kProcStatus = 36, kProcPid = 40, kProcMainThread = 44, kProcTopThread = 48,
-              kProcStackFrameTop = 92;
+// process fields: Jak 1's (Jak 2's process-tree has a clock before them; set in reset())
+u32 kProcStatus = 36, kProcPid = 40, kProcTopThread = 48, kProcStackFrameTop = 92;
+bool g_jak2 = false;
 // stack-frame / catch-frame fields
 constexpr u32 kFrameName = 4, kFrameNext = 8, kCatchCtx = 64;  // ctx in the rreg area
 
 u32 sym(const char* name) {
-  return jak1::intern_from_c(name).offset;
+  return g_jak2 ? jak2::intern_from_c(name).offset : jak1::intern_from_c(name).offset;
+}
+
+//! A symbol's value: the symbol's word in Jak 1, the word before it from Jak 2 on.
+u32& sym_value(u32 s) {
+  return *(u32*)host(g_jak2 ? s - 1 : s);
 }
 
 // ---- the kernel's context, saved by thread-resume and reset-and-call ----
@@ -178,9 +185,9 @@ u64 call_native8(u32 fn, const u64* a) {
   u32 proc = (u32)g2c_pp;
   u64 r = 0;
   if (proc) {
-    auto type = Ptr<jak1::Type>(*(u32*)host(proc - 4));
+    u32 type = *(u32*)host(proc - 4);
     u64 a[8] = {proc, 0, 0, 0, 0, 0, 0, 0};
-    r = call_native8(type->get_method(10).offset, a);  // deactivate
+    r = call_native8(*(u32*)host(type + 16 + 4 * 10), a);  // deactivate (method 10)
   }
   to_kernel(r);
 }
@@ -252,8 +259,8 @@ void scrub_stack(u32 top, u32 sp) {
     return;
   }
   u32 lo = top;
-  u32 dram = *(u32*)host(sym("*dram-stack*"));  // *kernel-dram-stack* is it + 0x8000
-  u32 spad = *(u32*)host(sym("*fake-scratchpad-stack*"));
+  u32 dram = sym_value(sym("*dram-stack*"));  // *kernel-dram-stack* is it + 0x8000
+  u32 spad = sym_value(sym("*fake-scratchpad-stack*"));
   if (dram >= 0x1000 && dram != (u32)s7.offset && top == dram + 0x8000) {
     lo = top - 0x6000 + 0x200;
   } else if (spad && top == spad + 0x8000) {
@@ -377,6 +384,24 @@ u8* goal_kernel_stack() {
   return g_ee_main_mem + EE_MAIN_MEM_SIZE - GOAL_STACK_TOP_OFFSET;
 }
 
+// GOAL code runs on GOAL stacks, in GOAL memory, and there's one kernel stack: only the game's
+// thread may start GOAL code on it. Another thread doing so (the renderer once called Jak 2's VIF
+// interrupt handler) writes its frames over the frames the game's thread has there.
+std::atomic<std::thread::id> g_goal_thread{};
+
+bool may_use_kernel_stack(u32 fn) {
+  auto me = std::this_thread::get_id();
+  std::thread::id none{};
+  if (g_goal_thread.compare_exchange_strong(none, me) || none == me) {
+    return true;
+  }
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    lg::error("[vita] GOAL function #x{:x} called from another thread than the game's: not run", fn);
+  }
+  return false;
+}
+
 }  // namespace
 
 void set_native(u32 fn, void* native) {
@@ -419,6 +444,12 @@ void* native_for_c_function(void* goal_c_fn, bool arg3_is_pp, bool stack_args, c
 }
 
 void reset() {
+  g_jak2 = g_game_version == GameVersion::Jak2;
+  if (g_jak2) {
+    kProcStatus = 40, kProcPid = 44, kProcTopThread = 52, kProcStackFrameTop = 108;
+  } else {
+    kProcStatus = 36, kProcPid = 40, kProcTopThread = 48, kProcStackFrameTop = 92;
+  }
   g2c_mem = g_ee_main_mem;
   g2c_pp = 0;
   g_files.clear();
@@ -518,10 +549,14 @@ void link_object(const char* name_in, ObjectFileHeader* ofh, u32 entry) {
 }
 
 u64 call_goal(u32 fn, u64 a, u64 b, u64 c, u64 pp) {
+  bool nested = on_goal_stack();
+  if (!nested && !may_use_kernel_stack(fn)) {
+    return 0;
+  }
   u64 old_pp = g2c_pp;
   g2c_pp = pp;
   u64 r;
-  if (on_goal_stack()) {
+  if (nested) {
     r = ((Fn3)native_of(fn))(a, b, c);
   } else {
     r = vk_call_on_stack(goal_kernel_stack(), native_of(fn), a, b, c);
@@ -552,6 +587,9 @@ u64 call8_trampoline(u64 req, u64, u64) {
 u64 call_goal8_on_goal_stack(u32 fn, const u64* args, u64 pp) {
   if (on_goal_stack()) {
     return call_goal8(fn, args, pp);
+  }
+  if (!may_use_kernel_stack(fn)) {
+    return 0;
   }
   u64 old_pp = g2c_pp;
   g2c_pp = pp;
@@ -611,18 +649,28 @@ void* mips2c_native(Mips2CExec exec, u32 stack_size) {
 using namespace vita_kernel;
 
 extern "C" {
+namespace {
+//! A symbol's address, or 0 if it doesn't exist.
+u32 find_symbol(const char* name) {
+  if (g_game_version == GameVersion::Jak2) {
+    u32 s = jak2::find_symbol_from_c(name).offset;
+    return s > 1 ? s : 0;
+  }
+  return jak1::find_symbol_from_c(name).offset;
+}
+}  // namespace
+
 uint32_t g2c_rt_symbol(const char* name) {
-  auto s = jak1::find_symbol_from_c(name);
-  return s.offset ? s.offset : jak1::intern_from_c(name).offset;
+  u32 s = find_symbol(name);
+  return s ? s : sym(name);
 }
 
 uint32_t g2c_rt_symbol_debug(const char* name) {
-  auto s = jak1::find_symbol_from_c(name);
-  if (s.offset) {
-    return s.offset;
+  if (u32 s = find_symbol(name)) {
+    return s;
   }
   if (g_cur_ofh && g_cur_ofh->code_infos[DEBUG_SEGMENT].size) {
-    return jak1::intern_from_c(name).offset;  // the debug segment is loaded: as goalc's linker
+    return sym(name);  // the debug segment is loaded: as goalc's linker
   }
   return 0;  // only the debug segment's functions use it, and they aren't loaded
 }
@@ -644,8 +692,46 @@ void* g2c_rt_bad_call(uint32_t fn) {
       break;
     }
   }
-  lg::error("[vita] call to #x{:x} ({}) without native code (word #x{:08x}), from {}; returning 0",
-            fn, where, *(u32*)host(fn), __builtin_return_address(0));
+  static int logged = 0;
+  if (logged < 50) {
+    logged++;
+    lg::error(
+        "[vita] call to #x{:x} ({}) without native code (word #x{:08x}), from {}; returning 0", fn,
+        where, *(u32*)host(fn), __builtin_return_address(0));
+  }
+  // A call to 0 is a call through a symbol (or a method) that has no value yet. With
+  // OG_VITA_BAD_CALL_WATCH=<name>,<name>... (env.txt), the first one logs those symbols' values,
+  // and for those that hold a type, its methods that are 0: list what the calling function uses.
+  static bool watched = false;
+  const char* watch = std::getenv("OG_VITA_BAD_CALL_WATCH");
+  if (fn == 0 && !watched && watch) {
+    watched = true;
+    std::string out, list = watch;
+    for (size_t pos = 0; pos <= list.size();) {
+      size_t comma = list.find(',', pos);
+      std::string name =
+          list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+      pos = comma == std::string::npos ? list.size() + 1 : comma + 1;
+      u32 s = find_symbol(name.c_str());
+      if (!s) {
+        out += fmt::format(" {}=(no symbol)", name);
+        continue;
+      }
+      u32 v = sym_value(s);
+      out += fmt::format(" {}=#x{:x}", name, v);
+      if (v >= 0x1000 && v < (u32)EE_MAIN_MEM_SIZE && (v & 7) == 4 &&
+          *(u32*)host(v - 4) == sym_value(s7.offset + (g_jak2 ? jak2_symbols::FIX_SYM_TYPE_TYPE
+                                                              : jak1_symbols::FIX_SYM_TYPE_TYPE))) {
+        u32 count = *(u16*)host(v + 14);
+        for (u32 m = 0; m < count && m < 512; m++) {
+          if (*(u32*)host(v + 16 + 4 * m) == 0) {
+            out += fmt::format(" (method {} is 0)", m);
+          }
+        }
+      }
+    }
+    lg::error("[vita] at the first call to 0:{}", out);
+  }
   return (void*)&k_untranslated;
 }
 
@@ -676,13 +762,21 @@ void g2c_rt_jr(uint32_t fn,
 // The kernel's _format, minus the "suspend called without enough stack" check of the suspend
 // macro (gkernel-h.gc, KERNEL_DEBUG): GOAL's save area is 256 bytes, C frames are bigger, and the
 // native suspend saves the stack elsewhere anyway.
-u64 vita_format_jak1(u64* args) {
+namespace {
+bool suspend_stack_message(u64* args) {
   constexpr char kSuspendStackMsg[] = "ERROR: suspend called without enough stack";
   u32 fmt = (u32)args[1];
-  if (fmt && !strncmp((const char*)host(fmt + 4), kSuspendStackMsg, sizeof(kSuspendStackMsg) - 1)) {
-    return 0;
-  }
-  return (u64)(u32)format_impl_jak1(args);
+  return fmt &&
+         !strncmp((const char*)host(fmt + 4), kSuspendStackMsg, sizeof(kSuspendStackMsg) - 1);
+}
+}  // namespace
+
+u64 vita_format_jak1(u64* args) {
+  return suspend_stack_message(args) ? 0 : (u64)(u32)format_impl_jak1(args);
+}
+
+u64 vita_format_jak2(u64* args) {
+  return suspend_stack_message(args) ? 0 : (u64)(u32)format_impl_jak2(args);
 }
 
 // Jak 2 and Jak 3's kernels (kscheme.cpp) still write x86-64 trampolines for their C functions:

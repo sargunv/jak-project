@@ -1,4 +1,4 @@
-"""Build the Vita data bundle for Jak 1 and copy it where the Vita runtime reads it.
+"""Build the Vita data bundle for a game and copy it where the Vita runtime reads it.
 
 The Vita runtime reads ux0:data/opengoal: out/jak1/iso (the game's CGO and DGO files, built from
 the ISO on a desktop, and its text, music and streams), out/jak1/fr3 (the renderer's levels), and
@@ -14,9 +14,11 @@ uses ($OG_VITA3K_STATE, or $VITA3K_HOME/home: .../fs/ux0/data/opengoal),
 cloned (APFS) rather than copied when it can. --dest puts it in a folder instead, to copy to a Vita
 (ux0:data/opengoal over FTP or USB).
 
-    python3 vita/scripts/vita-data.py [--dest DIR] [--args "..."]
+    python3 vita/scripts/vita-data.py [--game jak1|jak2] [--dest DIR] [--args "..."]
 
---args writes args.txt there: the runtime's command line (see game/vita/vita_platform.h).
+--game jak2 bundles out/jak2 instead (both games' bundles can sit in the same folder). --args
+writes the runtime's command line there (see game/vita/vita_platform.h): args.txt for Jak 1,
+args-jak2.txt for Jak 2.
 """
 
 import argparse
@@ -78,17 +80,19 @@ def main() -> int:
         "--dest", help="folder for the bundle (default: Vita3K's ux0:data/opengoal)"
     )
     ap.add_argument("--args", help="write args.txt with this runtime command line")
+    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
     args = ap.parse_args()
-    iso = ROOT / "out/jak1/iso"
+    game = args.game
+    iso = ROOT / f"out/{game}/iso"
     if not (iso / "KERNEL.CGO").exists():
         sys.exit(
-            f"error: no game data in {iso}: run mise run desktop:extract jak1 <iso> first"
+            f"error: no game data in {iso}: run mise run desktop:extract {game} <iso> first"
         )
     dest = pathlib.Path(args.dest) if args.dest else vita3k_ux0() / "data/opengoal"
-    copy_tree(iso, dest / "out/jak1/iso")
-    fr3 = ROOT / "out/jak1/fr3"
+    copy_tree(iso, dest / f"out/{game}/iso")
+    fr3 = ROOT / f"out/{game}/fr3"
     if (fr3 / "GAME.fr3").exists():
-        copy_tree(fr3, dest / "out/jak1/fr3")
+        copy_tree(fr3, dest / f"out/{game}/fr3")
     else:
         print(f"warning: no levels in {fr3}: the renderer will draw nothing")
     if not args.dest:
@@ -104,21 +108,21 @@ def main() -> int:
             print("warning: no libshacccg.suprx in Vita3K: the renderer can't compile shaders")
     # The disc's save icon, which the runtime copies into the save folder on the memory card
     # (game/kernel/common/kmemcard.cpp), as Android's installer keeps it with the disc files
-    icon = ROOT / "iso_data/jak1/DRIVERS/SAVEGAME.ICO"
+    icon = ROOT / f"iso_data/{game}/DRIVERS/SAVEGAME.ICO"
     if icon.exists():
-        shutil.copy2(icon, dest / "out/jak1/iso/SAVEGAME.ICO")
+        shutil.copy2(icon, dest / f"out/{game}/iso/SAVEGAME.ICO")
     else:
         print(f"no {icon.relative_to(ROOT)}: saves on the memory card get no icon")
     assets = ROOT / "game/assets/sdl_controller_db.txt"
     if assets.exists():
         (dest / "game/assets").mkdir(parents=True, exist_ok=True)
         shutil.copy2(assets, dest / "game/assets" / assets.name)
-    args_file = dest / "args.txt"
+    args_file = dest / ("args.txt" if game == "jak1" else f"args-{game}.txt")
     if args.args is not None:
         args_file.write_text(args.args + "\n")
     elif args_file.exists():
         args_file.unlink()
-    bundle = [f for d in ("iso", "fr3") for f in (dest / "out/jak1" / d).glob("*")]
+    bundle = [f for d in ("iso", "fr3") for f in (dest / f"out/{game}" / d).glob("*")]
     files = len(bundle)
     size = sum(f.stat().st_size for f in bundle)
     print(f"data bundle: {files} files, {size / (1 << 20):.0f} MB in {dest}")

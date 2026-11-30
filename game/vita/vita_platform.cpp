@@ -26,6 +26,10 @@
 // newlib's heap (malloc, new) is a fixed block taken at startup. The app runs in extended memory
 // mode (ATTRIBUTE2 = 12 in param.sfo, 365 MB in Vita3K): GOAL memory is its own block, and the
 // rest of the C++ runtime (IOP memory, sound banks, file buffers) comes from this heap.
+#ifndef OG_VITA_GAME
+#define OG_VITA_GAME "jak1"  // the game this runtime runs (game/CMakeLists.txt)
+#endif
+
 extern "C" {
 #ifdef OG_VITA_NO_RENDERER
 int _newlib_heap_size_user = 160 * 1024 * 1024;
@@ -34,7 +38,10 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 // (game/vita/vita_display.cpp). GOAL memory is 64 MB on the Vita (common/goal_constants.h).
 // 280 MB leaves 13 MB of main memory free: two levels and the one loading next to them, as the
 // intro has village1, misty and then beach or training, didn't fit in 256 (docs/vita/ROADMAP.md).
-int _newlib_heap_size_user = 280 * 1024 * 1024;
+// Jak 2 gives 64 MB of it to vitaGL's own main memory pool instead (vita_display.cpp): what
+// doesn't fit in video memory then stays out of newlib's heap, where its long-lived blocks among the
+// loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB.
+int _newlib_heap_size_user = (OG_VITA_GAME[3] == '2' ? 216 : 280) * 1024 * 1024;
 #endif
 // std::thread's default stack: the EE thread runs the C++ kernel, and the IOP and sound threads
 // are deep C++ too. GOAL code itself runs on stacks in GOAL memory.
@@ -256,7 +263,7 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   // the runtime's arguments, then the game's (after "--")
   std::vector<std::string> defaults = {"--disable-ansi",
                                        "-g",
-                                       "jak1",
+                                       OG_VITA_GAME,
                                        "--proj-path",
                                        data,
                                        "--config-path",
@@ -271,7 +278,9 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   defaults.insert(defaults.begin(), "--no-display");
 #endif
   std::vector<std::string> words;
-  std::string path = data + "/args.txt";
+  // args.txt for Jak 1, args-<game>.txt for the others (their bundles can share the folder)
+  const std::string game = OG_VITA_GAME;
+  std::string path = data + (game == "jak1" ? "/args.txt" : "/args-" + game + ".txt");
   bool have_file = false;
   if (FILE* f = fopen(path.c_str(), "rb")) {
     have_file = true;

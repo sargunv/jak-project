@@ -14,6 +14,7 @@
 
 #include "game/kernel/common/codegen.h"
 #include "game/kernel/common/fileio.h"
+#include "game/kernel/common/goal_c_fn.h"
 #include "game/kernel/common/kdsnetm.h"
 #include "game/kernel/common/klink.h"
 #include "game/kernel/common/kmemcard.h"
@@ -278,6 +279,27 @@ u64 make_debug_string_from_c(const char* c_str) {
   return mem;
 }
 
+#ifdef __vita__
+/*!
+ * On the Vita, GOAL code is native: a function object's first word is the native function to
+ * call, here an adapter that takes GOAL's 64-bit arguments (func comes from GOAL_C_FN).
+ */
+Ptr<Function> make_function_from_c(void* func, bool arg3_is_pp = false) {
+  auto mem = Ptr<u8>(alloc_heap_object(s7.offset + FIX_SYM_GLOBAL_HEAP,
+                                       u32_in_fixed_sym(FIX_SYM_FUNCTION_TYPE), 0x40, UNKNOWN_PP));
+  vita_kernel::set_native(mem.offset,
+                          vita_kernel::native_for_c_function(func, arg3_is_pp, false, "jak2"));
+  return mem.cast<Function>();
+}
+
+Ptr<Function> make_stack_arg_function_from_c(void* func) {
+  auto mem = Ptr<u8>(alloc_heap_object(s7.offset + FIX_SYM_GLOBAL_HEAP,
+                                       u32_in_fixed_sym(FIX_SYM_FUNCTION_TYPE), 0x40, UNKNOWN_PP));
+  vita_kernel::set_native(mem.offset,
+                          vita_kernel::native_for_c_function(func, false, true, "jak2"));
+  return mem.cast<Function>();
+}
+#else
 extern "C" {
 #ifndef __aarch64__
 #ifdef __APPLE__
@@ -534,6 +556,8 @@ Ptr<Function> make_stack_arg_function_from_c(void* func) {
   return make_stack_arg_function_from_c_win32(func);
 #endif
 }
+
+#endif  // __vita__
 
 /*!
  * Create a GOAL function which does nothing and immediately returns.
@@ -1513,11 +1537,11 @@ int InitHeapAndSymbol() {
   set_fixed_symbol(FIX_SYM_NOTHING_FUNC, "nothing", make_nothing_func().offset);
   set_fixed_symbol(FIX_SYM_ZERO_FUNC, "zero-func", make_zero_func().offset);
   set_fixed_symbol(FIX_SYM_ASIZE_OF_BASIC_FUNC, "asize-of-basic-func",
-                   make_function_from_c((void*)asize_of_basic).offset);
+                   make_function_from_c(GOAL_C_FN(asize_of_basic)).offset);
   set_fixed_symbol(FIX_SYM_COPY_BASIC_FUNC, "asize-of-basic-func",
-                   make_function_from_c((void*)copy_basic, true).offset);
+                   make_function_from_c(GOAL_C_FN(copy_basic), true).offset);
   set_fixed_symbol(FIX_SYM_DELETE_BASIC, "delete-basic",
-                   make_function_from_c((void*)delete_basic).offset);
+                   make_function_from_c(GOAL_C_FN(delete_basic)).offset);
   set_fixed_symbol(FIX_SYM_GLOBAL_HEAP, "global", kglobalheap.offset);
   set_fixed_symbol(FIX_SYM_DEBUG, "debug", kdebugheap.offset);
   set_fixed_symbol(FIX_SYM_STATIC, "static", s7.offset + FIX_SYM_STATIC);
@@ -1537,10 +1561,10 @@ int InitHeapAndSymbol() {
   set_fixed_symbol(FIX_SYM_QUOTE, "quote", s7.offset + FIX_SYM_QUOTE);
 
   // set up types
-  auto new_illegal_func = make_function_from_c((void*)new_illegal);
-  auto delete_illegal_func = make_function_from_c((void*)delete_illegal);
-  auto print_object_func = make_function_from_c((void*)print_object);
-  auto inspect_object_func = make_function_from_c((void*)inspect_object);
+  auto new_illegal_func = make_function_from_c(GOAL_C_FN(new_illegal));
+  auto delete_illegal_func = make_function_from_c(GOAL_C_FN(delete_illegal));
+  auto print_object_func = make_function_from_c(GOAL_C_FN(print_object));
+  auto inspect_object_func = make_function_from_c(GOAL_C_FN(inspect_object));
 
   // OBJECT
   set_fixed_type(FIX_SYM_OBJECT_TYPE, "object", get_fixed_type_symbol(FIX_SYM_OBJECT_TYPE),
@@ -1549,71 +1573,74 @@ int InitHeapAndSymbol() {
   object_type->new_method = Ptr<Function>(u32_in_fixed_sym(FIX_SYM_NOTHING_FUNC));  // new for jak 2
   object_type->delete_method = delete_illegal_func;
   object_type->asize_of_method = Ptr<Function>(u32_in_fixed_sym(FIX_SYM_NOTHING_FUNC));
-  object_type->copy_method = make_function_from_c((void*)copy_fixed);
+  object_type->copy_method = make_function_from_c(GOAL_C_FN(copy_fixed));
 
   // STRUCTURE
-  auto structure_type =
-      set_fixed_type(FIX_SYM_STRUCTURE, "structure", get_fixed_type_symbol(FIX_SYM_OBJECT_TYPE),
-                     pack_type_flag(9, 0, 4), make_function_from_c((void*)print_structure).offset,
-                     make_function_from_c((void*)inspect_structure).offset);
-  structure_type->new_method = make_function_from_c((void*)new_structure);
-  structure_type->delete_method = make_function_from_c((void*)delete_structure);
+  auto structure_type = set_fixed_type(
+      FIX_SYM_STRUCTURE, "structure", get_fixed_type_symbol(FIX_SYM_OBJECT_TYPE),
+      pack_type_flag(9, 0, 4), make_function_from_c(GOAL_C_FN(print_structure)).offset,
+      make_function_from_c(GOAL_C_FN(inspect_structure)).offset);
+  structure_type->new_method = make_function_from_c(GOAL_C_FN(new_structure));
+  structure_type->delete_method = make_function_from_c(GOAL_C_FN(delete_structure));
 
   // BASIC
   auto basic_type =
       set_fixed_type(FIX_SYM_BASIC, "basic", get_fixed_type_symbol(FIX_SYM_STRUCTURE),
-                     pack_type_flag(9, 0, 4), make_function_from_c((void*)print_basic).offset,
-                     make_function_from_c((void*)inspect_basic).offset);
-  basic_type->new_method = make_function_from_c((void*)new_basic, true);
+                     pack_type_flag(9, 0, 4), make_function_from_c(GOAL_C_FN(print_basic)).offset,
+                     make_function_from_c(GOAL_C_FN(inspect_basic)).offset);
+  basic_type->new_method = make_function_from_c(GOAL_C_FN(new_basic), true);
   basic_type->delete_method = Ptr<Function>(u32_in_fixed_sym(FIX_SYM_DELETE_BASIC));
   basic_type->asize_of_method = Ptr<Function>(u32_in_fixed_sym(FIX_SYM_ASIZE_OF_BASIC_FUNC));
   basic_type->copy_method = Ptr<Function>(u32_in_fixed_sym(FIX_SYM_COPY_BASIC_FUNC));
 
   // SYMBOL
   set_fixed_type(FIX_SYM_SYMBOL_TYPE, "symbol", get_fixed_type_symbol(FIX_SYM_OBJECT_TYPE),
-                 pack_type_flag(9, 0, 4), make_function_from_c((void*)print_symbol).offset,
-                 make_function_from_c((void*)inspect_symbol).offset);
+                 pack_type_flag(9, 0, 4), make_function_from_c(GOAL_C_FN(print_symbol)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_symbol)).offset);
   auto sym_type = Ptr<Type>(u32_in_fixed_sym(FIX_SYM_SYMBOL_TYPE));
   sym_type->new_method = new_illegal_func;
   sym_type->delete_method = delete_illegal_func;
 
   // TYPE
   set_fixed_type(FIX_SYM_TYPE_TYPE, "type", get_fixed_type_symbol(FIX_SYM_BASIC),
-                 pack_type_flag(9, 0, 0x38), make_function_from_c((void*)print_type).offset,
-                 make_function_from_c((void*)inspect_type).offset);
+                 pack_type_flag(9, 0, 0x38), make_function_from_c(GOAL_C_FN(print_type)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_type)).offset);
   auto type_type = Ptr<Type>(u32_in_fixed_sym(FIX_SYM_TYPE_TYPE));
-  type_type->new_method = make_function_from_c((void*)new_type);
+  type_type->new_method = make_function_from_c(GOAL_C_FN(new_type));
   type_type->delete_method = delete_illegal_func;
 
   // STRING
   set_fixed_type(FIX_SYM_STRING_TYPE, "string", get_fixed_type_symbol(FIX_SYM_BASIC),
-                 pack_type_flag(9, 0, 8), make_function_from_c((void*)print_string).offset,
-                 make_function_from_c((void*)inspect_string).offset);
+                 pack_type_flag(9, 0, 8), make_function_from_c(GOAL_C_FN(print_string)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_string)).offset);
 
   // FUNCTION
   set_fixed_type(FIX_SYM_FUNCTION_TYPE, "function", get_fixed_type_symbol(FIX_SYM_BASIC),
-                 pack_type_flag(9, 0, 4), make_function_from_c((void*)print_function).offset, 0);
+                 pack_type_flag(9, 0, 4), make_function_from_c(GOAL_C_FN(print_function)).offset,
+                 0);
   auto function_type = Ptr<Type>(u32_in_fixed_sym(FIX_SYM_FUNCTION_TYPE));
   function_type->new_method = new_illegal_func;
   function_type->delete_method = delete_illegal_func;
 
   // VU FUNCTION
   set_fixed_type(FIX_SYM_VU_FUNCTION, "vu-function", get_fixed_type_symbol(FIX_SYM_STRUCTURE),
-                 pack_type_flag(9, 0, 0x16), make_function_from_c((void*)print_vu_function).offset,
-                 make_function_from_c((void*)inspect_vu_function).offset);
+                 pack_type_flag(9, 0, 0x16),
+                 make_function_from_c(GOAL_C_FN(print_vu_function)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_vu_function)).offset);
   Ptr<Type>(u32_in_fixed_sym(FIX_SYM_VU_FUNCTION))->delete_method = delete_illegal_func;
 
   // LINK BLOCK
   set_fixed_type(FIX_SYM_LINK_BLOCK, "link-block", get_fixed_type_symbol(FIX_SYM_BASIC),
                  pack_type_flag(9, 0, 0xc), 0,
-                 make_function_from_c((void*)inspect_link_block).offset);
+                 make_function_from_c(GOAL_C_FN(inspect_link_block)).offset);
   auto link_block_type = Ptr<Type>(u32_in_fixed_sym(FIX_SYM_LINK_BLOCK));
   link_block_type->new_method = new_illegal_func;
   link_block_type->delete_method = delete_illegal_func;
 
   // KHEAP
   set_fixed_type(FIX_SYM_HEAP, "kheap", get_fixed_type_symbol(FIX_SYM_STRUCTURE),
-                 pack_type_flag(9, 0, 0x10), 0, make_function_from_c((void*)inspect_kheap).offset);
+                 pack_type_flag(9, 0, 0x10), 0,
+                 make_function_from_c(GOAL_C_FN(inspect_kheap)).offset);
 
   // ARRAY
   set_fixed_type(FIX_SYM_ARRAY, "array", get_fixed_type_symbol(FIX_SYM_BASIC),
@@ -1621,12 +1648,12 @@ int InitHeapAndSymbol() {
 
   // PAIR
   set_fixed_type(FIX_SYM_PAIR_TYPE, "pair", get_fixed_type_symbol(FIX_SYM_OBJECT_TYPE),
-                 pack_type_flag(9, 0, 8), make_function_from_c((void*)print_pair).offset,
-                 make_function_from_c((void*)inspect_pair).offset);
+                 pack_type_flag(9, 0, 8), make_function_from_c(GOAL_C_FN(print_pair)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_pair)).offset);
   Ptr<Type>(u32_in_fixed_sym(FIX_SYM_PAIR_TYPE))->new_method =
-      make_function_from_c((void*)new_pair);
+      make_function_from_c(GOAL_C_FN(new_pair));
   Ptr<Type>(u32_in_fixed_sym(FIX_SYM_PAIR_TYPE))->delete_method =
-      make_function_from_c((void*)delete_pair);
+      make_function_from_c(GOAL_C_FN(delete_pair));
 
   // KERNEL
   set_fixed_type(FIX_SYM_PROCESS_TREE, "process-tree", get_fixed_type_symbol(FIX_SYM_BASIC),
@@ -1649,20 +1676,20 @@ int InitHeapAndSymbol() {
 
   // NUMERIC
   set_fixed_type(FIX_SYM_NUMBER, "number", get_fixed_type_symbol(FIX_SYM_OBJECT_TYPE),
-                 pack_type_flag(9, 0, 8), make_function_from_c((void*)print_integer).offset,
-                 make_function_from_c((void*)inspect_integer).offset);
+                 pack_type_flag(9, 0, 8), make_function_from_c(GOAL_C_FN(print_integer)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_integer)).offset);
   Ptr<Type>(u32_in_fixed_sym(FIX_SYM_NUMBER))->new_method = new_illegal_func;
 
   set_fixed_type(FIX_SYM_FLOAT, "float", get_fixed_type_symbol(FIX_SYM_NUMBER),
-                 pack_type_flag(9, 0, 4), make_function_from_c((void*)print_float).offset,
-                 make_function_from_c((void*)inspect_float).offset);
+                 pack_type_flag(9, 0, 4), make_function_from_c(GOAL_C_FN(print_float)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_float)).offset);
 
   set_fixed_type(FIX_SYM_INTEGER, "integer", get_fixed_type_symbol(FIX_SYM_NUMBER),
                  pack_type_flag(9, 0, 8), 0, 0);
 
   set_fixed_type(FIX_SYM_BINTEGER, "binteger", get_fixed_type_symbol(FIX_SYM_INTEGER),
-                 pack_type_flag(9, 0, 8), make_function_from_c((void*)print_binteger).offset,
-                 make_function_from_c((void*)inspect_binteger).offset);
+                 pack_type_flag(9, 0, 8), make_function_from_c(GOAL_C_FN(print_binteger)).offset,
+                 make_function_from_c(GOAL_C_FN(inspect_binteger)).offset);
 
   set_fixed_type(FIX_SYM_SINTEGER, "sinteger", get_fixed_type_symbol(FIX_SYM_INTEGER),
                  pack_type_flag(9, 0, 8), 0, 0);
@@ -1691,43 +1718,47 @@ int InitHeapAndSymbol() {
                  pack_type_flag(9, 0, 16), 0, 0);
 
   Ptr<Type>(u32_in_fixed_sym(FIX_SYM_OBJECT_TYPE))->new_method =
-      make_function_from_c((void*)alloc_heap_object, true);
+      make_function_from_c(GOAL_C_FN(alloc_heap_object), true);
 
-  make_function_symbol_from_c("string->symbol", (void*)intern);
-  make_function_symbol_from_c("print", (void*)sprint);
-  make_function_symbol_from_c("inspect", (void*)inspect_object);
-  make_function_symbol_from_c("load", (void*)load);
-  make_function_symbol_from_c("loadb", (void*)loadb);
-  make_function_symbol_from_c("loado", (void*)loado);
-  make_function_symbol_from_c("unload", (void*)unload);
-  make_stack_arg_function_symbol_from_c("_format", (void*)format_impl_jak2);
-  make_function_symbol_from_c("malloc", (void*)alloc_heap_memory);
-  make_function_symbol_from_c("kmalloc", (void*)goal_malloc);
-  make_function_symbol_from_c("kmemopen", (void*)kmemopen);
-  make_function_symbol_from_c("kmemclose", (void*)kmemclose);
-  make_function_symbol_from_c("new-dynamic-structure", (void*)new_dynamic_structure);
-  make_function_symbol_from_c("method-set!", (void*)method_set);
-  make_stack_arg_function_symbol_from_c("link", (void*)link_and_exec_wrapper);
-  make_function_symbol_from_c("link-busy?", (void*)link_busy);
-  make_function_symbol_from_c("link-reset", (void*)link_reset);
-  make_function_symbol_from_c("dgo-load", (void*)load_and_link_dgo);
+  make_function_symbol_from_c("string->symbol", GOAL_C_FN(intern));
+  make_function_symbol_from_c("print", GOAL_C_FN(sprint));
+  make_function_symbol_from_c("inspect", GOAL_C_FN(inspect_object));
+  make_function_symbol_from_c("load", GOAL_C_FN(load));
+  make_function_symbol_from_c("loadb", GOAL_C_FN(loadb));
+  make_function_symbol_from_c("loado", GOAL_C_FN(loado));
+  make_function_symbol_from_c("unload", GOAL_C_FN(unload));
+#ifdef __vita__
+  make_stack_arg_function_symbol_from_c("_format", GOAL_C_FN(vita_format_jak2));
+#else
+  make_stack_arg_function_symbol_from_c("_format", GOAL_C_FN(format_impl_jak2));
+#endif
+  make_function_symbol_from_c("malloc", GOAL_C_FN(alloc_heap_memory));
+  make_function_symbol_from_c("kmalloc", GOAL_C_FN(goal_malloc));
+  make_function_symbol_from_c("kmemopen", GOAL_C_FN(kmemopen));
+  make_function_symbol_from_c("kmemclose", GOAL_C_FN(kmemclose));
+  make_function_symbol_from_c("new-dynamic-structure", GOAL_C_FN(new_dynamic_structure));
+  make_function_symbol_from_c("method-set!", GOAL_C_FN(method_set));
+  make_stack_arg_function_symbol_from_c("link", GOAL_C_FN(link_and_exec_wrapper));
+  make_function_symbol_from_c("link-busy?", GOAL_C_FN(link_busy));
+  make_function_symbol_from_c("link-reset", GOAL_C_FN(link_reset));
+  make_function_symbol_from_c("dgo-load", GOAL_C_FN(load_and_link_dgo));
   make_raw_function_symbol_from_c("ultimate-memcpy", 0);
   make_raw_function_symbol_from_c("memcpy-and-rellink", 0);
   make_raw_function_symbol_from_c("symlink2", 0);
   make_raw_function_symbol_from_c("symlink3", 0);
-  make_stack_arg_function_symbol_from_c("link-begin", (void*)link_begin);
-  make_function_symbol_from_c("link-resume", (void*)link_resume);
-  make_function_symbol_from_c("sql-query", (void*)sql_query_sync);
-  make_function_symbol_from_c("mc-run", (void*)MC_run);
-  make_function_symbol_from_c("mc-format", (void*)MC_format);
-  make_function_symbol_from_c("mc-unformat", (void*)MC_unformat);
-  make_function_symbol_from_c("mc-create-file", (void*)MC_createfile);
-  make_function_symbol_from_c("mc-save", (void*)MC_save);
-  make_function_symbol_from_c("mc-load", (void*)MC_load);
-  make_function_symbol_from_c("mc-check-result", (void*)MC_check_result);
-  make_function_symbol_from_c("mc-get-slot-info", (void*)MC_get_status);
-  make_function_symbol_from_c("mc-makefile", (void*)MC_makefile);
-  make_function_symbol_from_c("kset-language", (void*)MC_set_language);
+  make_stack_arg_function_symbol_from_c("link-begin", GOAL_C_FN(link_begin));
+  make_function_symbol_from_c("link-resume", GOAL_C_FN(link_resume));
+  make_function_symbol_from_c("sql-query", GOAL_C_FN(sql_query_sync));
+  make_function_symbol_from_c("mc-run", GOAL_C_FN(MC_run));
+  make_function_symbol_from_c("mc-format", GOAL_C_FN(MC_format));
+  make_function_symbol_from_c("mc-unformat", GOAL_C_FN(MC_unformat));
+  make_function_symbol_from_c("mc-create-file", GOAL_C_FN(MC_createfile));
+  make_function_symbol_from_c("mc-save", GOAL_C_FN(MC_save));
+  make_function_symbol_from_c("mc-load", GOAL_C_FN(MC_load));
+  make_function_symbol_from_c("mc-check-result", GOAL_C_FN(MC_check_result));
+  make_function_symbol_from_c("mc-get-slot-info", GOAL_C_FN(MC_get_status));
+  make_function_symbol_from_c("mc-makefile", GOAL_C_FN(MC_makefile));
+  make_function_symbol_from_c("kset-language", GOAL_C_FN(MC_set_language));
 
   auto ds_symbol = intern_from_c("*debug-segment*");
   if (DebugSegment) {

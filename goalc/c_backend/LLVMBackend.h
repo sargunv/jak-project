@@ -52,6 +52,8 @@ struct LLOptions {
   //! a function object without native code calls g2c_rt_bad_call's function instead. Symbols
   //! that only debug-segment functions use are linked with g2c_rt_symbol_debug then too.
   bool native_check = false;
+  //! Where a symbol's value is from its address (CFunctionWriter::FileState::sym_value_offset).
+  int sym_value_offset = 0;
 };
 
 /*!
@@ -99,6 +101,8 @@ class LLFunctionWriter {
   std::string mem_ptr(const std::string& goal_addr);
   //! The GOAL address of a symbol (i32).
   std::string symbol(const std::string& name);
+  //! GOAL address of a symbol's value, as an i32 value (symbol() plus sym_value_offset).
+  std::string symbol_value_addr(const std::string& name);
   //! The GOAL address of a static object, as a GPR value.
   std::string static_addr(const StaticObject* obj);
   //! The GOAL address of a function object of this file, as a GPR value.
@@ -122,6 +126,10 @@ class LLFunctionWriter {
   std::vector<const RegVal*> params;
 
   std::string finish(const std::string& name);
+  //! As the C's (CFunctionWriter::track_return_reg): a function without a return value returns
+  //! what goalc leaves in the return register, kept in %x0.
+  void track_return_reg(int ireg_id);
+  bool tracks_return_reg = false;
   std::vector<bool> param_is_q;
   bool ret_is_q = false;
   bool has_q_signature() const;

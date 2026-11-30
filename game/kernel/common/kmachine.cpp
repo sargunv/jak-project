@@ -164,7 +164,7 @@ u64 CPadGetData(u64 cpad_info) {
   struct ScriptedPad {  // goal2c: GOAL2C_REPLAY / GOAL2C_RECORD, after the pad is read
     u64 info;
     ~ScriptedPad() {
-      if (g_game_version == GameVersion::Jak1) {
+      if (goal2c_runtime::game_supported(g_game_version)) {
         goal2c_runtime::scripted_pad(info);
       }
     }
@@ -426,6 +426,13 @@ void DecodeTime(u32 ptr) {
 
 void vif_interrupt_callback(int bucket_id) {
   // added for the PC port for faking VIF interrupts from the graphics system.
+#ifdef __vita__
+  // The renderer's thread calls this. Native GOAL code on the Vita runs on GOAL stacks, and only
+  // the game's thread may use them. Without the debug segment (the Vita has none) the handler
+  // Jak 2 installs, vif1-handler, does nothing on the PC port; Jak 1 installs one only in debug.
+  (void)bucket_id;
+  return;
+#endif
   if (vif1_interrupt_handler && MasterExit == RuntimeExitStatus::RUNNING) {
     call_goal(Ptr<Function>(vif1_interrupt_handler), bucket_id, 0, 0, s7.offset, g_ee_main_mem);
   }
@@ -488,7 +495,7 @@ CommonPCPortFunctionWrappers g_pc_port_funcs;
 
 u64 read_ee_timer() {
   unsigned long long vticks;
-  if (g_game_version == GameVersion::Jak1 && goal2c_runtime::virtual_ee_timer(&vticks)) {
+  if (goal2c_runtime::game_supported(g_game_version) && goal2c_runtime::virtual_ee_timer(&vticks)) {
     return vticks;  // goal2c deterministic mode: virtual clock
   }
   u64 ns = ee_clock_timer.getNs();
@@ -500,12 +507,12 @@ void pc_memmove(u32 dst, u32 src, u32 size) {
 }
 
 void send_gfx_dma_chain(u32 /*bank*/, u32 chain) {
-  if (g_game_version == GameVersion::Jak1) {
+  if (goal2c_runtime::game_supported(g_game_version)) {
     goal2c_runtime::frame_fingerprint(chain);  // only does something with GOAL2C_FINGERPRINT
   }
   if (Gfx::GetCurrentRenderer()) {
     Gfx::GetCurrentRenderer()->send_chain(g_ee_main_mem, chain);
-  } else if (g_game_version == GameVersion::Jak1) {
+  } else if (goal2c_runtime::game_supported(g_game_version)) {
     // without a display (a renderer may read the chain later, from game memory)
     goal2c_runtime::after_dma_chain(chain);  // only does something with GOAL2C_FINGERPRINT
   }
@@ -546,12 +553,12 @@ u64 pc_get_mips2c(u32 name) {
   return Mips2C::gLinkedFunctionTable.get(n);
 }
 
-// goal2c deterministic mode (GOAL2C_FINGERPRINT, GOAL2C_RECORD; Jak 1): the game sees no
+// goal2c deterministic mode (GOAL2C_FINGERPRINT, GOAL2C_RECORD; Jak 1 and 2): the game sees no
 // display, as in a run without one, even when there's a window. The window and screen size and
 // resolutions change the aspect ratio and the camera, so play recorded with a window wouldn't
 // replay the same without one (from jak-vita). Only what the game reads; settings still apply.
 static std::shared_ptr<GfxDisplay> game_display() {
-  if (g_game_version == GameVersion::Jak1 && goal2c_runtime::deterministic_mode()) {
+  if (goal2c_runtime::game_supported(g_game_version) && goal2c_runtime::deterministic_mode()) {
     return nullptr;
   }
   return Display::GetMainDisplay();

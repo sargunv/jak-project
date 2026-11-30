@@ -11,6 +11,7 @@
 #include "game/graphics/gfx.h"
 #include "game/graphics/opengl_renderer/loader/LoaderStages.h"
 #ifdef __vita__
+#include "game/runtime.h"
 #include "game/vita/vita_display.h"
 #endif
 
@@ -77,8 +78,19 @@ void free_uploaded_vertices(tfrag3::Level& level) {
       std::vector<tfrag3::PreloadedVertex>().swap(tree.unpacked.vertices);
     }
   }
-  lg::info("[vita] loader: {} uploaded, {:.1f} MB of vertices freed", level.level_name,
-           freed / (1024. * 1024.));
+  // Jak 2 on: and the textures' pixels. Only Jak 1's sky blend reads a level texture's pixels
+  // after its upload (SkyBlendCPU); the eye renderer only checks the texture pool's pointer to
+  // them isn't null, and the texture animator reads the common level's. Jak 2's title has 53 MB of
+  // level textures in RGBA8 (lwidea alone 37), which newlib's heap doesn't have room for.
+  size_t freed_textures = 0;
+  if (g_game_version != GameVersion::Jak1) {
+    for (auto& tex : level.textures) {
+      freed_textures += tex.data.capacity() * sizeof(tex.data[0]);
+      std::vector<u32>().swap(tex.data);
+    }
+  }
+  lg::info("[vita] loader: {} uploaded, {:.1f} MB of vertices and {:.1f} MB of textures freed",
+           level.level_name, freed / (1024. * 1024.), freed_textures / (1024. * 1024.));
   vita::log_gl_memory(level.level_name.c_str());
 }
 }  // namespace

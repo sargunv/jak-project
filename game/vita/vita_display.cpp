@@ -35,7 +35,12 @@ constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the rende
 // Its main memory pool holds 3 MB or less with every level we've drawn (the "[vita] memory" log
 // lines): what doesn't fit in video memory goes to newlib's heap, which the 16 MB taken from this
 // pool went to (vita_platform.cpp).
-constexpr int kRamPool = 8 * MB;
+// Jak 2 has 64 MB more, taken from newlib's heap (vita_platform.cpp): its levels' textures and
+// buffers overflow video memory, and in newlib's heap they fragmented it.
+#ifndef OG_VITA_GAME
+#define OG_VITA_GAME "jak1"
+#endif
+constexpr int kRamPool = (OG_VITA_GAME[3] == '2' ? 72 : 8) * MB;
 // vitaGL's pool for per-frame data (client arrays and indices), split over the display buffers.
 // Its default, 32 MB, spilled two thirds into video memory, where the levels' buffers belong.
 constexpr int kCircularPool = 15 * MB;
@@ -157,12 +162,24 @@ extern "C" void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) {
   }
   logged++;
   struct mallinfo mi = mallinfo();
+  // the largest block newlib's heap still has (its free memory can be in pieces)
+  // (through a volatile pointer: the compiler may drop a malloc whose block is only freed)
+  static void* (*volatile probe_malloc)(size_t) = malloc;
+  size_t largest = 0;
+  for (size_t step = 128 * 1024 * 1024; step >= 64 * 1024; step /= 2) {
+    if (void* p = probe_malloc(largest + step)) {
+      free(p);
+      largest += step;
+    }
+  }
   lg::error(
-      "[vita] vitaGL couldn't allocate {} KB {} ({}); heap used {} MB of {} MB, main memory free {} MB",
+      "[vita] vitaGL couldn't allocate {} KB {} ({}); heap used {} MB of {} MB (largest free "
+      "block {} KB), main memory free {} MB",
       (unsigned)(size / 1024), for_gpu ? "for the GPU" : "for the CPU",
       stage ? "gave up" : "collecting garbage", (unsigned)(mi.uordblks / (1024 * 1024)),
-      (unsigned)(mi.arena / (1024 * 1024)), vita::free_main_memory() / (1024 * 1024));
-  if (stage) {
+      (unsigned)(mi.arena / (1024 * 1024)), (unsigned)(largest / 1024),
+      vita::free_main_memory() / (1024 * 1024));
+  if (stage || logged <= 2) {
     vita::log_gl_memory("failed allocation");
   }
 }

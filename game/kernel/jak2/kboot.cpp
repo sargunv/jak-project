@@ -10,6 +10,7 @@
 #include "common/util/Timer.h"
 
 #include "game/common/game_common_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/Ptr.h"
 #include "game/kernel/common/Symbol4.h"
 #include "game/kernel/common/klisten.h"
@@ -97,6 +98,8 @@ void KernelDispatch(u32 dispatcher_func) {
   if (new_message.offset) {
     ProcessListenerMessage(new_message);
   }
+
+  goal2c_runtime::before_kernel_dispatch();  // GOAL2C_JUMP (off by default)
 
   // remember the old listener
   auto old_listener_function = ListenerFunction->value();

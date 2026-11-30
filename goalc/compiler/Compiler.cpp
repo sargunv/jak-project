@@ -362,6 +362,8 @@ void Compiler::goal2c_object_file(FileEnv* env,
   for (auto& st : env->statics()) {
     locs[st.get()] = {st->rec.seg, gen.object_generator().get_static_location(st->rec)};
   }
+  // Jak 1's symbol is its value; from Jak 2 on the value is the word before the symbol
+  const int sym_value_offset = m_version == GameVersion::Jak1 ? 0 : -1;
   goal2c::FunctionLocations flocs;
   for (auto& fe : env->functions()) {
     if (fe->idx_in_file < 0) {
@@ -373,7 +375,7 @@ void Compiler::goal2c_object_file(FileEnv* env,
     flocs[fe.get()] = loc;
   }
   if (!c_path.empty()) {
-    auto res = goal2c::emit_file(env, obj_name, locs, flocs, data, m_instr_set);
+    auto res = goal2c::emit_file(env, obj_name, locs, flocs, data, m_instr_set, sym_value_offset);
     file_util::create_dir_if_needed_for_file(c_path);
     file_util::write_text_file(c_path, res.c_source);
     file_util::write_binary_file(c_path + ".o", data.data(), data.size());
@@ -397,6 +399,7 @@ void Compiler::goal2c_object_file(FileEnv* env,
       goal2c::LLOptions opt;
     };
     goal2c::LLOptions native, mixed, gpr32;
+    native.sym_value_offset = mixed.sym_value_offset = gpr32.sym_value_offset = sym_value_offset;
     mixed.mixed = true;
     gpr32.gpr_bits = 32;
     std::vector<Variant> variants = {Variant{ll_path, native}, Variant{stem + "-mixed.ll", mixed},

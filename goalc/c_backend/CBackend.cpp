@@ -46,6 +46,17 @@ SpecialRegs special_regs(emitter::InstructionSet isa) {
 }
 
 std::string escape_c_comment(std::string s) {
+  // bytes outside ASCII (Jak 2's strings have the game's own encoding) as \xNN, so the C file
+  // is valid UTF-8
+  std::string ascii;
+  for (unsigned char c : s) {
+    if (c >= 0x80 || (c < 0x20 && c != '\t')) {
+      ascii += fmt::format("\\x{:02x}", c);
+    } else {
+      ascii += (char)c;
+    }
+  }
+  s = std::move(ascii);
   // neither "*/" (it would end the comment) nor "/*" (gcc warns about nested comments)
   for (const char* bad : {"*/", "/*"}) {
     size_t pos = 0;
@@ -246,6 +257,14 @@ std::string CFunctionWriter::symbol(const std::string& name) {
     idx = it->second;
   }
   return fmt::format("g2c_sym[{}] /* {} */", idx, escape_c_comment(name));
+}
+
+std::string CFunctionWriter::symbol_value_addr(const std::string& name) {
+  auto sym = symbol(name);
+  if (m_file->sym_value_offset == 0) {
+    return sym;
+  }
+  return fmt::format("({} + ({}))", sym, m_file->sym_value_offset);
 }
 
 std::string CFunctionWriter::static_addr(const StaticObject* obj) {
@@ -461,10 +480,54 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
   if (return_reg) {
     out += fmt::format("  return {};\n", var(return_reg));
   } else {
-    out += "  return 0;\n";
+    out += "  return g2c_x0;\n";
   }
   out += "}\n";
+  if (!return_reg) {
+    // g2c_x0 (see track_return_reg): GOAL's first argument register at entry
+    std::string init = "0";
+    if (!params.empty() && !param_is_q[0]) {
+      init = "a0";
+    }
+    auto body = out.find(") {\n");
+    out.insert(body + 4, fmt::format("  g2c_gpr g2c_x0 = {};\n", init));
+  }
   return out;
+}
+
+void CFunctionWriter::track_return_reg(int ireg_id) {
+  auto it = m_vars.find(ireg_id);
+  if (it != m_vars.end() && it->second == "g2c_gpr" && !m_addr_taken.count(ireg_id)) {
+    line(fmt::format("g2c_x0 = {}{};", var_prefix(it->second), ireg_id));
+  }
+}
+
+std::vector<int> return_reg_writes(FunctionEnv* fe, int ir_idx, emitter::InstructionSet isa) {
+  std::vector<int> out;
+  const auto& alloc = fe->alloc_result();
+  const auto ret = emitter::reg_info(isa).get_gpr_ret_reg();
+  for (auto& w : fe->code().at(ir_idx)->to_rai().write) {
+    if (w.reg_class != RegClass::GPR_64 || w.id < 0 || w.id >= (int)alloc.ass_as_ranges.size()) {
+      continue;
+    }
+    auto& range = alloc.ass_as_ranges.at(w.id);
+    if (range.has_info_at(ir_idx)) {
+      auto& a = range.get(ir_idx);
+      if (a.kind == Assignment::Kind::REGISTER && a.reg == ret) {
+        out.push_back(w.id);
+      }
+    }
+  }
+  return out;
+}
+
+bool has_return_value(const FunctionEnv* fe) {
+  for (auto& ir : fe->code()) {
+    if (dynamic_cast<const IR_Return*>(ir.get())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 ///////////////////////////
@@ -504,10 +567,16 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   }
   CFunctionWriter w(fe, file);
   w.check_constraints();
+  w.tracks_return_reg = !has_return_value(fe);
   auto& code = fe->code();
   for (size_t i = 0; i < code.size(); i++) {
     w.begin_ir((int)i);
     code[i]->do_codegen_c(w);
+    if (w.tracks_return_reg) {
+      for (int id : return_reg_writes(fe, (int)i, file->isa)) {
+        w.track_return_reg(id);
+      }
+    }
   }
   TranslatedFunction r;
   r.text = w.finish(c_name);
@@ -552,10 +621,12 @@ FileResult emit_file(FileEnv* env,
                      const StaticLocations& statics,
                      const FunctionLocations& func_locs,
                      const std::vector<u8>& object_data,
-                     emitter::InstructionSet isa) {
+                     emitter::InstructionSet isa,
+                     int sym_value_offset) {
   FileResult result;
   CFunctionWriter::FileState state;
   state.isa = isa;
+  state.sym_value_offset = sym_value_offset;
   for (size_t i = 0; i < env->statics().size(); i++) {
     state.static_idx[env->statics()[i].get()] = (int)i;
   }
@@ -815,7 +886,7 @@ void IR_GetSymbolValue::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
     unsupported("symbol value to a register that isn't a GPR");
   }
-  auto sym = w.symbol(m_src->name());
+  auto sym = w.symbol_value_addr(m_src->name());
   if (m_sext) {
     w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)g2c_ld_s32({});", w.var(m_dest), sym));
   } else {
@@ -827,7 +898,8 @@ void IR_SetSymbolValue::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_src)) {
     unsupported("set! of a symbol from a register that isn't a GPR");
   }
-  w.line(fmt::format("g2c_st_u32({}, (uint32_t){});", w.symbol(m_dest->name()), w.var(m_src)));
+  w.line(fmt::format("g2c_st_u32({}, (uint32_t){});", w.symbol_value_addr(m_dest->name()),
+                     w.var(m_src)));
 }
 
 void IR_RegSet::do_codegen_c(CFunctionWriter& w) {
@@ -1278,7 +1350,7 @@ void IR_GetSymbolValueAsm::do_codegen_c(CFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
     unsupported("symbol value (asm) to a register that isn't a GPR");
   }
-  auto sym = w.symbol(m_sym_name);
+  auto sym = w.symbol_value_addr(m_sym_name);
   if (m_sext) {
     w.line(fmt::format("{} = (g2c_gpr)(g2c_sgpr)g2c_ld_s32({});", w.var(m_dest), sym));
   } else {

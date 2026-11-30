@@ -300,6 +300,16 @@
       }
     },
     {
+      "name": "Release-vita-jak2",
+      "displayName": "PS Vita Release (Jak II)",
+      "description": "The PS Vita runtime for Jak II (docs/vita/README.md)",
+      "inherits": "Release-vita",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "OG_VITA_GAME": "jak2"
+      }
+    },
+    {
       "name": "Release-android-x86_64",
       "displayName": "Android x86_64 Release",
       "description": "Build the game runtime for Android on x86_64, for emulators",
