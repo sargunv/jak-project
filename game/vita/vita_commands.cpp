@@ -29,11 +29,12 @@
  *   padread                          pad 0 as the game last read it (PS2 buttons and sticks)
  *   pos                              the player's position (meters) and state
  *   track <n>                        record the player's height and states for n frames
- *   walk <x> <z> [r] [buttons n] [max f]
+ *   walk <x> <z> [r] [buttons n [again]] [max f]
  *                                    steer the player toward (x, z) (meters) with the left
  *                                    stick, every frame, until within r meters (default 1), for
  *                                    at most f frames (default 600); buttons are held for the
- *                                    first n frames ("x 12": a jump on the way). The stick comes
+ *                                    first n frames ("x 12": a jump on the way; "again": once
+ *                                    more 8 frames later, a double jump). The stick comes
  *                                    from the direction to the target, turned into the camera's
  *                                    frame as the player's code turns it back (read-pad)
  *   walk off                         stop steering
@@ -389,6 +390,7 @@ struct Walk {
   float x = 0, z = 0, radius = 1;
   u16 buttons = 0;
   int button_frames = 0, frames = 0, max_frames = 600;
+  bool again = false;  // press the buttons a second time (a double jump)
   float last_x = 0, last_z = 0, dist = 0;
   int still = 0;
   std::string result = "idle";
@@ -418,7 +420,10 @@ void walk_frame() {
   }
   float dx = g_walk.x - trans[0], dz = g_walk.z - trans[2];
   g_walk.dist = std::sqrt(dx * dx + dz * dz);
-  if (g_walk.dist < g_walk.radius) {
+  // circling the point (he turns wider than the radius at speed): after two seconds the radius
+  // grows a centimeter a frame
+  float radius = g_walk.radius + std::max(0, g_walk.frames - 120) * 0.01f;
+  if (g_walk.dist < radius) {
     g_walk.active = false;
     g_walk.result = "arrived";
     vita_input::inject(0, 128, 128, 128, 128, 1);
@@ -452,11 +457,16 @@ void walk_frame() {
   float sx = (e * dx - b * dz) / det;
   float sy = (a * dz - c * dx) / det;
   float n = std::max(std::sqrt(sx * sx + sy * sy), 1e-6f);
-  // slower in the last meter, so he doesn't run past
-  float mag = g_walk.dist < 1.0f + g_walk.radius ? 0.6f : 1.0f;
+  // slower near the point, so he doesn't run past or around it
+  float mag = g_walk.dist < 1.0f + radius ? 0.4f : g_walk.dist < 3.0f + radius ? 0.7f : 1.0f;
   int lx = std::clamp((int)std::lround(128 + 127 * mag * sx / n), 0, 255);
   int ly = std::clamp((int)std::lround(127 - 127 * mag * sy / n), 0, 255);
-  u16 held = g_walk.frames < g_walk.button_frames ? g_walk.buttons : 0;
+  // the buttons for their first frames, and again a little later for a double jump
+  int f = g_walk.frames;
+  u16 held = f < g_walk.button_frames || (g_walk.again && f >= g_walk.button_frames + 8 &&
+                                          f < 2 * g_walk.button_frames + 8)
+                 ? g_walk.buttons
+                 : 0;
   vita_input::inject(held, lx, ly, 128, 128, 2);
   g_walk.frames++;
 }
@@ -590,14 +600,17 @@ std::string run(const std::string& line) {
       w.radius = std::stof(words[i++]);
     }
     while (i < words.size()) {
-      if (words[i] == "max" && i + 1 < words.size()) {
+      if (words[i] == "again") {
+        w.again = true;
+        i++;
+      } else if (words[i] == "max" && i + 1 < words.size()) {
         w.max_frames = std::stoi(words[i + 1]);
         i += 2;
       } else if (vita_input::parse_buttons(words[i], &w.buttons) && i + 1 < words.size()) {
         w.button_frames = std::stoi(words[i + 1]);
         i += 2;
       } else {
-        return "error walk <x> <z> [r] [buttons n] [max f]";
+        return "error walk <x> <z> [r] [buttons n [again]] [max f]";
       }
     }
     float trans[3];
