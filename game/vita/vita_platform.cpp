@@ -26,6 +26,10 @@
 // newlib's heap (malloc, new) is a fixed block taken at startup. The app runs in extended memory
 // mode (ATTRIBUTE2 = 12 in param.sfo, 365 MB in Vita3K): GOAL memory is its own block, and the
 // rest of the C++ runtime (IOP memory, sound banks, file buffers) comes from this heap.
+#ifndef OG_VITA_GAME
+#define OG_VITA_GAME "jak1"  // the game this runtime runs (game/CMakeLists.txt)
+#endif
+
 extern "C" {
 #ifdef OG_VITA_NO_RENDERER
 int _newlib_heap_size_user = 160 * 1024 * 1024;
@@ -34,7 +38,10 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 // (game/vita/vita_display.cpp). GOAL memory is 64 MB on the Vita (common/goal_constants.h).
 // 280 MB leaves 13 MB of main memory free: two levels and the one loading next to them, as the
 // intro has village1, misty and then beach or training, didn't fit in 256 (docs/vita/ROADMAP.md).
-int _newlib_heap_size_user = 280 * 1024 * 1024;
+// Jak 2 gives 64 MB of it to vitaGL's own main memory pool instead (vita_display.cpp): what
+// doesn't fit in video memory then stays out of newlib's heap, where its long-lived blocks among the
+// loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB.
+int _newlib_heap_size_user = (OG_VITA_GAME[3] == '2' ? 216 : 280) * 1024 * 1024;
 #endif
 // std::thread's default stack: the EE thread runs the C++ kernel, and the IOP and sound threads
 // are deep C++ too. GOAL code itself runs on stacks in GOAL memory.
@@ -229,10 +236,6 @@ std::string read_file(const std::string& path, bool* found) {
   return text;
 }
 }  // namespace
-
-#ifndef OG_VITA_GAME
-#define OG_VITA_GAME "jak1"  // the game this runtime runs (game/CMakeLists.txt)
-#endif
 
 std::vector<char*> runtime_args(int argc, char** argv) {
   bool have_env;

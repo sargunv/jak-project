@@ -28,6 +28,9 @@
 #include "game/graphics/opengl_renderer/ocean/OceanNear.h"
 #include "game/graphics/opengl_renderer/sprite/Sprite3.h"
 #include "game/graphics/pipelines/opengl.h"
+#ifdef __vita__
+#include "game/vita/vita_display.h"
+#endif
 
 #include "third-party/imgui/imgui.h"
 #include "third-party/imgui/imgui_stdlib.h"
@@ -138,6 +141,9 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
     auto p = scoped_prof("load-common");
     common_level = &m_render_state.loader->load_common(*m_render_state.texture_pool, "GAME");
   }
+#ifdef __vita__
+  vita::log_gl_memory("common level loaded");
+#endif
 
   // initialize all renderers
   switch (m_version) {
@@ -153,6 +159,9 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
       ASSERT(false);
   }
 
+#ifdef __vita__
+  vita::log_gl_memory("texture animator created");
+#endif
   m_merc2 = std::make_shared<Merc2>(m_render_state.shaders, anim_slot_array());
 #ifdef __vita__
   // 150,000 vertices a bucket instead of 500,000: the desktop's size is 21 MB of main memory and
@@ -160,6 +169,9 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
   m_generic2 = std::make_shared<Generic2>(m_render_state.shaders, 150000);
 #else
   m_generic2 = std::make_shared<Generic2>(m_render_state.shaders);
+#endif
+#ifdef __vita__
+  vita::log_gl_memory("merc and generic created");
 #endif
 
   // initialize all renderers
@@ -636,10 +648,19 @@ void OpenGLRenderer::init_bucket_renderers_jak2() {
                                        BucketId::SCREEN_FILTER, 256);
   init_bucket_renderer<TextureUploadHandler>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE,
                                              m_texture_animator, true);
-  init_bucket_renderer<DirectRenderer>("debug2", BucketCategory::OTHER, BucketId::DEBUG2, 0x8000);
+#ifdef __vita__
+  // Debug drawing is rare, and these batches cost 27 MB of vitaGL's buffers at the desktop's
+  // sizes (as much again on the CPU). A full batch just draws sooner.
+  constexpr int debug_batch = 0x1000, debug3_batch = 0x800;
+#else
+  constexpr int debug_batch = 0x8000, debug3_batch = 0x2000;
+#endif
+  init_bucket_renderer<DirectRenderer>("debug2", BucketCategory::OTHER, BucketId::DEBUG2,
+                                       debug_batch);
   init_bucket_renderer<DirectRenderer>("debug-no-zbuf2", BucketCategory::OTHER,
-                                       BucketId::DEBUG_NO_ZBUF2, 0x8000);
-  init_bucket_renderer<DirectRenderer>("debug3", BucketCategory::OTHER, BucketId::DEBUG3, 0x2000);
+                                       BucketId::DEBUG_NO_ZBUF2, debug_batch);
+  init_bucket_renderer<DirectRenderer>("debug3", BucketCategory::OTHER, BucketId::DEBUG3,
+                                       debug3_batch);
 
   auto eye_renderer = std::make_unique<EyeRenderer>("eyes", 0);
   m_render_state.eye_renderer = eye_renderer.get();

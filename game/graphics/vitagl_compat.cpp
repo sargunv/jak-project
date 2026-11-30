@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -373,9 +374,24 @@ void og_vita_delete_textures(GLsizei n, const GLuint* textures) {
   }
 }
 
+namespace {
+// Reports, once per renderer, a big texture or static buffer whose storage is made again: vitaGL
+// allocates new memory for each, and frees the old only frames later (a texture's glTexImage2D, a
+// static buffer's glBufferSubData while it was drawn in the last frames).
+void report_remade(const char* what, size_t bytes) {
+  static std::set<std::string> reported;
+  if (bytes >= 256 * 1024 && reported.insert(std::string(what) + g_current_renderer).second) {
+    lg::info("[vita] {} of {} KB made again in {}", what, (int)(bytes / 1024), g_current_renderer);
+  }
+}
+}  // namespace
+
 void og_vita_count_texture(size_t bytes) {
   const GLuint name = bound(GL_TEXTURE_BINDING_2D);
   auto& entry = g_texture_bytes[name];
+  if (entry) {
+    report_remade("texture", bytes);
+  }
   g_texture_total += bytes - entry;
   entry = bytes;
 }
@@ -412,8 +428,14 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
     a.stream = usage != GL_STATIC_DRAW;
     a.where = size > 0 ? where_is(reinterpret_cast<const og_vitagl_vbo_head*>(name)->ptr) : 0;
     if (size >= 1024 * 1024 && a.stream) {
-      // the renderers' big per-frame buffers, by renderer (OpenGLRenderer.cpp)
-      lg::info("[vita] {} KB stream buffer in {}", (int)(size / 1024), g_current_renderer);
+      // the renderers' big per-frame buffers, by renderer (OpenGLRenderer.cpp), when one is bigger
+      // than that renderer's before (Jak 2's particles size theirs to each frame's sprites)
+      static std::unordered_map<std::string, GLsizeiptr> biggest;
+      auto& b = biggest[g_current_renderer];
+      if (size > b) {
+        b = size;
+        lg::info("[vita] {} KB stream buffer in {}", (int)(size / 1024), g_current_renderer);
+      }
     }
     (a.stream ? g_stream_total : g_static_total) += a.bytes;
     g_where_total[a.where] += a.bytes;
@@ -430,6 +452,12 @@ void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, co
         memcpy(info.cpu.data() + offset, data, (size_t)size);
       }
       return;
+    }
+  }
+  if (target == GL_ARRAY_BUFFER) {
+    auto it = g_buffer_bytes.find(bound(GL_ARRAY_BUFFER_BINDING));
+    if (it != g_buffer_bytes.end() && !it->second.stream) {
+      report_remade("static vertex buffer", it->second.bytes);
     }
   }
   glBufferSubData(target, offset, size, data);
