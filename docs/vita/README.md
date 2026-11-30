@@ -577,34 +577,35 @@ which a Vita has no other way to set: the switches of
 state fingerprints, level jumps, pad scripts, stack scrubbing).
 
 `vita:suite` (`vita/scripts/vita-suite.py`) boots the runtime once in Vita3K,
-then for each of Jak 1's continue points (74; `halfpipe` and `test-zone` aren't
-on the disc) sends `start`, waits up to 60 s for the level to be active and the
-player in it, and lets it run 10 s. A place fails on an assert, a heap overrun,
-a call without native code in the game's log, a read or write outside the Vita's
-memory in Vita3K's, or the runtime stopping (Vita3K is started again for the
-next place). Logs per place go to `out/vita/suite/`. Like `vita:data` and
-`vita:boot`, it uses the state folder `$VITA3K_HOME/home-runtime` unless
-`OG_VITA3K_STATE` names another (one per checkout or task, so that runs at the
-same time don't share a memory card).
+without the display (`--display` draws), then for each of Jak 1's continue
+points (74; `halfpipe` and `test-zone` aren't on the disc) sends `start`, waits
+up to 60 s for the level to be active and the player in it, and lets it run 10
+s. A place fails on an assert, a heap overrun, a call without native code in the
+game's log, a read or write outside the Vita's memory in Vita3K's, or the
+runtime stopping (Vita3K is started again for the next place). Logs per place go
+to `out/vita/suite/`. Like `vita:data` and `vita:boot`, it uses the state folder
+`$VITA3K_HOME/home-runtime` unless `OG_VITA3K_STATE` names another (one per
+checkout or task, so that runs at the same time don't share a memory card).
 
 `vita:replay-check` (`vita/scripts/vita-replay.py --place training-start`)
 compares the Vita with the desktop frame by frame. Both runs are deterministic,
 jump to the same continue point 600 frames after Jak appears and play the same
 pad script (`vita/scripts/goal2c-route.txt` by default; any desktop recording
-with `--replay`), and log the hashes of each frame's DMA chain and game state.
-The desktop's are from `goal2c-mixed.py`'s check, run with a gk of its own
-(`out/build/desktop-nofma`, built by the script) and both runs flushing
-denormals. Two float differences make the runs drift apart otherwise, both
-measured at `training-start` ([ROADMAP](ROADMAP.md)): ARMv7's NEON (and Vita3K
-in all float math) flushes denormals to zero, which shows in `*math-camera*` at
-frame 0; and clang fuses `a * b + c` in the desktop's mips2c C++ on arm64, which
-the Cortex-A9 can't, which moves Jak's velocity in its last bits about 6 s after
-the jump. `GOAL2C_FLUSH_DENORMALS=1` sets FPCR.FZ on the desktop and FPSCR.FZ on
-the Vita, and the CMake option `OG_NO_FP_CONTRACT` builds Jak 1's mips2c code
-with `-ffp-contract=off` (off by default: the desktop game is unchanged). With
-both, every frame matches, so the check allows no difference (`--tolerance N`
-lets N state frames differ; `--plain-floats` compares with the plain desktop
-build to see the drift).
+with `--replay`), the Vita's without the display as the desktop's, and log the
+hashes of each frame's DMA chain and game state. The desktop's are from
+`goal2c-mixed.py`'s check, run with a gk of its own (`out/build/desktop-nofma`,
+built by the script) and both runs flushing denormals. Two float differences
+make the runs drift apart otherwise, both measured at `training-start`
+([ROADMAP](ROADMAP.md)): ARMv7's NEON (and Vita3K in all float math) flushes
+denormals to zero, which shows in `*math-camera*` at frame 0; and clang fuses
+`a * b + c` in the desktop's mips2c C++ on arm64, which the Cortex-A9 can't,
+which moves Jak's velocity in its last bits about 6 s after the jump.
+`GOAL2C_FLUSH_DENORMALS=1` sets FPCR.FZ on the desktop and FPSCR.FZ on the Vita,
+and the CMake option `OG_NO_FP_CONTRACT` builds Jak 1's mips2c code with
+`-ffp-contract=off` (off by default: the desktop game is unchanged). With both,
+every frame matches, so the check allows no difference (`--tolerance N` lets N
+state frames differ; `--plain-floats` compares with the plain desktop build to
+see the drift).
 
 The heartbeat in `boot.log` also has an `EE:` line: the kernel dispatches so far
 and the GOAL process running, to tell a stuck game from a slow one.

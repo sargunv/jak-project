@@ -68,10 +68,15 @@ come after Jak 1.
   command channel, not deterministic mode. Geyser Rock's training course isn't
   played: its four power cells, which open the warp gate, are given through the
   command channel.
-- The Android build still compiles with the goal2c hooks: `android:native`
-  builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
-  the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
-  goal2c adds or touches were compiled. Linux and Windows are still unchecked.
+- The desktop and Android builds still compile with the Vita work merged
+  (checked on `vita/port` after the renderer and platform merges): the desktop
+  `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
+  goalc-test passes (1740 tests with CI's filter). `android:native` builds arm64
+  in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at the NDK's
+  yasm, an x86-64 binary that needs Rosetta 2; with `ninja -k 0` every C and C++
+  file of that pass compiles and the extractor links, so only the kernel's x86
+  assembly and the final `gk` link are unchecked there. Linux and Windows are
+  still unchecked.
 
 ## Next
 
@@ -133,6 +138,15 @@ come after Jak 1.
     (`FullScreenDraw`), DXT pre-encoding in `vita:data` (load time) and DXT1. In
     the game at Geyser Rock the treasure chests come out purple, where the
     desktop's render of the same capture has them grey.
+12. Geyser Rock's training course by pad input instead of the given cells, with
+    the same position-based steering and jumps (jak-vita's recording has the
+    path), and `vita:play --start training-start`, where Sandover's arrival
+    cutscene stalls without the intro's state ("loader stall on art
+    sage-intro-sequence-d1"; closing the intro's tasks should fix it).
+13. Not rerun since vita/renderer and vita/platform merged: `vita:replay-check`
+    (now with `--no-display`) and `vita:frame`. Also: 24 to 62
+    `sp-launch-particles ... queue is full` messages in each `vita:play` run,
+    not yet compared with the desktop.
 
 ## How the plan changed
 
@@ -285,9 +299,12 @@ come after Jak 1.
   denormals (flushed on both, `GOAL2C_FLUSH_DENORMALS`) and clang's fused
   multiply-adds in the desktop's mips2c C++ (`OG_NO_FP_CONTRACT`, off by
   default). goalc's arm64 code and the IR have neither difference.
-- **The renderer and the runtime were built apart.** The renderer is checked
-  from desktop frame captures in a replay app of its own, the runtime without a
-  display. Joining them is the next phase 3 and 5 step.
+- **The renderer and the runtime were built apart, then joined.** The renderer
+  was checked from desktop frame captures in a replay app of its own, the
+  runtime without a display, on separate branches (`vita/renderer`,
+  `vita/platform`). Merged into `vita/port`, one runtime draws, plays sound and
+  reads the controls; `-DOG_VITA_RENDERER=OFF` still builds the one without a
+  display, and the suite and replays run with `--no-display`.
 
 ## Done
 
@@ -404,7 +421,7 @@ Ahead-of-time backend (goal2c, from jak-vita):
 Vita runtime (phase 3):
 
 - [x] `Release-vita` preset: gk with VitaSDK into `opengoal.vpk` (`OGVT00010`),
-      extended memory mode, without the renderer and tools
+      extended memory mode, with the renderer on vitaGL and without the tools
       (`mise run vita:runtime`).
 - [x] All of Jak 1 to C for the Vita (`vita:goal2c`): 518 of 518 objects
       byte-identical to the game's, 10076 functions and every top level; only
@@ -509,8 +526,8 @@ startup included), the runtime built from goal2c's LLVM IR.
 | `vita:suite`: 74 continue points, one session | 74 pass in 977 s; level active 3 s after `start` (72) |
 | Asserts, overruns, invalid accesses there     | 0                                                     |
 | Calls to function objects without native code | 0                                                     |
-| Main memory left (extended mode)              | 77 MB after GOAL memory (128) and heap (160)          |
-| VPK                                           | 11.4 MB (10.7 MB from the C)                          |
+| Main memory left (extended mode)              | 13 MB after GOAL memory (64), heap (280), vitaGL (8)  |
+| VPK, with the renderer and its shaders        | 11.8 MB (11.4 MB without the renderer)                |
 | Building the IR for ARMv7 (518 files, -O2)    | 39 s at -j6 (the C with gcc: about 3.5 min)           |
 
 The 3 s are the suite's minimum wait before it accepts an active level (a place
@@ -669,12 +686,12 @@ fix:
 | title            | draws; boot to the title 7 s                           |
 | `training-start` | play at 15 s, 0 OpenGL errors, 5 of 5 runs             |
 | `village1-hut`   | play at 15 s, 0 OpenGL errors, 5 of 6 runs (beach too) |
-
-| `beach-start` | play at 15 s, 0 OpenGL errors, 1 of 1 | | `jungle-start` |
-play at 15 s, 0 OpenGL errors, 1 of 1 | | `misty-start` | play at 15 s, 0 OpenGL
-errors, 1 of 1 | | `village2-start` | play at 15 s, 0 OpenGL errors, 1 of 1 | |
-`firecanyon-end` | play at 15 s, 0 OpenGL errors, 1 of 1 | | `sunken-start` |
-play at 15 s, 0 OpenGL errors, 1 of 1 |
+| `beach-start`    | play at 15 s, 0 OpenGL errors, 1 of 1 run              |
+| `jungle-start`   | play at 15 s, 0 OpenGL errors, 1 of 1 run              |
+| `misty-start`    | play at 15 s, 0 OpenGL errors, 1 of 1 run              |
+| `village2-start` | play at 15 s, 0 OpenGL errors, 1 of 1 run              |
+| `firecanyon-end` | play at 15 s, 0 OpenGL errors, 1 of 1 run              |
+| `sunken-start`   | play at 15 s, 0 OpenGL errors, 1 of 1 run              |
 
 The last three first failed: starting there from the title made the renderer
 load village2 and firecanyon or sunken while Sandover and the title were still
@@ -709,18 +726,24 @@ these frames and on the desktop (not explained).
 
 ### Playing from boot (Vita3K)
 
-`vita:play`, Vita3K 4477 on an M-series Mac mini, shader cache warm, an empty
-memory card (run of 2026-11-29):
+`vita:play`, Vita3K 4477 on an M-series Mac mini, an empty memory card. First
+column: a run of 2026-11-29 with the shader cache warm. Second: a check of the
+final tree (2edcca9c6) after a clean `vita:runtime` build, in a fresh Vita3K
+state folder with a cold shader cache.
 
-| Step                                    | Time from boot |
-| --------------------------------------- | -------------- |
-| title says "press start"                | 31 s           |
-| New Game saved to slot 1, intro starts  | 41 s           |
-| Jak stands at Geyser Rock               | 407 s          |
-| switch down, warp gate up               | 454 s          |
-| Jak stands in Sandover (after cutscene) | 529 s          |
-| saved in Sandover                       | 545 s          |
-| second boot: the save loaded, Sandover  | 49 s from boot |
+| Step                                    | Warm cache | Clean build, cold cache |
+| --------------------------------------- | ---------- | ----------------------- |
+| title says "press start"                | 31 s       | 34 s                    |
+| New Game saved to slot 1, intro starts  | 41 s       | -                       |
+| Jak stands at Geyser Rock               | 407 s      | 415 s                   |
+| switch down, warp gate up               | 454 s      | -                       |
+| Jak stands in Sandover (after cutscene) | 529 s      | 531 s                   |
+| saved in Sandover                       | 545 s      | 555 s                   |
+| second boot: the save loaded, Sandover  | 49 s       | 59 s                    |
+
+In the clean run the heap peaked at 212 of 237 MB and the phases' sound was -28
+to -42 dBFS; 24 to 62 `sp-launch-particles ... queue is full` messages per run
+from the game's particle code (not compared with the desktop yet).
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
