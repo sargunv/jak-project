@@ -84,6 +84,8 @@ def vita(args, out: pathlib.Path) -> dict:
     shown = f"ux0:data/opengoal/frame/frame-{args.frame:05}.shown"
     cmd += ["--screenshot-when", f"{shown}:shown"]
     cmd += ["--log", "ux0:data/opengoal/log/jak1.log", "--log", "ux0:data/opengoal/log/boot.log"]
+    for c in args.config:
+        cmd += ["--config", c]
     env = dict(os.environ, OG_VITA3K_STATE=str(state))
     marker = shots / f"frame-{args.frame:05}.shown"
     fcap = shots / f"frame-{args.frame:05}.fcap"
@@ -125,6 +127,9 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=400, help="seconds Vita3K may run")
     ap.add_argument(
         "--env", action="append", default=[], help="another NAME=VALUE for the Vita's env.txt"
+    )
+    ap.add_argument(
+        "--config", action="append", default=[], help="a Vita3K setting, 'key: value'"
     )
     ap.add_argument("--steps", default="desktop,vita,compare")
     args = ap.parse_args()
