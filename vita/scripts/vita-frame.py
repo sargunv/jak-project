@@ -109,6 +109,10 @@ def vita(args, out: pathlib.Path) -> dict:
     gl_errors = re.findall(r".*\[vita\] OpenGL error.*", log)
     report["opengl_errors"] = len(gl_errors)
     report["opengl_error_lines"] = gl_errors[:5]
+    # draws Vita3K skipped because its vertex ring was full (they go missing from the frame)
+    emu_log = run_dir / "vita3k.log"
+    emu = emu_log.read_text(errors="replace") if emu_log.exists() else ""
+    report["vita3k_skipped_draws"] = emu.count("vertex ring is full")
     shot = run_dir / "screenshot.png"
     if not marker.exists() or not shot.exists():
         report["drawn"] = False

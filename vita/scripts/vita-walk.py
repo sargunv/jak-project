@@ -112,8 +112,8 @@ def main() -> int:
             walk_json.write_text(json.dumps(reports, indent=2) + "\n")
     sheet(places, args.frame, reports)
     lines = [
-        "| Place | Result | Mean | PSNR | > 32 | Renderers alone | Vita3K s |",
-        "| --- | --- | --: | --: | --: | --: | --: |",
+        "| Place | Result | Mean | PSNR | > 32 | Renderers alone | Skipped draws | Vita3K s |",
+        "| --- | --- | --: | --: | --: | --: | --: | --: |",
     ]
     for place in places:
         r = reports.get(place, {})
@@ -121,9 +121,10 @@ def main() -> int:
         rr = r.get(RENDERERS, {})
         over = f"{100 * m['over32']:.1f}%" if m else "-"
         secs = r.get("vita", {}).get("vita3k_seconds", "-")
+        skipped = r.get("vita", {}).get("vita3k_skipped_draws", "-")
         lines.append(
             f"| `{place}` | {verdict(r)} | {m.get('mean', '-')} | {m.get('psnr', '-')} "
-            f"| {over} | {rr.get('psnr', '-')} | {secs} |"
+            f"| {over} | {rr.get('psnr', '-')} | {skipped} | {secs} |"
         )
     (OUT / "walk.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
