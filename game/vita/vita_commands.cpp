@@ -37,6 +37,8 @@
  *                                    process-drawable) and state
  *   cells                            power cells and precursor orbs collected
  *
+ * Jak 2 has all of them but `levels` and `cells` (game/kernel/jak2/kboot.cpp polls too).
+ *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
  * Results: "ok <hex>" plus the value's type and, for strings and symbols, their text.
@@ -57,6 +59,7 @@
 
 #include "game/kernel/common/kscheme.h"
 #include "game/kernel/jak1/kscheme.h"
+#include "game/kernel/jak2/kscheme.h"
 #include "game/runtime.h"
 #include "game/vita/vita_input.h"
 #include "game/vita/vita_kernel.h"
@@ -76,17 +79,62 @@ u8* host(u32 a) {
   return g_ee_main_mem + a;
 }
 
+//! What differs between the games here: field offsets (as in the types' definitions, the type
+//! tag at 0), method ids, and symbols (a Jak 2 symbol's value is the word before its address).
+struct Game {
+  bool jak2;
+  int sym_value_off;
+  u32 fix_true;
+  u32 tree_brother, tree_child;  // process-tree
+  u32 proc_status, proc_pid, proc_state;
+  u32 pd_root;               // process-drawable's root (trsqv)
+  int continue_by_name;      // game-info's get-continue-by-name
+  int target_inside;         // level-group's level-get-target-inside
+};
+constexpr Game kJak1 = {false, 0, jak1_symbols::FIX_SYM_TRUE, 16, 20, 36, 40, 56, 112, 18, 17};
+constexpr Game kJak2 = {true, -1, jak2_symbols::FIX_SYM_TRUE, 20, 24, 40, 44, 64, 128, 20, 20};
+const Game& game() {
+  return g_game_version == GameVersion::Jak2 ? kJak2 : kJak1;
+}
+
 u32 sym_value(u32 sym) {
-  return *(u32*)host(sym);
+  return *(u32*)host(sym + game().sym_value_off);
+}
+
+u32& sym_value_ref(u32 sym) {
+  return *(u32*)host(sym + game().sym_value_off);
 }
 
 //! A symbol by name (interned: find_symbol_from_c doesn't find them all on the Vita yet).
-Ptr<jak1::Symbol> symbol(const std::string& name) {
-  return jak1::intern_from_c(name.c_str());
+Ptr<u32> symbol(const std::string& name) {
+  if (game().jak2) {
+    return Ptr<u32>(jak2::intern_from_c(name.c_str()).offset);
+  }
+  return Ptr<u32>(jak1::intern_from_c(name.c_str()).offset);
 }
 
 std::string symbol_name(u32 sym) {
+  if (game().jak2) {
+    return jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(sym));
+  }
   return jak1::info(Ptr<jak1::Symbol>(sym))->str->data();
+}
+
+//! A Jak 2 symbol isn't a basic: it's a word of the symbol table around s7.
+bool is_jak2_symbol(u64 v) {
+  s64 d = (s64)v - (s64)s7.offset;
+  return game().jak2 && v <= 0xffffffffull && d > -0x8000 && d < 0x8000 && (d & 3) == 0;
+}
+
+u64 make_string(const std::string& str) {
+  return game().jak2 ? jak2::make_string_from_c(str.c_str())
+                     : jak1::make_string_from_c(str.c_str());
+}
+
+//! A value's type name for the checks below: a basic's, or "symbol" for a Jak 2 symbol.
+std::string type_name(u64 v);
+std::string kind(u64 v) {
+  return is_jak2_symbol(v) ? "symbol" : type_name(v);
 }
 
 //! A basic's type name, or "" if v doesn't look like a basic.
@@ -111,10 +159,10 @@ std::string describe(u64 v) {
   if (v == (u64)s7.offset) {
     return out + " #f";
   }
-  if (v == (u64)(s7.offset + jak1_symbols::FIX_SYM_TRUE)) {
+  if (v == (u64)(s7.offset + game().fix_true)) {
     return out + " #t";
   }
-  auto t = type_name(v);
+  auto t = kind(v);
   if (!t.empty()) {
     out += " " + t;
     if (t == "string") {
@@ -161,14 +209,14 @@ bool parse_value(const std::string& s, u64* out, std::string* err) {
   if (s == "$") {
     *out = g_last;
   } else if (s == "#t") {
-    *out = s7.offset + jak1_symbols::FIX_SYM_TRUE;
+    *out = s7.offset + game().fix_true;
   } else if (s == "#f") {
     *out = s7.offset;
   } else if (s.size() >= 2 && s[0] == '"') {
     std::string str = s.substr(1, s.size() - (s.back() == '"' ? 2 : 1));
-    *out = jak1::make_string_from_c(str.c_str());
+    *out = make_string(str);
   } else if (s.size() >= 2 && s[0] == '\'') {
-    *out = jak1::intern_from_c(s.substr(1).c_str()).offset;
+    *out = symbol(s.substr(1)).offset;
   } else if (s.rfind("#x", 0) == 0) {
     *out = std::stoull(s.substr(2), nullptr, 16);
   } else if ((s[0] >= '0' && s[0] <= '9') || (s[0] == '-' && s.size() > 1)) {
@@ -192,15 +240,11 @@ u64 call(u32 fn, const std::vector<u64>& args) {
   return vita_kernel::call_goal8_on_goal_stack(fn, a, s7.offset);
 }
 
-//! The function of method `id` of the basic obj's type.
+//! The function of method `id` of the basic obj's type (both games' types: methods from 16).
 u32 method_of(u64 obj, int id) {
   u32 type = *(u32*)host((u32)obj - 4);
-  return Ptr<jak1::Type>(type)->get_method(id).offset;
+  return *(u32*)host(type + 16 + 4 * (u32)id);
 }
-
-// method ids (decompiler/config/jak1/all-types.gc)
-constexpr int kGameInfoGetContinueByName = 18;
-constexpr int kLevelGroupGetTargetInside = 17;
 
 void process_tree(u32 node, int depth, std::string* out) {
   while (node) {
@@ -210,11 +254,11 @@ void process_tree(u32 node, int depth, std::string* out) {
     std::string line(depth * 2, ' ');
     line += fmt::format("{} {}", t, name);
     if (t != "process-tree" && t != "dead-pool" && t != "dead-pool-heap") {
-      u32 pid = *(u32*)host(basic + 40 - 4);
-      u32 status = *(u32*)host(basic + 36 - 4);
-      u32 state = *(u32*)host(basic + 56 - 4);
+      u32 pid = *(u32*)host(basic + game().proc_pid - 4);
+      u32 status = *(u32*)host(basic + game().proc_status - 4);
+      u32 state = *(u32*)host(basic + game().proc_state - 4);
       line += fmt::format(" pid {} status {}", pid,
-                          type_name(status) == "symbol" ? symbol_name(status) : "?");
+                          kind(status) == "symbol" ? symbol_name(status) : "?");
       if (state && state != (u32)s7.offset) {
         line += " state " + describe(*(u32*)host(state + 4 - 4)).substr(0);
       }
@@ -222,11 +266,11 @@ void process_tree(u32 node, int depth, std::string* out) {
     *out += line + "\n";
     // (pointer process-tree), #f when there's none
     auto deref = [](u32 p) { return p && p != (u32)s7.offset ? *(u32*)host(p) : 0u; };
-    u32 child = deref(*(u32*)host(basic + 20 - 4));
+    u32 child = deref(*(u32*)host(basic + game().tree_child - 4));
     if (child && child != (u32)s7.offset) {
       process_tree(child, depth + 1, out);
     }
-    node = deref(*(u32*)host(basic + 16 - 4));
+    node = deref(*(u32*)host(basic + game().tree_brother - 4));
     if (node == (u32)s7.offset || out->size() > (1 << 20)) {
       break;
     }
@@ -250,13 +294,13 @@ u32 find_process(u32 node, const std::string& name, int depth = 0) {
     if (!prefix && type_name(node) == want) {  // or a process of that type
       return node;
     }
-    u32 child = deref(*(u32*)host(node + 20 - 4));
+    u32 child = deref(*(u32*)host(node + game().tree_child - 4));
     if (child && depth < 64) {
       if (u32 found = find_process(child, name, depth + 1)) {
         return found;
       }
     }
-    node = deref(*(u32*)host(node + 16 - 4));
+    node = deref(*(u32*)host(node + game().tree_brother - 4));
     if (node == (u32)s7.offset) {
       break;
     }
@@ -270,7 +314,7 @@ bool target_pos(float trans[3], std::string* state) {
   if (type_name(t) != "target") {
     return false;
   }
-  u32 root = *(u32*)host(t + 112 - 4);  // process-drawable root (trsqv)
+  u32 root = *(u32*)host(t + game().pd_root - 4);  // process-drawable root (trsqv)
   if (type_name(root).empty()) {
     return false;
   }
@@ -278,11 +322,11 @@ bool target_pos(float trans[3], std::string* state) {
   for (int i = 0; i < 3; i++) {
     trans[i] /= 4096.f;
   }
-  u32 st = *(u32*)host(t + 56 - 4);
+  u32 st = *(u32*)host(t + game().proc_state - 4);
   *state = "#f";
   if (st && st != (u32)s7.offset) {
     u32 name = *(u32*)host(st + 4 - 4);
-    *state = type_name(name) == "symbol" ? symbol_name(name) : describe(name);
+    *state = kind(name) == "symbol" ? symbol_name(name) : describe(name);
   }
   return true;
 }
@@ -367,8 +411,7 @@ std::string run(const std::string& line) {
     if (!parse_value(words[2], &v, &err)) {
       return "error " + err;
     }
-    auto sym = jak1::intern_from_c(words[1].c_str());
-    *(u32*)host(sym.offset) = (u32)v;
+    sym_value_ref(symbol(words[1]).offset) = (u32)v;
     g_last = v;
     return "ok " + describe(v);
   }
@@ -387,8 +430,7 @@ std::string run(const std::string& line) {
     if (type_name(sym_value(lev.offset)) != "level-group") {
       return "error the game isn't up";
     }
-    u64 l =
-        call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside), {sym_value(lev.offset)});
+    u64 l = call(method_of(sym_value(lev.offset), game().target_inside), {sym_value(lev.offset)});
     std::string level = "#f";
     if (type_name(l) == "level") {
       level = describe(*(u32*)host((u32)l + 4 - 4));  // level name, offset 4
@@ -396,7 +438,7 @@ std::string run(const std::string& line) {
     u32 t = sym_value(target.offset);
     std::string state = "#f";
     if (type_name(t) == "target") {
-      u32 s = *(u32*)host(t + 56 - 4);  // process state
+      u32 s = *(u32*)host(t + game().proc_state - 4);  // process state
       if (s && s != (u32)s7.offset) {
         state = describe(*(u32*)host(s + 4 - 4));
       }
@@ -416,12 +458,12 @@ std::string run(const std::string& line) {
     if (sym_value(symbol("loading-level").offset) != sym_value(symbol("global").offset)) {
       return "busy a level is loading, try again";
     }
-    u64 point = call(method_of(sym_value(info.offset), kGameInfoGetContinueByName),
-                     {sym_value(info.offset), jak1::make_string_from_c(words[1].c_str())});
+    u64 point = call(method_of(sym_value(info.offset), game().continue_by_name),
+                     {sym_value(info.offset), make_string(words[1])});
     if (point == (u64)s7.offset) {
       return "error no continue point " + words[1];
     }
-    g_last = call(sym_value(start.offset), {(u64)jak1::intern_from_c("play").offset, point});
+    g_last = call(sym_value(start.offset), {(u64)symbol("play").offset, point});
     return "ok " + describe(g_last);
   }
   if (cmd == "pad" && words.size() == 2 && words[1] == "off") {
@@ -500,7 +542,7 @@ std::string run(const std::string& line) {
   if (cmd == "padread") {
     return "ok padread " + vita_input::last_read();
   }
-  if (cmd == "levels") {
+  if (cmd == "levels" && !game().jak2) {
     u32 lg = sym_value(symbol("*level*").offset);
     if (type_name(lg) != "level-group") {
       return "error the game isn't up";
@@ -535,20 +577,20 @@ std::string run(const std::string& line) {
     }
     std::string out = fmt::format("ok where {} {}", describe(*(u32*)host(proc + 4 - 4)),
                                   type_name(proc));
-    u32 root = *(u32*)host(proc + 112 - 4);  // a process-drawable's root (trsqv)
+    u32 root = *(u32*)host(proc + game().pd_root - 4);  // a process-drawable's root (trsqv)
     std::string rt = type_name(root);
     if (rt == "trsqv" || rt.find("collide-shape") == 0 || rt == "trsq" || rt == "trs") {
       const float* trans = (const float*)host(root + 16 - 4);
       out += fmt::format(" pos {:.3f} {:.3f} {:.3f}", trans[0] / 4096.f, trans[1] / 4096.f,
                          trans[2] / 4096.f);
     }
-    u32 st = *(u32*)host(proc + 56 - 4);
+    u32 st = *(u32*)host(proc + game().proc_state - 4);
     if (st && st != (u32)s7.offset) {
       out += " state " + describe(*(u32*)host(st + 4 - 4));
     }
     return out;
   }
-  if (cmd == "cells") {
+  if (cmd == "cells" && !game().jak2) {
     u32 gi = sym_value(symbol("*game-info*").offset);
     if (type_name(gi) != "game-info") {
       return "error the game isn't up";
@@ -581,8 +623,9 @@ std::string status() {
   if (g_dispatches.load() == 0) {
     return "not started";
   }
-  auto kc = jak1::find_symbol_from_c("*kernel-context*");
-  if (kc.offset) {
+  auto kc = game().jak2 ? Ptr<u32>(jak2::find_symbol_from_c("*kernel-context*").offset)
+                       : Ptr<u32>(jak1::find_symbol_from_c("*kernel-context*").offset);
+  if (kc.offset > 1) {
     u32 ctx = sym_value(kc.offset);
     if (type_name(ctx) == "kernel-context") {
       u32 proc = *(u32*)host(ctx + 24 - 4);  // current-process

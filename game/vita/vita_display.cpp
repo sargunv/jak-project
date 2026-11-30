@@ -184,20 +184,25 @@ extern "C" void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) {
   }
 }
 
-// vitaGL copies with sceClibMemcpy and sceDmacMemcpy (vgl_fast_memcpy, vgl_memcpy). A copy to
-// address 0 (an allocation that failed and wasn't checked) faults host side in Vita3K, with no word
-// on who made it. The link wraps both (game/CMakeLists.txt): such a copy is skipped and logged with
-// its caller, as an offset from og_vitagl_alloc_failed, which arm-vita-eabi-addr2line maps in game/gk.
+// vitaGL copies with sceClibMemcpy and sceDmacMemcpy (vgl_fast_memcpy, vgl_memcpy). A copy to or
+// from near address 0 (an allocation that failed and wasn't checked) faults host side in Vita3K,
+// with no word on who made it. The link wraps both (game/CMakeLists.txt): such a copy is skipped
+// and logged with its caller, as an offset from og_vitagl_alloc_failed, which
+// arm-vita-eabi-addr2line maps in game/gk.
 namespace {
-void null_copy(const char* fn, void* caller, const void* src, unsigned size) {
+void null_copy(const char* fn, void* caller, const void* dst, const void* src, unsigned size) {
   static int logged = 0;
   if (logged < 20) {
     logged++;
     lg::error(
-        "[vita] {} to address 0 skipped: {} bytes from {}, called from "
+        "[vita] {} near address 0 skipped: {} bytes from {} to {}, called from "
         "og_vitagl_alloc_failed{:+#x}",
-        fn, size, src, (intptr_t)caller - (intptr_t)(void*)&og_vitagl_alloc_failed);
+        fn, size, src, dst, (intptr_t)caller - (intptr_t)(void*)&og_vitagl_alloc_failed);
   }
+}
+//! An address in the first 16 MB, where nothing is mapped: a null pointer plus an offset.
+bool near_null(const void* p) {
+  return (uintptr_t)p < 0x1000000;
 }
 }  // namespace
 
@@ -205,15 +210,15 @@ extern "C" {
 void* __real_sceClibMemcpy(void* dst, const void* src, SceSize len);
 void* __real_sceDmacMemcpy(void* dst, const void* src, SceSize len);
 void* __wrap_sceClibMemcpy(void* dst, const void* src, SceSize len) {
-  if (!dst && len) {
-    null_copy("sceClibMemcpy", __builtin_return_address(0), src, len);
+  if ((near_null(dst) || near_null(src)) && len) {
+    null_copy("sceClibMemcpy", __builtin_return_address(0), dst, src, len);
     return dst;
   }
   return __real_sceClibMemcpy(dst, src, len);
 }
 void* __wrap_sceDmacMemcpy(void* dst, const void* src, SceSize len) {
-  if (!dst && len) {
-    null_copy("sceDmacMemcpy", __builtin_return_address(0), src, len);
+  if ((near_null(dst) || near_null(src)) && len) {
+    null_copy("sceDmacMemcpy", __builtin_return_address(0), dst, src, len);
     return dst;
   }
   return __real_sceDmacMemcpy(dst, src, len);

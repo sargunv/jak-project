@@ -15,9 +15,9 @@ the run fails on OpenGL errors in the game's log.
     python3 vita/scripts/vita-boot.py [--timeout 300] [--place training-start] [--no-display]
 
 --game jak2 runs out/build/Release-vita-jak2/game/opengoal.vpk (OGVT00020) with its bundle
-(vita:data --game jak2), its args-jak2.txt and log/jak2.log. --place isn't there yet for Jak 2
-(the command channel is Jak 1's); --env GOAL2C_FINGERPRINT=1 --env GOAL2C_JUMP=<place> jumps
-instead (from deterministic mode, as the desktop checks).
+(vita:data --game jak2), its args-jak2.txt and log/jak2.log. --place works for both games; for
+Jak 2, --settle doesn't wait for anything by default (the start command answers "busy" while the
+title's levels load, and is sent again).
 """
 
 import argparse
@@ -104,8 +104,6 @@ def main() -> int:
     game = args.game
     OUT = ROOT / "out/vita/run" / title
     args.vpk = args.vpk or str(ROOT / f"out/build/{preset}/game/opengoal.vpk")
-    if game != "jak1" and args.place:
-        sys.exit("error: --place is Jak 1's (command channel); use --env GOAL2C_JUMP=<place>")
     if game != "jak1" and args.settle == ap.get_default("settle"):
         args.settle = ""
     state = state_dir()

@@ -1091,6 +1091,15 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     auto prof = m_profiler.root()->make_scoped_child("blit-display");
     blit_display(prof);
   }
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} in blit-display", (unsigned)error);
+    }
+  }
+#endif
 
   // apply effects done with PCRTC registers, as well as blit the framebuffer to the window and
   // apply brightness/contrast
@@ -1103,6 +1112,15 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
       glFinish();
     }
   }
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} in pcrtc", (unsigned)error);
+    }
+  }
+#endif
 
   m_last_pmode_alp = settings.pmode_alp_register;
 
