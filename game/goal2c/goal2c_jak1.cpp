@@ -2539,9 +2539,13 @@ void frame_fingerprint(u32 chain) {
                 (vif1_cmd == 0 && ((t.transferred_tag >> 24) & 0x7f) == 0x08))) {
       // Jak 2's pc-port camera packet (background.gc, add-pc-camera-data, 25 qwords) leaves
       // qwords 4-7 and 23-24 as the buffer held them, and texture-anim's pc-port packets (vif0
-      // pc-port) carry (S, T, Q=1.0, w) vectors: the same garbage w as in UNPACK data
+      // pc-port) carry (S, T, Q=1.0, w) vectors: the same garbage w as in UNPACK data. The
+      // camera packet's fog (qword 13) sets x, y and z only, and the renderers read only those.
       masked.assign(t.data, t.data + t.size_bytes);
       mask_unpack_stq_w(masked.data(), t.size_bytes);
+      if (vif1_cmd == 0x08 && t.size_bytes == 400) {
+        memset(masked.data() + 13 * 16 + 12, 0, 4);
+      }
       mix_one(h, masked.data(), t.size_bytes);
     } else if ((vif1_cmd & 0x6f) == 0x6c && t.size_bytes) {
       // UNPACK V4-32 to VU1: the same garbage in the w of (S, T, Q=1.0, w) vectors
@@ -2615,8 +2619,20 @@ void after_dma_chain(u32 chain) {
     if (chain < lo || chain >= hi) {
       continue;
     }
+    // Only as far as any frame filled the buffer (the most its base pointer reached): the game
+    // keeps other things past that. Jak 2's bigmap loads the world map and the progress-minimap
+    // texture page into the end of frame 0's global-buf, and zeroing all of it erased the file
+    // before it was linked (title-start).
+    static std::unordered_map<u32, u32> filled;  // buffer -> the most its base reached
     for (int b = 0; b < n; b++) {
-      memset(Ptr<u8>(bufs[b] - 4 + 16).c(), 0, *Ptr<u32>(bufs[b]).c());  // allocated-length
+      const u32 data = bufs[b] - 4 + 16;
+      const u32 base = *Ptr<u32>(bufs[b] + 4).c();  // the first unused byte
+      const u32 length = *Ptr<u32>(bufs[b]).c();     // allocated-length
+      u32& most = filled[bufs[b]];
+      if (base > data) {
+        most = std::max(most, std::min(base - data, length));
+      }
+      memset(Ptr<u8>(data).c(), 0, most);
     }
     return;
   }

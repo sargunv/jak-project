@@ -285,6 +285,7 @@ def main() -> int:
         f"Vita3K ran {took:.0f} s; {objs} objects linked; log in {OUT.relative_to(ROOT)}"
     )
     ok = booted_at is not None and (not args.place or level is not None)
+    why = []  # the checks after boot that failed
     if args.audio:
         db = rms_dbfs(wav, audio_at)
         total = audio_seconds(wav)
@@ -294,11 +295,13 @@ def main() -> int:
         )
         if db is None or db < -60:
             ok = False
+            why.append("no sound")
             print("FAIL: no sound")
     if walk:
         print(f"walk: {walk.report()}")
         if not walk.moved():
             ok = False
+            why.append("the player didn't move")
             print("FAIL: the player didn't move")
     if display:
         # OpenGL errors (glGetError at each frame, game/vita/vita_display.cpp)
@@ -313,6 +316,7 @@ def main() -> int:
         print(f"screenshot: {shot.relative_to(ROOT) if shot.exists() else 'none'}")
         if gl_errors or (ok and not shot.exists()):
             ok = False
+            why.append("OpenGL errors" if gl_errors else "no screenshot")
     if ok:
         print(
             "OK" + (f": {args.place} reached, level {level[0]}" if args.place else "")
@@ -328,7 +332,7 @@ def main() -> int:
             if booted_at is None
             else "no level"
             if args.place and level is None
-            else "OpenGL errors or no screenshot"
+            else ", ".join(why)
         )
     )
     return 1
