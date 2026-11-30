@@ -425,8 +425,17 @@ using namespace jak1_symbols;
 // the debug heap, so the game's heap is the same as in an all-goalc run. Slots of 0x60 bytes:
 // type tag at +16 and code at +20, so the function object (a basic) is at 4 mod 8 like goalc's.
 // The first slot holds a dummy symbol (value #f) at +0x10 and the C -> GOAL pad at +0x30.
+#ifdef __vita__
+// The Vita's GOAL memory is 64 MB (goal_constants.h): 0x4e00000 is past it. Only GOAL2C_JUMP's
+// function object goes here, in the gap above the global heap, below the kernel's stack at the top.
+constexpr u32 kEntryZoneStart = (GLOBAL_HEAP_END + 0xfff) & ~0xfffu;
+constexpr u32 kEntryZoneEnd = kEntryZoneStart + 0x1000;
+static_assert(kEntryZoneEnd + 0x40000 < EE_MAIN_MEM_SIZE,
+              "the C entry zone is in the kernel stack");
+#else
 constexpr u32 kEntryZoneStart = 0x4e00000;
 constexpr u32 kEntryZoneEnd = DEBUG_HEAP_START;
+#endif
 constexpr u32 kEntrySlot = 0x60;
 static_assert(kEntryZoneStart >= GLOBAL_HEAP_END, "the C entry zone overlaps the global heap");
 constexpr u32 kDummySymbol = kEntryZoneStart + 0x10;
