@@ -30,6 +30,9 @@ constexpr int MB = 1024 * 1024;
 // Vita3K crashed host side while the second level loaded (docs/vita/ROADMAP.md).
 constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the renderer doesn't use
 constexpr int kRamPool = 24 * MB;
+// vitaGL's pool for per-frame data (client arrays and indices), split over the display buffers.
+// Its default, 32 MB, spilled two thirds into video memory, where the levels' buffers belong.
+constexpr int kCircularPool = 15 * MB;
 // Of the 112 MB of video memory Vita3K gives the app; a 100 MB pool leaves vitaGL too little to
 // start (its display buffers and sce_gxm's are outside the pool).
 constexpr int kCdramPool = 96 * MB;
@@ -49,6 +52,7 @@ bool init_gl() {
   // compiled shaders (vita/vitagl.cmake). The default path has the title ID, which vitaGL reads
   // without a terminating zero (Vita3K once crashed on the garbage after it).
   vglSetShaderCachePath("ux0:data/opengoal/shader-cache");
+  vglSetCircularPoolSize(kCircularPool);
   if (vglInitWithCustomSizes(kLegacyPool, kScreenWidth, kScreenHeight, kRamPool, cdram_pool,
                              kPhycontPool, kCommonDialogPool, SCE_GXM_MULTISAMPLE_NONE)) {
     lg::warn("[vita] vitaGL lowered the resolution below {}x{}", kScreenWidth, kScreenHeight);
