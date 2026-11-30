@@ -911,6 +911,7 @@ build 4477.
 | The same, trees unpacked 1 MB at a time              | 51 of 53 (3 Vita3K runs), then 50 of 53 (4) on the final tree: 2-4 MB vectors fail with the heap at 150-180 MB                                     |
 | Haven City boot on the final Jak 2 VPK               | OK: -43.0 dBFS, 10.2 m walked (machine loaded: two other Vita3K runs), 0 GL errors                                                                 |
 | Jak 1 on the final VPK (the loader changes run too)  | `vita:play` OK, 0 GL errors, every phase audible; `vita:suite` 74 of 74, 987 s                                                                     |
+| Desktop suites on the final tree (133aadeaf)         | Jak 2 57 of 57 (251135 frames, 621 s); Jak 1 35 of 35 (162023 frames, 378 s)                                                                       |
 
 ### goal2c in mixed mode (desktop, arm64)
 
