@@ -318,6 +318,17 @@ std::string get_file_path(const std::vector<std::string>& input) {
   if (input.size() == 1 && fs::path(input.at(0)).is_absolute()) {
     return input.at(0);
   }
+#ifdef __vita__
+  // Vita paths start with a device ("ux0:data/...", "app0:..."), which VitaSDK's std::filesystem
+  // doesn't count as a root, so they'd get the project folder put in front of them.
+  if (input.size() == 1) {
+    const auto& p = input.at(0);
+    const auto colon = p.find(':');
+    if (colon != std::string::npos && colon > 0 && p.find('/') > colon) {
+      return p;
+    }
+  }
+#endif
 
   auto current_path = file_util::get_jak_project_dir();
   for (auto& str : input) {
