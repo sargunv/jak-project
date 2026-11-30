@@ -396,11 +396,18 @@ void Compiler::goal2c_object_file(FileEnv* env,
       std::string path;
       goal2c::LLOptions opt;
     };
-    goal2c::LLOptions mixed, gpr32;
+    goal2c::LLOptions native, mixed, gpr32;
     mixed.mixed = true;
     gpr32.gpr_bits = 32;
-    for (auto& v : {Variant{ll_path, {}}, Variant{stem + "-mixed.ll", mixed},
-                    Variant{stem + "-gpr32.ll", gpr32}}) {
+    std::vector<Variant> variants = {Variant{ll_path, native}, Variant{stem + "-mixed.ll", mixed},
+                                     Variant{stem + "-gpr32.ll", gpr32}};
+    // GOAL2C_LL_VITA=1: only the native file, for the all-native runtime (the Vita), with each
+    // call checking its native pointer (vita/scripts/vita-goal2c.py)
+    if (const char* vita = std::getenv("GOAL2C_LL_VITA"); vita && *vita == '1') {
+      variants.resize(1);
+      variants[0].opt.native_check = true;
+    }
+    for (auto& v : variants) {
       auto res = goal2c::emit_file_llvm(env, obj_name, locs, flocs, data, m_instr_set, v.opt);
       file_util::create_dir_if_needed_for_file(v.path);
       file_util::write_text_file(v.path, res.ir);
@@ -408,6 +415,9 @@ void Compiler::goal2c_object_file(FileEnv* env,
                 res.translated.size(), res.skipped.size(), v.path);
       for (auto& s : res.skipped) {
         lg::print("[goal2ll]   not translated: {}\n", s);
+      }
+      if (!res.top_level_skipped.empty()) {
+        lg::print("[goal2ll]   top level not translated: {}\n", res.top_level_skipped);
       }
     }
     file_util::write_binary_file(ll_path + ".o", data.data(), data.size());

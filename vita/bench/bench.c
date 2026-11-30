@@ -347,6 +347,9 @@ static void setup_types_and_functions(variant* v) {
   /* the translated functions: in the symbol of their name, or in their type's method table */
   for (int f = 0; f < BENCH_NFILES; f++) {
     for (const g2c_func_entry* e = v->def->files[f]->funcs; e->name; e++) {
+      if (e->flags & (G2C_FN_TOP_LEVEL | G2C_FN_UNTRANSLATED)) {
+        continue; /* the all-native runtime's entries: the bench doesn't run top levels */
+      }
       uint32_t fo = function_object(v, e->fn);
       int id;
       char tname[SYM_NAME];
