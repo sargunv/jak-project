@@ -661,7 +661,8 @@ in the level already loaded is a new start too); the first place, and
 accepts either level a continue point loads) and twice stopped without an error
 (Next, item 2). On `vita/polish` after `vita/port`'s Jak 2 suite and shrub
 pieces were merged in (session 3): 74 of 74 in 976 s, one Vita3K session, with
-another Vita3K running beside it the whole time.
+another Vita3K running beside it the whole time. Session 4 (shrubs drawn once
+and culled): 74 of 74 in 979 s, with a `vita:play` beside it.
 
 ### Replays: the Vita against the desktop
 
@@ -690,6 +691,9 @@ from boot to the end, each frame's game-state and DMA hashes compared.
 | Session 3: `training-start`, 60 s           |   4203 | all equal              | all equal             |   25 s |
 | Session 3: `ogre-start` (Klaww), 60 s       |   4203 | all equal              | all equal             |   39 s |
 | Session 3: `finalboss-fight`, 60 s          |   4203 | all equal              | all equal             |   25 s |
+| Session 4: `training-start`, 60 s           |   4203 | all equal              | all equal             |   25 s |
+| Session 4: `ogre-start` (Klaww), 60 s       |   4203 | all equal              | all equal             |   37 s |
+| Session 4: `finalboss-fight`, 60 s          |   4203 | all equal              | all equal             |   27 s |
 
 The "after M2" rows ran on `vita/polish` with goal2c-route after the renderer,
 platform and playable merges (and the level jump's fix), the "with Jak 2's
@@ -1060,6 +1064,14 @@ sound -28 to -47 dBFS. The run logged 6326
 `sp-launch-particles ... queue is full` lines, most during the course (the
 crates' and flies' effects); the desktop wasn't run over the same path to
 compare.
+
+With the precursor door's cell played too (session 4, another Vita3K and the
+desktop suite running beside it): title 30 s, Geyser Rock 402 s, the course's
+three cells (path, scout flies, door) in 456 s (the vent's leg 140 s, the door's
+cell 23 s, back to the switch 116 s), Sandover 945 s, saved 959 s, the save
+loaded 46 s from boot, no OpenGL errors, the heap's peak 177 of 191 MB (arena
+218 MB at most). The course alone, from `--start training-start`: 533 s,
+Sandover at 655 s. 4456 particle "queue is full" lines.
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
