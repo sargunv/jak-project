@@ -85,26 +85,29 @@ come after Jak 1; Jak 2's work has started (its own section below).
   in the intro and in three places with `-debug` (`nest-start` differs, below).
   The Vita runtime builds for Jak 2 (`Release-vita-jak2`, `OGVT00020`, 17.3 MB)
   and, in Vita3K without a display, boots to the title in 6 s and jumps to each
-  place (`vita-jumps.py`). With the display it draws its first screen, then
-  calls function objects at address 0 (below).
+  place (`vita-jumps.py`). With the display it draws the title screen and, from
+  the command channel, plays in Haven City:
+  `vita:boot --game jak2 --place ctysluma-start --audio --walk` passes (sound at
+  -42 dBFS, 18.8 m walked with the Vita's left stick, no OpenGL errors), and so
+  do 8 of 10 other places tried (below: atoll and strip run out of memory).
 
 ## Next
 
 Jak 2:
 
-1. With the display, Jak 2 draws its first screen in Vita3K (the Dolby logo
-   before the title) and reaches the title's level, but GOAL code then calls
-   function objects at address 0, from a place that changes from run to run (the
-   camera combiner, the title's `post`, `subtitle2`'s font setup,
-   `generic-obs`), also in deterministic mode, and one run died on a corrupt
-   `function` type ("trying to redefine a type 'function' with 11 methods when
-   it had 0"). Without the display none of it happens. The symbols those
-   functions call all have values then (`OG_VITA_BAD_CALL_WATCH`), so the zeros
-   come from objects or method tables: GOAL memory overwritten, or an object
-   read at a bad address (on ARMv7 a GOAL address below 4 wraps to just before
-   GOAL memory, where the desktop would crash). Memory at the title: three
-   levels (title, ctywide, ctysluma), heap 169 MB used, 13 MB of main memory
-   free, vitaGL 49 MB of per-frame buffers. Then the renderers Jak 2 adds.
+1. Memory for Jak 2's big levels. `atoll-start` and `strip-start` don't load:
+   vitaGL can't find 19 MB (atoll's tie) or 30 MB (strip's shrubs) in one piece
+   for a vertex buffer, and the run dies after. (Before the loader dropped the
+   other levels of detail as it read them, atoll ran newlib's heap out while
+   deserializing.) Their tie LOD 0 is 34 and 19 MB of vertices and indices,
+   strip's shrubs 30 MB, and their geometry 40 and 30 MB on the CPU. Haven
+   City's levels fit, barely: at ctysluma-start a 13 MB shrub buffer failed once
+   in four runs (vitaGL then copied into a null buffer, which the memcpy wrap
+   skips; the run died later). Ways: smaller tie and shrub vertices on the Vita
+   (32 bytes now), splitting big vertex buffers, dropping the CPU geometry the
+   renderers don't read, and rebalancing newlib's heap (216 MB) and vitaGL's
+   main pool (72 MB). Then Jak 2's other renderers there (hfrag's 32-bit vertex
+   index), and `vita-replay`-style captures of each.
 2. `nest-start` in the desktop suite: 20 s after the jump (frame 1804, the same
    in three suite runs), one renderer's vertices are about 1 cm off in mixed
    mode, all in the same direction; the game state stays equal, and goalc's code
@@ -114,11 +117,11 @@ Jak 2:
    Jak 2 still has no deterministic sound info, Jak 1's `det_sound_jak1.cpp`).
    Object bisection pointed at `enemy`, but with all of `enemy`'s functions but
    one in goalc's code it still differs.
-3. The command channel for Jak 2 (`start`, `where`, `pad`), then `vita:suite`,
+3. A Jak 2 `vita:suite` over the command channel (it works for Jak 2 now),
    `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
-   no-FMA build needs Jak 2's deterministic fixes) and `vita:play` into Haven
-   City; mechanics and progress (`GOAL2C_PROGRESS` is Jak 1's: Jak 2's tasks are
-   `game-task-node`s).
+   no-FMA build needs Jak 2's deterministic fixes) and a `vita:play` from New
+   Game into Haven City; mechanics and progress (`GOAL2C_PROGRESS` is Jak 1's:
+   Jak 2's tasks are `game-task-node`s).
 4. Jak 2's data bundle is 5 GB (4.3 GB of it streams and music); a Vita's memory
    card holds it, but copying it takes time.
 
@@ -557,7 +560,10 @@ Phase 0 spikes:
         start of every level (51 of 52; `nest-start` open).
   - [x] Jak 2's Vita runtime boots in Vita3K without a display and reaches each
         level by a jump.
-  - [ ] Jak 2 with the display, sound and input in Vita3K, into Haven City.
+  - [x] Jak 2 with the display, sound and input in Vita3K, into Haven City
+        (`vita:boot --game jak2 --place ctysluma-start --audio --walk`).
+  - [ ] Jak 2 in every level with the display (atoll and strip run out of
+        memory), and from New Game.
 
 ## Measurements
 
@@ -874,18 +880,22 @@ Method: `goal2c-mixed.py --game jak2` and `vita-jumps.py` on the M-series Mac
 mini, under heavy load from other jobs (load average 20 to 37), Vita3K
 build 4477.
 
-| Check                                                | Result                                                         |
-| ---------------------------------------------------- | -------------------------------------------------------------- |
-| Extraction from the ISO (`desktop:extract jak2`)     | about 3 min; out/jak2: iso 4.3 GB, fr3 628 MB, obj 510 MB      |
-| goal2c, desktop mixed mode (kernel engine levels pc) | 839 objects, 17630 functions, 1 min; library from IR 30 s      |
-| goal2c for the Vita (every object built)             | 840 objects, 17638 functions and 840 top levels, 1 min         |
-| `desktop:goal2c-suite --game jak2`                   | 55 of 56 pass, 248829 frames, 553 s; `nest-start` from 1804    |
-| Vita VPK (`Release-vita-jak2`, renderer included)    | 17.3 MB (Jak 1's: 12.6 MB)                                     |
-| Boot to the title in Vita3K, no display              | 6 s; 577 objects linked; 0 calls without native code           |
-| `vita-jumps.py`: jump, route, 2400 frames from boot  | 52 of 52 in 1802 s: level entered, 0 calls without native code |
-| GOAL memory                                          | 64 MB as Jak 1's: the same 61.5 MB global heap, levels in it   |
-| With the display (Vita3K)                            | first screen drawn (Dolby logo); then calls to address 0       |
-| Jak 1 after this work (same runtime and backend)     | desktop suite 35 of 35; `vita:suite` 74 of 74 in 984 s         |
+| Check                                                | Result                                                                                                                                          |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Extraction from the ISO (`desktop:extract jak2`)     | about 3 min; out/jak2: iso 4.3 GB, fr3 628 MB, obj 510 MB                                                                                       |
+| goal2c, desktop mixed mode (kernel engine levels pc) | 839 objects, 17630 functions, 1 min; library from IR 30 s                                                                                       |
+| goal2c for the Vita (every object built)             | 840 objects, 17638 functions and 840 top levels, 1 min                                                                                          |
+| `desktop:goal2c-suite --game jak2`                   | 55 of 56 pass, 248829 frames, 553 s; `nest-start` from 1804                                                                                     |
+| `desktop:goal2c-suite --game jak2`, session 2        | 55 of 56, 251803 frames, 400 s; `nest-start` from 1804 again                                                                                    |
+| Vita VPK (`Release-vita-jak2`, renderer included)    | 17.3 MB (Jak 1's: 12.6 MB)                                                                                                                      |
+| Boot to the title in Vita3K, no display              | 6 s; 577 objects linked; 0 calls without native code                                                                                            |
+| `vita-jumps.py`: jump, route, 2400 frames from boot  | 52 of 52 in 1802 s: level entered, 0 calls without native code (before the fix of the jump's entry zone, which was past GOAL memory; not rerun) |
+| GOAL memory                                          | 64 MB as Jak 1's: the same 61.5 MB global heap, levels in it                                                                                    |
+| With the display: title screen                       | drawn; 4 levels loaded, heap 131 of 216 MB, vitaGL 72 MB pool                                                                                   |
+| `vita:boot --place ctysluma-start --audio --walk`    | passes: -42 dBFS at the place, 18.8 m walked, 0 GL errors                                                                                       |
+| The same at 10 more places (one run each)            | 8 pass; atoll, strip: no 19 / 30 MB vertex buffer in one piece                                                                                  |
+| Jak 1 after this work (same runtime and backend)     | desktop suite 35 of 35; `vita:suite` 74 of 74 in 984 s                                                                                          |
+| Jak 1 after the display work (session 2)             | desktop 35 of 35, 271 s; `vita:suite` 74 of 74, 976 s; `vita:play` OK, 0 GL errors                                                              |
 
 ### goal2c in mixed mode (desktop, arm64)
 

@@ -800,8 +800,9 @@ mise run desktop:goal2c-suite --game jak2         # translate, build, compare (a
 mise run vita:runtime --game jak2                 # out/build/Release-vita-jak2/game/opengoal.vpk
 export OG_VITA3K_STATE=$VITA3K_HOME/home-jak2     # a Vita3K state of its own (a clone of home-runtime)
 mise run vita:data --game jak2                    # out/jak2's bundle, 5 GB, beside Jak 1's
-mise run vita:boot --game jak2                    # to the title (no --place yet)
-python3 vita/scripts/vita-jumps.py                # every suite place, one boot each
+mise run vita:boot --game jak2                    # to the title, with the display
+mise run vita:boot --game jak2 --place ctysluma-start --audio --walk   # Haven City
+python3 vita/scripts/vita-jumps.py                # every suite place, one boot each, no display
 ```
 
 Jak 2 goes through the same steps as Jak 1, with `--game jak2` (default `jak1`)
@@ -856,13 +857,45 @@ function objects through `GOAL_C_FN` as Jak 1's does, links native code in
 `klink`, and the native kernel (`vita_kernel.cpp`) follows Jak 2's process
 fields and symbols. Its bundle sits beside Jak 1's in `ux0:data/opengoal`
 (`out/jak2/`), its command line is `args-jak2.txt` and its log `log/jak2.log`.
-The command channel is still Jak 1's, so `vita-jumps.py` boots once per place,
-in deterministic mode with `GOAL2C_JUMP`, and plays the pad route there as the
-desktop suite does. Without a display it reaches every level that way. With the
-display it draws its first screen and then calls function objects at address 0
-([ROADMAP](ROADMAP.md), Next); `OG_VITA_BAD_CALL_WATCH=<symbol>,...` in
+The command channel (`vita_commands.cpp`) works for both games, all but its
+`levels` and `cells` commands, so `vita:boot --game jak2 --place <point>` starts
+play at a continue point with the display. `--audio` dumps the sound mixer's
+output and fails if it's silent once the place is reached; `--walk` holds the
+Vita's left stick up for two seconds through the controls' mapping (`ctrl`) and
+fails unless the player moved. `vita-jumps.py` still boots once per place
+without a display, in deterministic mode with `GOAL2C_JUMP`, and plays the pad
+route there as the desktop suite does. `OG_VITA_BAD_CALL_WATCH=<symbol>,...` in
 `env.txt` logs those symbols' values, and the methods that are 0 of those that
-hold a type, at the first such call.
+hold a type, at the first call to a function object at address 0.
+
+What Jak 2 needed on the Vita, besides Jak 1's runtime:
+
+- GOAL code runs only on the game's thread. The renderer's thread used to call
+  Jak 2's VIF interrupt handler, which on the Vita ran on GOAL's kernel stack
+  over the game thread's frames (calls to address 0 everywhere). The Vita skips
+  that callback (`vif1-handler` does nothing without the debug segment), and
+  `vita_kernel::call_goal` refuses GOAL code from another thread.
+- Memory. The title loads four levels (title, ctywide, lwidea, ctysluma), and
+  the GPU data that doesn't fit in video memory used to go to newlib's heap,
+  between the loader's short-lived blocks: 100 MB were free in pieces under 1
+  MB, and each frame's re-made textures waited seconds for memory. Jak 2's build
+  gives 64 MB of the heap to vitaGL's main memory pool instead (heap 216 MB,
+  pool 72 MB), frees each level's texture pixels once they're uploaded (lwidea
+  alone has 37 MB; only Jak 1's CPU sky blend reads them later) and the common
+  level's once the texture animator has read them (12 MB), and its debug and
+  texture-upload DirectRenderers use small batches. For both games the loader
+  reads a level's other tie and tfrag levels of detail and its collision mesh
+  one tree at a time and drops them (`tfrag3::Level::load_tie_geo` and co.), so
+  a big level's peak isn't all of them at once.
+- Integer vertex attributes: the texture animator, the full-screen texture draw
+  and the slow-time effect give a 32-bit vertex index, which the Vita doesn't
+  have; on the Vita they read its low byte (`// u8` on the shader input).
+  `hfrag.vert`'s 32-bit index is still to do (its levels are untried).
+- The glow renderer's depth blit is skipped (vitaGL blits color only), so every
+  glow shows, unoccluded.
+- The level jump's entry zone (`GOAL2C_JUMP`) was at `0x4e00000`, past the
+  Vita's 64 MB of GOAL memory; on the Vita it's between the global heap and the
+  kernel stack.
 
 ## Develop
 
