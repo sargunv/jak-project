@@ -604,6 +604,10 @@ SUITE_MECHANICS = {
     "snow-flut-flut": {"GOAL2C_PROGRESS": "17,103,105"},
     "finalboss-fight": {"GOAL2C_PROGRESS": "17,103,105", "GOAL2C_CELLS": "100"},
 }
+# places with progress and a pad script that plays the mechanic (vita/scripts/mechanics)
+SUITE_SCRIPTED = {
+    "misty-bike+zoomer": ("misty-bike", ZOOMER, ROOT / "vita/scripts/mechanics/misty-zoomer.txt"),
+}
 # with -debug (--debug): the debug segments' functions run too
 SUITE_DEBUG = ["village1-hut", "misty-start", "citadel-start"]
 SUITE_REPLAYS = sorted((ROOT / "vita/scripts/replays").glob("*.txt"))  # played from boot
@@ -625,6 +629,9 @@ def suite(args) -> int:
     for place, progress in SUITE_MECHANICS.items():
         name = place + "+progress"
         jobs.append((name, [*base, "--jump", place, "--tag", name], progress))
+    for name, (place, progress, script) in SUITE_SCRIPTED.items():
+        cmd = [*base, "--jump", place, "--replay", str(script), "--tag", name]
+        jobs.append((name, cmd, progress))
     for place in SUITE_DEBUG:
         cmd = [*base, "--jump", place, "--debug", "--tag", place + "-debug"]
         jobs.append((place + "+debug", cmd, {}))
