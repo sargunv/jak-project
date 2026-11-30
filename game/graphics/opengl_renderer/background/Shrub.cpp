@@ -1,7 +1,14 @@
 #include "Shrub.h"
 
-#include "game/graphics/opengl_renderer/FrameCapture.h"
+#ifdef __vita__
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#endif
+
 #include "common/log/log.h"
+
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 
 Shrub::Shrub(const std::string& name, int my_id) : BucketRenderer(name, my_id) {
   m_color_result.resize(TIME_OF_DAY_COLOR_COUNT);
@@ -113,9 +120,9 @@ void set_up_shrub_attribs() {
 #ifdef __vita__
 /*!
  * The Vita draws a tree from its pieces (LevelData::ShrubChunks): a vertex array per piece, and
- * each draw's strips sorted by piece, their indices made the piece's own, in
- * single_draw_index_buffer (kept in main memory by vitagl_compat as a GL_DYNAMIC_DRAW index buffer,
- * which it lowers at each draw).
+ * each draw's strips sorted by piece, their indices made the piece's own, in vita_indices (drawn
+ * from main memory, which vitagl_compat lowers at each draw). Each strip belongs to one instance
+ * group, whose bounding sphere culls it (render_tree).
  */
 void Shrub::set_up_vita_chunks(Tree& out,
                                const tfrag3::ShrubTree& tree,
@@ -139,8 +146,46 @@ void Shrub::set_up_vita_chunks(Tree& out,
   std::vector<std::vector<u32>> per_chunk(chunks.buffers.size());
   out.segments.clear();
   out.draw_segments.clear();
+  out.runs.clear();
+
+  // instance groups: their first unpacked vertex, and bounding spheres (the matrix's translation,
+  // and the farthest proto vertex scaled by the matrix's largest column)
+  const auto& groups = tree.packed_vertices.instance_groups;
+  std::vector<u32> group_starts;
+  group_starts.reserve(groups.size());
+  out.group_spheres.clear();
+  out.group_spheres.reserve(groups.size());
+  {
+    std::unordered_map<u32, float> proto_radius;  // by the group's first proto vertex
+    u32 at = 0;
+    for (const auto& grp : groups) {
+      group_starts.push_back(at);
+      at += grp.end_vert - grp.start_vert;
+      auto [it, made] = proto_radius.try_emplace(grp.start_vert, 0.f);
+      if (made) {
+        float r2 = 0;
+        for (u32 v = grp.start_vert; v < grp.end_vert; v++) {
+          const auto& pv = tree.packed_vertices.vertices[v];
+          r2 = std::max(r2, pv.x * pv.x + pv.y * pv.y + pv.z * pv.z);
+        }
+        it->second = std::sqrt(r2);
+      }
+      const auto& mat = tree.packed_vertices.matrices[grp.matrix_idx];
+      float scale = 0;
+      for (int c = 0; c < 3; c++) {
+        scale = std::max(scale, mat[c].xyz().length());
+      }
+      out.group_spheres.emplace_back(mat[3].x(), mat[3].y(), mat[3].z(), it->second * scale);
+    }
+  }
+  out.group_visible.assign(groups.size(), 1);
+  std::vector<std::vector<Tree::Run>> per_chunk_runs(chunks.buffers.size());
+
   for (const auto& draw : tree.static_draws) {
     for (auto& v : per_chunk) {
+      v.clear();
+    }
+    for (auto& v : per_chunk_runs) {
       v.clear();
     }
     const u32* idx = tree.indices.data() + draw.first_index_index;
@@ -152,31 +197,46 @@ void Shrub::set_up_vita_chunks(Tree& out,
         lo = std::min(lo, idx[i]);
       }
       if (lo != UINT32_MAX && !per_chunk.empty()) {
-        const size_t c =
-            std::upper_bound(chunks.starts.begin(), chunks.starts.end(), lo) - chunks.starts.begin() - 1;
+        const size_t c = std::upper_bound(chunks.starts.begin(), chunks.starts.end(), lo) -
+                         chunks.starts.begin() - 1;
         const u32 base = chunks.starts[c];
         auto& dst = per_chunk[std::min(c, per_chunk.size() - 1)];
+        auto& runs = per_chunk_runs[std::min(c, per_chunk.size() - 1)];
+        const u32 group = group_starts.empty()
+                              ? 0
+                              : std::upper_bound(group_starts.begin(), group_starts.end(), lo) -
+                                    group_starts.begin() - 1;
+        const u32 run_first = dst.size();
         for (u32 k = strip; k < i; k++) {
           dst.push_back(idx[k] - base);
         }
         dst.push_back(UINT32_MAX);
+        if (!runs.empty() && runs.back().group == group &&
+            runs.back().first + runs.back().count == run_first) {
+          runs.back().count += dst.size() - run_first;
+        } else {
+          runs.push_back({run_first, (u32)dst.size() - run_first, group});
+        }
       }
       i++;  // the restart
     }
     out.draw_segments.emplace_back(out.segments.size(), 0);
     for (u32 c = 0; c < per_chunk.size(); c++) {
       if (!per_chunk[c].empty()) {
-        out.segments.push_back({c, (u32)indices.size(), (u32)per_chunk[c].size()});
+        out.segments.push_back({c, (u32)indices.size(), (u32)per_chunk[c].size(),
+                                (u32)out.runs.size(), (u32)per_chunk_runs[c].size()});
+        for (auto run : per_chunk_runs[c]) {
+          run.first += indices.size();
+          out.runs.push_back(run);
+        }
         indices.insert(indices.end(), per_chunk[c].begin(), per_chunk[c].end());
         out.draw_segments.back().second++;
       }
     }
   }
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out.single_draw_index_buffer);
-  if (!indices.empty()) {
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(u32), indices.data(),
-                 GL_DYNAMIC_DRAW);
-  }
+  out.vita_indices = std::move(indices);
+  lg::debug("[vita] shrub tree: {} indices, {} segments, {} runs of {} instance groups",
+            out.vita_indices.size(), out.segments.size(), out.runs.size(), groups.size());
 }
 #endif
 
@@ -250,7 +310,11 @@ void Shrub::update_load(const LevelData* loader_data) {
   m_cache.multidraw_count_buffer.resize(max_num_grps);
   m_cache.multidraw_index_offset_buffer.resize(max_num_grps);
   m_cache.draw_idx_temp.resize(max_draws);
+#ifndef __vita__  // the Vita draws from its own index list (set_up_vita_chunks)
   m_cache.index_temp.resize(max_inds);
+#else
+  (void)max_inds;
+#endif
   ASSERT(time_of_day_count <= TIME_OF_DAY_COLOR_COUNT);
 }
 
@@ -410,7 +474,10 @@ void Shrub::render_tree(int idx,
   tree.perf.cull_time.add(0);
   Timer index_timer;
 #ifdef __vita__
-  // the index list was made at load (set_up_vita_chunks): every draw is visible
+  // the index list was made at load (set_up_vita_chunks); the instance groups in view
+  for (size_t g = 0; g < tree.group_spheres.size(); g++) {
+    tree.group_visible[g] = sphere_in_view_ref(tree.group_spheres[g], settings.camera.planes);
+  }
   if (false) {
 #else
   if (render_state->no_multidraw) {
@@ -451,11 +518,28 @@ void Shrub::render_tree(int idx,
         }
         if ((int)seg.chunk != bound_chunk) {
           glBindVertexArray(tree.chunk_vaos[seg.chunk]);
-          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.single_draw_index_buffer);
+          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);  // client indices
           bound_chunk = seg.chunk;
         }
-        glDrawElements(GL_TRIANGLE_STRIP, seg.count, GL_UNSIGNED_INT,
-                       (void*)(seg.first * sizeof(u32)));
+        u32 in_view = 0;
+        for (u32 r = seg.first_run; r < seg.first_run + seg.runs; r++) {
+          in_view += tree.group_visible[tree.runs[r].group];
+        }
+        if (in_view == seg.runs) {
+          glDrawElements(GL_TRIANGLE_STRIP, seg.count, GL_UNSIGNED_INT,
+                         tree.vita_indices.data() + seg.first);
+        } else if (in_view) {
+          m_vita_visible.clear();
+          for (u32 r = seg.first_run; r < seg.first_run + seg.runs; r++) {
+            const auto& run = tree.runs[r];
+            if (tree.group_visible[run.group]) {
+              m_vita_visible.insert(m_vita_visible.end(), tree.vita_indices.begin() + run.first,
+                                    tree.vita_indices.begin() + run.first + run.count);
+            }
+          }
+          glDrawElements(GL_TRIANGLE_STRIP, m_vita_visible.size(), GL_UNSIGNED_INT,
+                         m_vita_visible.data());
+        }
       }
     };
 #else
@@ -485,11 +569,10 @@ void Shrub::render_tree(int idx,
     tree.perf.draws++;
 
 #ifdef __vita__
+    // only this: the desktop's draws below would draw the tree's index list as if unsorted
     draw_vita();
-    if (false) {
 #else
     if (render_state->no_multidraw) {
-#endif
       glDrawElements(GL_TRIANGLE_STRIP, singledraw_indices.second, GL_UNSIGNED_INT,
                      (void*)(singledraw_indices.first * sizeof(u32)));
     } else {
@@ -498,6 +581,7 @@ void Shrub::render_tree(int idx,
                           &m_cache.multidraw_index_offset_buffer[multidraw_indices.first],
                           multidraw_indices.second);
     }
+#endif
 
     switch (double_draw.kind) {
       case DoubleDrawKind::NONE:
@@ -512,10 +596,8 @@ void Shrub::render_tree(int idx,
         glDepthMask(GL_FALSE);
 #ifdef __vita__
         draw_vita();
-        if (false) {
 #else
         if (render_state->no_multidraw) {
-#endif
           glDrawElements(GL_TRIANGLE_STRIP, singledraw_indices.second, GL_UNSIGNED_INT,
                          (void*)(singledraw_indices.first * sizeof(u32)));
         } else {
@@ -524,6 +606,7 @@ void Shrub::render_tree(int idx,
               GL_UNSIGNED_INT, &m_cache.multidraw_index_offset_buffer[multidraw_indices.first],
               multidraw_indices.second);
         }
+#endif
         break;
       default:
         ASSERT(false);
