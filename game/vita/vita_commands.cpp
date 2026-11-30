@@ -23,6 +23,8 @@
  *                                    frame; without "for", until "pad off"), over the controls
  *   pad off                          back to the Vita's controls
  *   pos                              the player's position (meters) and state
+ *   track <n>                        record the player's height and states for n frames
+ *   tracked                          what track recorded: frames, lowest and highest y, states
  *   frames                           kernel dispatches (game frames) since boot
  *   levels                           each level slot's name, status, display? and all-visible?
  *
@@ -33,6 +35,7 @@
 
 #include "vita_commands.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -205,12 +208,64 @@ void process_tree(u32 node, int depth, std::string* out) {
       }
     }
     *out += line + "\n";
-    u32 child = *(u32*)host(basic + 20 - 4);  // (pointer process-tree)
-    if (child) {
-      process_tree(*(u32*)host(child), depth + 1, out);
+    // (pointer process-tree), #f when there's none
+    auto deref = [](u32 p) { return p && p != (u32)s7.offset ? *(u32*)host(p) : 0u; };
+    u32 child = deref(*(u32*)host(basic + 20 - 4));
+    if (child && child != (u32)s7.offset) {
+      process_tree(child, depth + 1, out);
     }
-    u32 brother = *(u32*)host(basic + 16 - 4);
-    node = brother ? *(u32*)host(brother) : 0;
+    node = deref(*(u32*)host(basic + 16 - 4));
+    if (node == (u32)s7.offset || out->size() > (1 << 20)) {
+      break;
+    }
+  }
+}
+
+//! The player's position in meters and the name of its state, false without a player.
+bool target_pos(float trans[3], std::string* state) {
+  u32 t = sym_value(symbol("*target*").offset);
+  if (type_name(t) != "target") {
+    return false;
+  }
+  u32 root = *(u32*)host(t + 112 - 4);  // process-drawable root (trsqv)
+  if (type_name(root).empty()) {
+    return false;
+  }
+  memcpy(trans, host(root + 16 - 4), 3 * sizeof(float));  // trs trans
+  for (int i = 0; i < 3; i++) {
+    trans[i] /= 4096.f;
+  }
+  u32 st = *(u32*)host(t + 56 - 4);
+  *state = "#f";
+  if (st && st != (u32)s7.offset) {
+    u32 name = *(u32*)host(st + 4 - 4);
+    *state = type_name(name) == "symbol" ? symbol_name(name) : describe(name);
+  }
+  return true;
+}
+
+//! `track`: the player's height and states, every frame for a while
+struct Track {
+  int left = 0;
+  int frames = 0;
+  float min_y = 0, max_y = 0;
+  std::vector<std::string> states;  // in order, each once
+};
+Track g_track;
+
+void track_frame() {
+  float trans[3];
+  std::string state;
+  if (!target_pos(trans, &state)) {
+    return;
+  }
+  if (g_track.frames++ == 0) {
+    g_track.min_y = g_track.max_y = trans[1];
+  }
+  g_track.min_y = std::min(g_track.min_y, trans[1]);
+  g_track.max_y = std::max(g_track.max_y, trans[1]);
+  if (std::find(g_track.states.begin(), g_track.states.end(), state) == g_track.states.end()) {
+    g_track.states.push_back(state);
   }
 }
 
@@ -373,23 +428,27 @@ std::string run(const std::string& line) {
     return fmt::format("ok frames {}", g_dispatches);
   }
   if (cmd == "pos") {
-    u32 t = sym_value(symbol("*target*").offset);
-    if (type_name(t) != "target") {
+    float trans[3];
+    std::string state;
+    if (!target_pos(trans, &state)) {
       return "error no target";
     }
-    u32 root = *(u32*)host(t + 112 - 4);  // process-drawable root (trsqv)
-    if (type_name(root).empty()) {
-      return "error target has no root";
+    return fmt::format("ok pos {:.3f} {:.3f} {:.3f} target-state {}", trans[0], trans[1], trans[2],
+                       state);
+  }
+  if (cmd == "track" && words.size() == 2) {
+    g_track = Track();
+    g_track.left = std::stoi(words[1]);
+    return fmt::format("ok tracking {} frames", g_track.left);
+  }
+  if (cmd == "tracked") {
+    std::string states;
+    for (auto& st : g_track.states) {
+      states += (states.empty() ? "" : ",") + st;
     }
-    float trans[3];
-    memcpy(trans, host(root + 16 - 4), sizeof(trans));  // trs trans
-    u32 state = *(u32*)host(t + 56 - 4);
-    std::string state_name = "#f";
-    if (state && state != (u32)s7.offset) {
-      state_name = describe(*(u32*)host(state + 4 - 4));
-    }
-    return fmt::format("ok pos {:.3f} {:.3f} {:.3f} target-state {}", trans[0] / 4096.f,
-                       trans[1] / 4096.f, trans[2] / 4096.f, state_name);
+    return fmt::format("ok tracked {} frames y {:.3f} {:.3f} states {}", g_track.frames,
+                       g_track.frames ? g_track.min_y : 0.f, g_track.frames ? g_track.max_y : 0.f,
+                       states.empty() ? "-" : states);
   }
   return "error unknown command: " + line;
 }
@@ -398,6 +457,10 @@ std::string run(const std::string& line) {
 
 void poll() {
   g_dispatches++;
+  if (g_track.left > 0) {
+    g_track.left--;
+    track_frame();
+  }
   if (++g_poll < 10) {  // six times a second at 60 fps
     return;
   }

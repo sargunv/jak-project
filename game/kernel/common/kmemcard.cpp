@@ -412,7 +412,17 @@ void pc_game_save_synch() {
             // cb_closedsave //
 #ifdef OG_PS2_MEMCARD_FOLDER
             std::error_code ec;
-            fs::resize_file(save_path, mc_get_ps2_bank_file_size(), ec);
+            const auto ps2_size = (uintmax_t)mc_get_ps2_bank_file_size();
+            fs::resize_file(save_path, ps2_size, ec);
+            const auto size = fs::file_size(save_path, ec);
+            if (!ec && size < ps2_size) {
+              // VitaSDK's newlib can't truncate (resize_file does nothing): append the zeros
+              std::vector<u8> padding(ps2_size - size, 0);
+              if (auto pad = file_util::open_file(save_path.string().c_str(), "ab")) {
+                fwrite(padding.data(), 1, padding.size(), pad);
+                fclose(pad);
+              }
+            }
 #endif
             mc_print("All done with saving!!");
             op.operation = MemoryCardOperationKind::NO_OP;
