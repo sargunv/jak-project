@@ -1,4 +1,4 @@
-"""Ride Jak 1's flut flut and visit its bosses on the Vita runtime in Vita3K.
+"""Ride Jak 1's flut flut and start its boss fights on the Vita runtime in Vita3K.
 
     mise run vita:mechanics                    # all of them
     mise run vita:mechanics klaww flutflut     # some
@@ -16,6 +16,12 @@ the game's own functions (`call`, `method`), as vita-play.py does:
   at the end of a platforming trail, so Jak is put on the ledge in front of the boss (`poke` on his
   root's position). The check passes when Klaww starts stage 1 (boulders); then the bridge is
   marked assembled, which stage 2 waits for along with Jak, and what follows is reported.
+- dark-eco-plant (jungle-tower): the plant sits in a room under the tower that takes blue eco and
+  a launcher to reach, so Jak is put there. It lunges at him (a bite eats him: he's made
+  invulnerable and his health kept full), spawns aphids, and lowers its head once they're dead.
+  Jak kills the aphids by pad (steered to each with `walk`, then a spin); the check passes when
+  the plant lowers its head (plant-boss-vulnerable), the moment Jak would bounce off its leaves
+  onto it.
 - gol-and-maia (finalboss-fight): the robot counts down yellow eco hits in each stage (took-hit,
   set by its event handler when a shot touches it). Each stage's last hit is given that way, so
   the blue stage runs as in the fight; the check passes when it ends in the dark eco bomb. Jak
@@ -37,6 +43,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "vita/scripts"))
+import training_course  # noqa: E402
 import vita_session  # noqa: E402
 
 play_mod = __import__("vita-play")
@@ -51,10 +58,11 @@ TASK_NEED_HINT = 2
 
 # continue point, the boss's process. The fights themselves wait for Jak: Klaww until he's within
 # 150 m of its far-pos up the trail (ogreboss.gc), Gol and Maia's robot until it's hit with yellow
-# eco (robotboss.gc, robotboss-blue-wait). The dark eco plant (plant-boss, jungleb) isn't spawned
-# at jungleb's only continue point, the top of the tower: Jak would have to go down to it.
+# eco (robotboss.gc, robotboss-blue-wait), the dark eco plant (plant-boss.gc) until he's within 60
+# m of it, in its room under jungleb's only continue point.
 BOSSES = {
     "klaww": ("ogre-start", "ogreboss"),
+    "dark-eco-plant": ("jungle-tower", "plant-boss"),
     "gol-and-maia": ("finalboss-fight", "robotboss"),
 }
 # fields (all-types.gc's :offset-assert): Klaww's far-pos, near-pos, z-plane and bridge-assembled,
@@ -64,6 +72,16 @@ KLAWW_NEAR_POS = 288
 KLAWW_Z_PLANE = 256
 KLAWW_BRIDGE_ASSEMBLED = 428
 ROBOT_HITS_TO_GO = 296  # took-hit follows it, at 300
+# the plant's health and aphid-count, Jak's fact (fact-info-target health) and state-flags
+# (invulnerable: bit 4)
+PLANT_HEALTH = 196
+PLANT_APHIDS = 252
+TARGET_FACT = 144
+FACT_HEALTH = 64
+TARGET_STATE_FLAGS = 164
+INVULNERABLE = 0x10
+# where the plant's intro films Jak (its movie-pos), in its room under the tower
+PLANT_ARENA = (274.5, -48.0, -288.1)
 TARGET_ROOT = 112
 TRANS = 16
 CHECKS = ["flutflut", *BOSSES]
@@ -102,10 +120,7 @@ def flutflut(p) -> None:
     # the bird checks the switch's need-hint stage (flutflut.gc, wait-for-start); Boggy Swamp's
     # bird checks the levitator's
     for task in (TASK_VILLAGE3_BUTTON, TASK_VILLAGE2_LEVITATOR):
-        p.say(
-            f"task {task}: "
-            + p.cmd(f"call close-specific-task! {task} {TASK_NEED_HINT}")
-        )
+        p.say(f"task {task}: " + p.cmd(f"call close-specific-task! {task} {TASK_NEED_HINT}"))
     bird = None
     end = time.monotonic() + 30
     while time.monotonic() < end and p.s.alive():
@@ -147,9 +162,7 @@ def flutflut(p) -> None:
     after = p.pos()
     if start and after:
         moved = math.dist((start[0], start[2]), (after[0], after[2]))
-        p.say(
-            f"stick forward 60 frames on the flut flut: moved {moved:.1f} m ({after[3]})"
-        )
+        p.say(f"stick forward 60 frames on the flut flut: moved {moved:.1f} m ({after[3]})")
 
 
 def peek_floats(p, obj: str, offset: int, n: int = 3) -> list[float] | None:
@@ -241,6 +254,51 @@ def gol_and_maia(p, seconds: float, states: list[str]) -> None:
         p.fail("the robot's blue stage never ended in its dark eco bomb")
 
 
+def word(p, obj: str, offset: int) -> int | None:
+    m = re.search(r"words #x([0-9a-f]+)", p.cmd(f"peek {obj} {offset} 1"))
+    return int(m.group(1), 16) if m else None
+
+
+def dark_eco_plant(p, seconds: float, states: list[str]) -> None:
+    """The plant (plant-boss) lunges at Jak and spawns aphids; once they're dead it lowers its
+    head (plant-boss-vulnerable) for Jak to hit from its leaves. Jak is put in its room (the way
+    down the tower takes blue eco and a launcher), kept from harm (invulnerable, full health: a
+    lunge eats him), and kills the aphids by pad: steered to each, spin. The check passes when
+    the plant lowers its head."""
+    fact = word(p, "target", TARGET_FACT)
+    flags = word(p, "target", TARGET_STATE_FLAGS)
+    if fact is None or flags is None:
+        p.fail("can't read Jak's fields")
+        return
+    p.cmd(f"poke target {TARGET_STATE_FLAGS} {flags | INVULNERABLE}")
+    if not teleport(p, *(v * 4096 for v in PLANT_ARENA)):
+        p.fail("couldn't move Jak")
+        return
+    end = time.monotonic() + seconds
+    kills = 0
+    while time.monotonic() < end and p.s.alive():
+        p.cmd(f"poke #x{fact:x} {FACT_HEALTH} 3.0f")
+        w = p.where("plant-boss")
+        if w and (not states or states[-1] != w[3]):
+            states.append(w[3])
+            p.say(f"plant-boss: {w[3]}")
+        if w and w[3] == "plant-boss-vulnerable":
+            p.shot("plant-boss-vulnerable")
+            break
+        a = p.where("aphid")
+        if a:
+            training_course.walk(p, a[0], a[2], 1.5, timeout=4)
+            p.press("circle", frames=4, wait=25)
+            if not p.where("aphid"):
+                kills += 1
+                p.say(f"aphid killed ({kills})")
+        else:
+            time.sleep(0.5)
+    p.say(f"aphids killed: {kills}, health {peek_floats(p, 'plant-boss', PLANT_HEALTH, 1)}")
+    if "plant-boss-vulnerable" not in states:
+        p.fail("the plant never lowered its head")
+
+
 def watch(p, name: str, seconds: float, states: list[str]) -> int:
     end = time.monotonic() + seconds
     seen = 0
@@ -259,11 +317,14 @@ def boss(p, place: str, name: str, seconds: float) -> None:
     if not start_play(p, place):
         return
     states: list[str] = []
-    if not watch(p, name, 5, states):
+    # the plant is spawned once Jak is in its room
+    if name != "plant-boss" and not watch(p, name, 5, states):
         p.fail(f"no {name} process at {place}")
         return
     if name == "ogreboss":
         klaww(p, seconds, states)
+    elif name == "plant-boss":
+        dark_eco_plant(p, seconds, states)
     else:
         gol_and_maia(p, seconds, states)
     p.shot(name)
@@ -272,9 +333,7 @@ def boss(p, place: str, name: str, seconds: float) -> None:
 
 def run(check: str, args) -> bool:
     out = OUT / check
-    with vita_session.Session(
-        out / "vita3k", timeout=args.timeout, screenshots=True
-    ) as s:
+    with vita_session.Session(out / "vita3k", timeout=args.timeout, screenshots=True) as s:
         p = play_mod.Play(s)
         try:
             if check == "flutflut":
@@ -298,18 +357,10 @@ def run(check: str, args) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument(
-        "checks", nargs="*", help=f"some of {', '.join(CHECKS)} (default: all)"
-    )
-    ap.add_argument(
-        "--seconds", type=float, default=60, help="real seconds a boss fight runs"
-    )
-    ap.add_argument(
-        "--timeout", type=int, default=600, help="seconds Vita3K may run per check"
-    )
-    ap.add_argument(
-        "--display", action="store_true", help="with the display (default: without)"
-    )
+    ap.add_argument("checks", nargs="*", help=f"some of {', '.join(CHECKS)} (default: all)")
+    ap.add_argument("--seconds", type=float, default=60, help="real seconds a boss fight runs")
+    ap.add_argument("--timeout", type=int, default=600, help="seconds Vita3K may run per check")
+    ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     args = ap.parse_args()
     checks = args.checks or CHECKS
     unknown = [c for c in checks if c not in CHECKS]
