@@ -858,7 +858,11 @@ fields and symbols. Its bundle sits beside Jak 1's in `ux0:data/opengoal`
 (`out/jak2/`), its command line is `args-jak2.txt` and its log `log/jak2.log`.
 The command channel is still Jak 1's, so `vita-jumps.py` boots once per place,
 in deterministic mode with `GOAL2C_JUMP`, and plays the pad route there as the
-desktop suite does.
+desktop suite does. Without a display it reaches every level that way. With the
+display it draws its first screen and then calls function objects at address 0
+([ROADMAP](ROADMAP.md), Next); `OG_VITA_BAD_CALL_WATCH=<symbol>,...` in
+`env.txt` logs those symbols' values, and the methods that are 0 of those that
+hold a type, at the first such call.
 
 ## Develop
 

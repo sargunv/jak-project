@@ -85,28 +85,35 @@ come after Jak 1; Jak 2's work has started (its own section below).
   in the intro and in three places with `-debug` (`nest-start` differs, below).
   The Vita runtime builds for Jak 2 (`Release-vita-jak2`, `OGVT00020`, 17.3 MB)
   and, in Vita3K without a display, boots to the title in 6 s and jumps to each
-  place (`vita-jumps.py`). With the display it doesn't reach play yet (below).
+  place (`vita-jumps.py`). With the display it draws its first screen, then
+  calls function objects at address 0 (below).
 
 ## Next
 
 Jak 2:
 
-1. With the display, the Vita runtime calls a function object at address 0 from
-   the title's `post` (`title-obs`, while ctywide loads beside it) and later
-   dies on a corrupt `function` type ("trying to redefine a type 'function' with
-   11 methods when it had 0"); without the display neither happens. Find the
-   call (the runtime now names the symbols without a value at the first call to
-   0), then the renderers Jak 2 adds on vitaGL and their memory: at the title
-   three levels are loaded (title, ctywide, ctysluma) and the heap already holds
-   169 MB.
+1. With the display, Jak 2 draws its first screen in Vita3K (the Dolby logo
+   before the title) and reaches the title's level, but GOAL code then calls
+   function objects at address 0, from a place that changes from run to run (the
+   camera combiner, the title's `post`, `subtitle2`'s font setup,
+   `generic-obs`), also in deterministic mode, and one run died on a corrupt
+   `function` type ("trying to redefine a type 'function' with 11 methods when
+   it had 0"). Without the display none of it happens. The symbols those
+   functions call all have values then (`OG_VITA_BAD_CALL_WATCH`), so the zeros
+   come from objects or method tables: GOAL memory overwritten, or an object
+   read at a bad address (on ARMv7 a GOAL address below 4 wraps to just before
+   GOAL memory, where the desktop would crash). Memory at the title: three
+   levels (title, ctywide, ctysluma), heap 169 MB used, 13 MB of main memory
+   free, vitaGL 49 MB of per-frame buffers. Then the renderers Jak 2 adds.
 2. `nest-start` in the desktop suite: 20 s after the jump (frame 1804, the same
    in three suite runs), one renderer's vertices are about 1 cm off in mixed
    mode, all in the same direction; the game state stays equal, and goalc's code
    twice matches. The frame moves with the switches (1374 without
-   `GOAL2C_STATE`, 1141 with an earlier build), which hints at memory the code
-   reads without writing (stack, or a buffer reused within the frame). Object
-   bisection pointed at `enemy`, but with all of `enemy`'s functions but one in
-   goalc's code it still differs: not narrowed yet.
+   `GOAL2C_STATE`, 1141 with an earlier build). It isn't the sound info Jak 2's
+   overlord writes in real time (frozen, the same frame differs the same way;
+   Jak 2 still has no deterministic sound info, Jak 1's `det_sound_jak1.cpp`).
+   Object bisection pointed at `enemy`, but with all of `enemy`'s functions but
+   one in goalc's code it still differs.
 3. The command channel for Jak 2 (`start`, `where`, `pad`), then `vita:suite`,
    `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
    no-FMA build needs Jak 2's deterministic fixes) and `vita:play` into Haven
@@ -877,6 +884,8 @@ build 4477.
 | Boot to the title in Vita3K, no display              | 6 s; 577 objects linked; 0 calls without native code           |
 | `vita-jumps.py`: jump, route, 2400 frames from boot  | 52 of 52 in 1802 s: level entered, 0 calls without native code |
 | GOAL memory                                          | 64 MB as Jak 1's: the same 61.5 MB global heap, levels in it   |
+| With the display (Vita3K)                            | first screen drawn (Dolby logo); then calls to address 0       |
+| Jak 1 after this work (same runtime and backend)     | desktop suite 35 of 35; `vita:suite` 74 of 74 in 984 s         |
 
 ### goal2c in mixed mode (desktop, arm64)
 
