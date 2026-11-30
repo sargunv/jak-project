@@ -16,7 +16,13 @@ TextureUploadHandler::TextureUploadHandler(const std::string& name,
                                            bool add_direct)
     : BucketRenderer(name, my_id), m_texture_animator(texture_animator) {
   if (add_direct) {
+#ifdef __vita__
+    // (debug text and the minimap's few sprites: the desktop's 6144 vertices are 2.3 MB of vitaGL
+    // stream buffer per handler, three in Jak 2)
+    m_direct = std::make_unique<DirectRenderer>(name, my_id, 1024);
+#else
     m_direct = std::make_unique<DirectRenderer>(name, my_id, 1024 * 6);
+#endif
     m_direct->set_mipmap(false);  // try rm
   }
 }

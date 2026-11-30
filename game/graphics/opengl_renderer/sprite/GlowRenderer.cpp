@@ -541,6 +541,11 @@ void GlowRenderer::blit_depth(SharedRenderState* render_state) {
     glBindTexture(GL_TEXTURE_2D, 0);
   }
 
+#ifdef __vita__
+  // vitaGL blits color only (GL_INVALID_OPERATION for a depth blit each frame), and the Vita has no
+  // depth textures (vitagl_compat.h): the probes aren't depth tested, so every glow shows.
+  return;
+#endif
   glBindFramebuffer(GL_READ_FRAMEBUFFER, render_state->render_fb);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_ogl.probe_fbo);
 

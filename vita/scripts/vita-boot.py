@@ -21,9 +21,11 @@ title's levels load, and is sent again).
 """
 
 import argparse
+import math
 import os
 import pathlib
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -98,6 +100,18 @@ def main() -> int:
         default=0,
         help="seconds to wait at the title before starting play",
     )
+    ap.add_argument(
+        "--audio",
+        action="store_true",
+        help="dump the sound mixer's output (--audio-dump) and fail if it's silent once the "
+        "place (or the title) is reached",
+    )
+    ap.add_argument(
+        "--walk",
+        action="store_true",
+        help="with --place: hold the Vita's left stick up for 2 s (ctrl, through the controls' "
+        "mapping) and fail unless the player moved",
+    )
     args = ap.parse_args()
     global OUT
     preset, title, args_name = GAMES[args.game]
@@ -116,10 +130,18 @@ def main() -> int:
     for f in (data / "cmd/in.txt", data / "cmd/out.txt", data / "cmd/shot.txt"):
         f.unlink(missing_ok=True)
     args_file = data / args_name
+    wav = data / "log/boot-audio.wav"
+    wav.unlink(missing_ok=True)
     if args.no_display:
-        args_file.write_text("+ --no-display\n")
-    elif args_file.exists() and "--no-display" in args_file.read_text().split():
-        args_file.unlink()  # with the display (another script's args file said without)
+        dump = " --audio-dump " + AUDIO if args.audio else ""
+        args_file.write_text("+ --no-display" + dump + "\n")
+    elif args.audio:
+        args_file.write_text("+ --audio-dump " + AUDIO + "\n")
+    elif args_file.exists() and (
+        "--no-display" in args_file.read_text().split()
+        or "--audio-dump" in args_file.read_text().split()
+    ):
+        args_file.unlink()  # the default (another run's args file said otherwise)
     if args.env:
         (data / "env.txt").write_text("".join(e + "\n" for e in args.env))
     else:
@@ -177,10 +199,16 @@ def main() -> int:
         return time.monotonic() - asked[0] > 4
 
     asked = [0.0]
+    audio_at = 0.0  # seconds of audio when the place (or the title) was reached
+    walk = Walk(data) if args.walk and args.place else None
     while proc.poll() is None:
         time.sleep(1)
         text = live.read_text(errors="replace") if live.exists() else ""
         if reached_at is not None:
+            if not audio_at:
+                audio_at = audio_seconds(wav) or 0.001
+            if walk and not walk.step():
+                continue
             if shot_done():
                 break
             continue
@@ -257,6 +285,21 @@ def main() -> int:
         f"Vita3K ran {took:.0f} s; {objs} objects linked; log in {OUT.relative_to(ROOT)}"
     )
     ok = booted_at is not None and (not args.place or level is not None)
+    if args.audio:
+        db = rms_dbfs(wav, audio_at)
+        total = audio_seconds(wav)
+        print(
+            f"audio: {total:.0f} s dumped; after the place: "
+            + (f"{db:.1f} dBFS" if db is not None else "too short to tell")
+        )
+        if db is None or db < -60:
+            ok = False
+            print("FAIL: no sound")
+    if walk:
+        print(f"walk: {walk.report()}")
+        if not walk.moved():
+            ok = False
+            print("FAIL: the player didn't move")
     if display:
         # OpenGL errors (glGetError at each frame, game/vita/vita_display.cpp)
         gl_errors = re.findall(r".*\[vita\] OpenGL error.*", text)
@@ -289,6 +332,75 @@ def main() -> int:
         )
     )
     return 1
+
+
+AUDIO = "ux0:data/opengoal/log/boot-audio.wav"
+
+
+def audio_seconds(wav: pathlib.Path) -> float:
+    """Seconds of audio in the dump so far (48 kHz 16-bit stereo after a 44-byte header)."""
+    try:
+        return max(0, wav.stat().st_size - 44) / (48000 * 4)
+    except FileNotFoundError:
+        return 0.0
+
+
+def rms_dbfs(wav: pathlib.Path, start: float) -> float | None:
+    """RMS level (dBFS) of the mixer's output from start (seconds) on, None under 2 s."""
+    if not wav.exists():
+        return None
+    raw = wav.read_bytes()[44:]
+    a, b = int(start * 48000), len(raw) // 4
+    if b - a < 2 * 48000:
+        return None
+    samples = struct.unpack_from(f"<{(b - a) * 2}h", raw, a * 4)[::32]
+    rms = math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+    return 20 * math.log10(rms / 32768) if rms > 0 else -999.0
+
+
+class Walk:
+    """--walk: the player's position, the left stick held up through the Vita's controls, the
+    pad as the game read it meanwhile, and the position after."""
+
+    def __init__(self, data: pathlib.Path):
+        self.data = data
+        self.cmds = ["pos", "ctrl - 128 0 for 120", "wait", "padread", "wait", "wait", "pos"]
+        self.i = 0
+        self.results: list[str] = []
+
+    def step(self) -> bool:
+        """One command per second; True when all are done."""
+        cmd_in, out = self.data / "cmd/in.txt", self.data / "cmd/out.txt"
+        if cmd_in.exists():
+            return False
+        if self.i >= len(self.cmds):
+            text = out.read_text(errors="replace") if out.exists() else ""
+            self.results = re.findall(r"^(ok (?:pos|ctrl|padread).*|error.*)$", text, re.M)
+            return True
+        cmd = self.cmds[self.i]
+        self.i += 1
+        if cmd != "wait":
+            cmd_in.write_text(cmd + "\n")
+        return False
+
+    def positions(self) -> list[tuple[float, float, float]]:
+        return [
+            (float(a), float(b), float(c))
+            for a, b, c in (
+                re.match(r"ok pos (\S+) (\S+) (\S+)", r).groups()
+                for r in self.results
+                if r.startswith("ok pos ")
+            )
+        ]
+
+    def moved(self) -> bool:
+        p = self.positions()
+        return len(p) >= 2 and math.dist(p[0], p[-1]) > 1.0
+
+    def report(self) -> str:
+        p = self.positions()
+        moved = f"moved {math.dist(p[0], p[-1]):.2f} m; " if len(p) >= 2 else ""
+        return moved + "; ".join(self.results)
 
 
 if __name__ == "__main__":
