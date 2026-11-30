@@ -1,5 +1,7 @@
 #include "GlowRenderer.h"
 
+#include <cstdlib>
+
 #include "third-party/imgui/imgui.h"
 
 /*
@@ -793,6 +795,23 @@ void GlowRenderer::flush(SharedRenderState* render_state, ScopedProfilerNode& pr
     return;
   }
 
+#ifdef __vita__
+  // The Vita has no depth textures (vitagl_compat.h), so the probes can't test the scene's depth:
+  // their draws ended up over the scene's pixels still at the far plane (the sky went
+  // lime green at Rock Village and orange at the mountain pass). Glows are drawn unoccluded, as
+  // if every probe passed. OG_VITA_GLOW_PROBES=1 runs the probes anyway.
+  static const bool probes = std::getenv("OG_VITA_GLOW_PROBES") != nullptr;
+  if (!probes) {
+    GLint old_viewport[4];
+    glGetIntegerv(GL_VIEWPORT, old_viewport);
+    auto& last = m_ogl.downsample_fbos[kDownsampleIterations - 1];
+    glBindFramebuffer(GL_FRAMEBUFFER, last.fbo);
+    glViewport(0, 0, last.size, last.size);
+    glClearColor(1.0, 1.0, 1.0, 1.0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(old_viewport[0], old_viewport[1], old_viewport[2], old_viewport[3]);
+  } else {
+#endif
   // copy depth from framebuffer to a temporary buffer
   // (this is a bit wasteful)
   blit_depth(render_state);
@@ -805,6 +824,9 @@ void GlowRenderer::flush(SharedRenderState* render_state, ScopedProfilerNode& pr
 
   // downsample probes.
   downsample_chain(render_state, prof, m_next_sprite);
+#ifdef __vita__
+  }
+#endif
 
   draw_sprites(render_state, prof);
 
