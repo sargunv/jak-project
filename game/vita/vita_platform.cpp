@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <exception>
 #include <malloc.h>
+#include <reent.h>
 #include <string>
 #include <thread>
 
@@ -69,7 +70,33 @@ std::atomic<u32> g_big_threshold{0};
 std::atomic<u32> g_big_count{0};
 u32 g_big_logged = 0;
 
+// The heap's growth: newlib's malloc asks _sbrk_r for more of the heap when no free block fits
+// (the link wraps it). The allocation that made it grow is noted with its caller, and the heartbeat
+// logs it: an arena that keeps growing while the bytes in use don't is fragmentation, which ended a
+// long session in an abort (docs/vita/ROADMAP.md, Next). Allocations inside newlib (stdio) don't go
+// through the wrapped malloc, so their growth is put on the next allocation that does.
+std::atomic<u32> g_sbrk_grew{0};  // bytes since the last allocation looked at
+struct Growth {
+  u32 grew, size;
+  const void* caller;
+};
+constexpr u32 kGrowths = 1024;
+Growth g_growth[kGrowths];
+std::atomic<u32> g_growth_count{0};
+u32 g_growth_logged = 0;
+
+void note_growth(size_t size, const void* caller) {
+  u32 grew = g_sbrk_grew.load(std::memory_order_relaxed);
+  // growths of a page or a few at a time (small allocations) add up until one is worth a line
+  if (grew < 256 * 1024 || !g_sbrk_grew.compare_exchange_strong(grew, 0)) {
+    return;
+  }
+  u32 i = g_growth_count.fetch_add(1);
+  g_growth[i % kGrowths] = {grew, (u32)size, caller};
+}
+
 void note_big(size_t size, const void* caller, const void* ptr) {
+  note_growth(size, caller);
   u32 t = g_big_threshold.load(std::memory_order_relaxed);
   if (t == 0 || size < t) {
     return;
@@ -82,6 +109,14 @@ void note_big(size_t size, const void* caller, const void* ptr) {
 }  // namespace
 
 extern "C" {
+void* __real__sbrk_r(struct _reent* r, ptrdiff_t incr);
+void* __wrap__sbrk_r(struct _reent* r, ptrdiff_t incr) {
+  void* p = __real__sbrk_r(r, incr);
+  if (incr > 0 && p != (void*)-1) {
+    g_sbrk_grew.fetch_add((u32)incr, std::memory_order_relaxed);
+  }
+  return p;
+}
 void* __real_malloc(size_t size);
 void* __real_memalign(size_t align, size_t size);
 void* __real__Znwj(size_t size);
@@ -100,8 +135,8 @@ void* __wrap_memalign(size_t align, size_t size) {
 // from vita::free_main_memory, for arm-vita-eabi-addr2line) and the largest block newlib's heap
 // has left. libstdc++'s new is malloc, so this tries malloc and lets the real new throw.
 static void* new_or_log(size_t size, const void* caller, void* (*real_new)(size_t)) {
-  note_big(size, caller, nullptr);
   if (void* p = __real_malloc(size ? size : 1)) {
+    note_big(size, caller, p);
     return p;
   }
   vita::console("[vita] new of %u KB failed, from free_main_memory%+d; largest free block %u KB",
@@ -221,6 +256,14 @@ void start_watchdog() {
               (unsigned)(mi.uordblks >> 20), (unsigned)(mi.arena >> 20));
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
       console("[vita]   EE: %s", vita_commands::status().c_str());
+      const u32 grown = g_growth_count.load();
+      g_growth_logged = std::max(g_growth_logged, grown > kGrowths ? grown - kGrowths : 0);
+      for (; g_growth_logged < grown; g_growth_logged++) {
+        const Growth& g = g_growth[g_growth_logged % kGrowths];
+        console("[vita] heap grew %u KB (arena now %u MB), last for %u KB from free_main_memory%+d",
+                g.grew >> 10, (unsigned)(mi.arena >> 20), g.size >> 10,
+                (int)((intptr_t)g.caller - (intptr_t)&free_main_memory));
+      }
       for (u32 n = std::min(g_big_count.load(), kBigAllocs); g_big_logged < n; g_big_logged++) {
         const BigAlloc& b = g_big[g_big_logged];
         console("[vita] allocation %u KB at %p from free_main_memory%+d", b.size >> 10, b.ptr,

@@ -552,7 +552,11 @@ wraps `malloc`, `memalign` and `operator new`) for `arm-vita-eabi-addr2line`. An
 `operator new` that fails is always logged that way first ("new of N KB failed,
 from free_main_memory+OFFSET"), and each "memory (...)" line in the game's log
 gives the largest block newlib's heap has left: its free memory comes apart into
-pieces as levels come and go.
+pieces as levels come and go. Each time the heap's arena grows by 256 KB or more
+(the link wraps `_sbrk_r` too), `boot.log` says so with the allocation that grew
+it ("heap grew N KB (arena now M MB), last for S KB from
+free_main_memory+OFFSET"; allocations inside newlib's own stdio are put on the
+next one).
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
