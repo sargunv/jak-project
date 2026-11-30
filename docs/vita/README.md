@@ -7,13 +7,14 @@ of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
 Vita runtime in Vita3K, all of its code native (built from goal2c's LLVM IR),
 and reaches every continue point's level; desktop replays play the same there
 frame for frame ([the game runtime](#the-game-runtime)). With the display,
-Geyser Rock, Sandover and beach draw in play, close to the desktop's frame
-([the display](#the-display)), with sound, the Vita's controls and saves on a
-memory card ([audio, input and saves](#audio-input-and-saves)). The renderer's
-replay app draws frames captured on the desktop ([the renderer](#the-renderer)).
-Also here: the toolchain, the emulator set up for unattended runs, the desktop
-reference on macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop
-game in mixed mode, and the phase 0 spikes and bench, run in Vita3K.
+sound, the Vita's controls and saves on a memory card, a new game plays from
+boot through the intro and Geyser Rock into Sandover, and the save loads after a
+restart ([playing from boot](#playing-from-boot)); the frames are close to the
+desktop's ([the display](#the-display)). The renderer's replay app draws frames
+captured on the desktop ([the renderer](#the-renderer)). Also here: the
+toolchain, the emulator set up for unattended runs, the desktop reference on
+macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
+mode, and the phase 0 spikes and bench, run in Vita3K.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -53,6 +54,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)           |
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
+| `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
 | `vita/scripts/audio-compare.py`                                 | Compares two audio dumps of the same place in the game                                               |
 | `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                                |
@@ -465,7 +467,8 @@ logs a digest after each call, to find the first call where two machines part.
 mise run desktop:build && mise run desktop:extract jak1 ~/Games/jak1.iso  # once
 mise run vita:runtime   # out/build/Release-vita/game/opengoal.vpk (OGVT00010)
 mise run vita:data      # the data bundle, onto the runtime's Vita3K memory card
-mise run vita:boot      # boots Jak 1 in Vita3K without a display, to the title screen
+mise run vita:boot      # boots Jak 1 in Vita3K, to the title screen
+mise run vita:play      # a new game from boot into Sandover, with pad input, then the save
 mise run vita:suite     # starts play at every continue point, checks each level loads
 mise run vita:replay-check  # a desktop pad script in Vita3K, every frame compared
 ```
@@ -529,9 +532,18 @@ processes on `*dram-stack*`. C++ calls into GOAL move to the kernel stack.
 
 Memory: the app runs in extended mode (`ATTRIBUTE2=12`, 365 MB in Vita3K). GOAL
 memory is a 64 MB block of its own (the desktop's is 128 MB; retail Jak 1 uses
-under 63, and there's no room for `-debug`'s debug heap), newlib's heap is 256
-MB and vitaGL's main memory pool 24 MB, which leaves 21 MB. vitaGL also has a 96
-MB pool in video memory.
+under 63, and there's no room for `-debug`'s debug heap), newlib's heap is 280
+MB and vitaGL's main memory pool 8 MB, which leaves 13 MB. vitaGL also has a 96
+MB pool in video memory. What doesn't fit there (most levels' vertex buffers
+once textures, render targets and the per-frame buffers are in) goes to newlib's
+heap. The new game's intro is the most a run holds: village1 next to misty, then
+beach, then training, each loaded while the other is up. To fit, on the Vita the
+loader decompresses a level's file as it reads it (`Serializer::Source`), drops
+collision meshes (only the collision debug view draws them, and its shader
+doesn't compile), and the DECI2 server's receive buffer is 256 KB, not 32 MB.
+`OG_VITA_BIG_ALLOCS=<KB>` in `env.txt` logs every allocation that big in
+`boot.log` with its caller, as an offset from `vita::free_main_memory` (the link
+wraps `malloc`, `memalign` and `operator new`) for `arm-vita-eabi-addr2line`.
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
@@ -550,13 +562,14 @@ draws on the desktop.
 The command channel (`game/vita/vita_commands.cpp`) takes commands instead of
 REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 `cmd/out.txt`: `call <function> [args]`, `get <symbol>`, `set <symbol> <value>`,
-`ps`, `level`, `levels`, `start <continue point>`, `pad`, `pos`, `track` and
-`frames` (the file's comment says what each does). It's read every 10 frames.
-`vita:boot --place <point>` uses it to start play at a continue point. `start`
-answers `busy` while a level loads (`loading-level` isn't the global heap): the
-title screen loads village1 after it begins, and a start in the middle of that
-load killed the title level and then overran its heap (`misty-start`'s abort).
-`vita:boot --wait <s>` waits at the title first.
+`ps`, `level`, `levels`, `start <continue point>`, `pad`, `pos`, `track`,
+`frames`, `where <process name or type>` and `cells` (the file's comment says
+what each does). It's read every 10 frames. `vita:boot --place <point>` uses it
+to start play at a continue point. `start` answers `busy` while a level loads
+(`loading-level` isn't the global heap): the title screen loads village1 after
+it begins, and a start in the middle of that load killed the title level and
+then overran its heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at
+the title first.
 
 `ux0:data/opengoal/env.txt` sets environment variables (`KEY=VALUE` lines),
 which a Vita has no other way to set: the switches of
@@ -731,11 +744,48 @@ Results are in `out/vita/platform/`.
 
 On a Vita: copy `opengoal.vpk` and the bundle (`vita:data --dest DIR`, to
 `ux0:data/opengoal`) as in [On a Vita](#on-a-vita), start OpenGOAL, and listen
-to the title: the Naughty Dog intro, then the logo and the title's music. With
-`+ --headless-fps 60` in `ux0:data/opengoal/args.txt` the game runs at the
-display's speed. The command channel's `start village1-hut` (in
-`ux0:data/opengoal/cmd/in.txt`) starts play, the sticks and buttons move Jak,
-and a save lands in `ux0:data/opengoal/memcards`.
+to the title: the Naughty Dog intro, then the logo and the title's music. Start
+opens the menu; New Game saves to a slot in `ux0:data/opengoal/memcards` and
+plays the intro, and the sticks and buttons move Jak.
+
+### Playing from boot
+
+```sh
+mise run vita:play                         # about 12 minutes in Vita3K
+mise run vita:play --start training-start  # skips the menu, the save and the intro
+```
+
+(`--start` is for working on the later steps: without the intro, Sandover's
+arrival cutscene once stalled on its animation for minutes.)
+
+`vita:play` (`vita/scripts/vita-play.py`) plays Jak 1 as a player would, with
+the display and sound and pad input sent through the command channel (`pad`),
+not in deterministic mode. From an empty memory card it waits for the title's
+"press start", presses start, New Game and the first slot (the game saves there
+and starts the intro), waits through the intro until Jak stands at Geyser Rock,
+runs him forward, jumps, punches and spins him, then takes him through the warp
+gate to Sandover, runs him there and saves to the first slot
+(`auto-save-command 'save`, as a checkpoint does). A second boot then loads the
+save from the title (start, Load Game, the first slot) and checks that Jak
+stands in Sandover.
+
+Geyser Rock's warp gate opens only once its four power cells are collected.
+`vita:play` doesn't play the training course: it gives the cells through the
+command channel as their pickups do (`(adjust *game-info* 'fuel-cell <task>)`,
+`method *game-info* 10`). Jak walks onto the gate's switch and to the gate under
+the left stick, steered from his position (`pos`) to the switch's and the gate's
+(`where`): two probes, forward and right, give the angle from the stick to the
+world (the camera's) and whether one is mirrored, and each step corrects that
+angle from how Jak moved. Circle uses the gate, circle again picks Sandover (a
+press the gate didn't take is made again, as its state shows).
+
+It fails when a step doesn't happen, on OpenGL errors, on a call without native
+code or a heap overrun in the log, or when a phase (title, menu, intro, Geyser
+Rock, the warp, Sandover) is silent in the sound mixer's output
+(`--audio-dump`). Output in `out/vita/play/`: a screenshot of Vita3K's window at
+each step (`NN-<step>.png`, `vita3k-run.sh --screenshot-trigger`), `play.wav`
+and `play.events.txt` (the sounds started), and each boot's logs in `vita3k/`
+and `vita3k-restore/`.
 
 ## Develop
 
@@ -953,8 +1003,9 @@ log is `ux0:data/opengoal/replay.log` (frames drawn in 20 s), and a screenshot
 The game runtime (`opengoal.vpk`, "OpenGOAL", `OGVT00010`) reads its data from
 `ux0:data/opengoal`: write the bundle to a folder with
 `mise run vita:data --dest <dir>` (1.35 GB, from the same build as the VPK) and
-copy that folder's contents there. It boots Jak 1 without a display to the title
-screen; to start play, write `start training-start` to
-`ux0:data/opengoal/cmd/in.txt` (the runtime deletes it once read) and read the
-answer in `cmd/out.txt`. Its logs are `ux0:data/opengoal/log/jak1.log` and
-`boot.log`.
+copy that folder's contents there, and `libshacccg.suprx` into `ur0:data/`. It
+boots Jak 1 to the title screen with the display and sound; start, New Game and
+a slot start the game, and the Vita's controls play it
+([Audio, input and saves](#audio-input-and-saves)). Commands go to
+`ux0:data/opengoal/cmd/in.txt` (the runtime deletes it once read), answers to
+`cmd/out.txt`. Its logs are `ux0:data/opengoal/log/jak1.log` and `boot.log`.

@@ -33,7 +33,7 @@ come after Jak 1.
   builds both routes into one VPK, links clang's objects with VitaSDK, and runs
   in Vita3K with both agreeing. LLVM's code is 43% smaller over math.gc,
   vector.gc and res.gc. Speed on a Vita is still to measure.
-- Jak 1 runs on the Vita runtime in Vita3K, without a display: it boots to the
+- Jak 1 runs on the Vita runtime in Vita3K. Without a display it boots to the
   title screen in about 5 s and, through the command channel, starts play at
   each of the 74 continue points on the disc with Jak in the level
   (`mise run vita:suite`). All of its GOAL code is native: goal2c's LLVM IR for
@@ -60,6 +60,14 @@ come after Jak 1.
   point and compares the two: PSNR 24.9 dB at Geyser Rock and 24.5 dB at
   Sandover (below). Without the display (`--no-display`) both places are reached
   as before.
+- Jak 1 plays in Vita3K from boot into Sandover, with the display, sound and the
+  Vita's controls in one runtime (`mise run vita:play`): the title, New Game
+  (saved to the memory card), the intro, Geyser Rock with Jak running, jumping
+  and attacking under pad input, the warp gate to Sandover, a save there, and a
+  second boot that loads it from the title's menu. Pad input comes through the
+  command channel, not deterministic mode. Geyser Rock's training course isn't
+  played: its four power cells, which open the warp gate, are given through the
+  command channel.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
   the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
@@ -67,28 +75,43 @@ come after Jak 1.
 
 ## Next
 
-1. Run `spike`, `spike_ext` and the bench on a Vita (steps at the end of
+1. Run `vita:play`'s path on a Vita by hand (README's
+   [On a Vita](README.md#on-a-vita)): New Game, the intro, Geyser Rock, the warp
+   gate (after the training course), Sandover, a save and its load. It's the
+   first time the whole runtime would run on hardware: frame rate, memory (13 MB
+   of main memory is left), the audio thread's load.
+2. Memory with the display is tight: the intro peaks at 217 MB of the 280 MB
+   heap (arena 262 MB), and vitaGL puts most levels' vertex buffers in the heap
+   because its 96 MB video memory pool is full of textures, render targets and
+   per-frame buffers. Smaller per-frame buffers (the debug buckets' 4.5 MB of
+   video memory) and tie's other levels of detail, which are still read before
+   they're dropped, are the next savings.
+3. Vita3K on this Mac lost its Vulkan device (MoltenVK: out of device memory,
+   then GPU timeouts) in 2 of about 12 runs of the game with the display, once
+   with two Vita3K instances at once and once at startup with two Android
+   emulators running. Nothing in the game's log; the run stops.
+4. Run `spike`, `spike_ext` and the bench on a Vita (steps at the end of
    [the bench's results](#goal2cs-c-against-its-llvm-ir-phase-0) and in the
    README's [On a Vita](README.md#on-a-vita)). Their numbers replace the Vita3K
    ones here. The backend is already chosen (LLVM IR); the bench now only says
    how fast it is.
-2. The Vita runtime stopped by itself twice in about 4 hours of `vita:suite`
+5. The Vita runtime stopped by itself twice in about 4 hours of `vita:suite`
    runs (Vita3K logs only "Shutting down game", no error or exit code), once
    after 17 minutes at `finalboss-fight`, once at `village1-demo-convo` after
    the final boss places; not reproduced since. `vita:suite` now keeps
    `boot.log` for the next one.
-3. Mechanics: a pad script drives the zoomer at `misty-bike`
+6. Mechanics: a pad script drives the zoomer at `misty-bike`
    (`vita/scripts/mechanics/`); the flut flut doesn't let Jak on at
    `snow-flut-flut` (its `wait-for-start` wants `beach-flutflut` complete, which
    the jump's closed stages don't make it), and the bosses aren't fought. A
    recording with a window (README, "Recording play") needs a player. The Vita
    replays run only goal2c-route and jak-vita's recording so far.
-4. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
+7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
-5. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
+8. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
    costs; replays compared with ARM traces from the desktop.
-6. The renderer in the game runtime: more places with `vita:frame` (below), the
+9. The renderer in the game runtime: more places with `vita:frame` (below), the
    cracks between background polygons (pink and black lines on the ground at
    Geyser Rock, not on the desktop; Vita3K or the port, a Vita would tell), the
    treasure chests' purple metal in `vita:boot` screenshots (grey in
@@ -97,21 +120,33 @@ come after Jak 1.
    the desktop too), 30 fps in the game (the display now always paces by
    vertical blanks, but a `pc-settings.gc` with `(fps 30)` didn't change the
    target in Vita3K: not found why), and the render thread.
-7. Audio and input on a Vita: the audio thread's load on its core (989snd's
-   mixer is per sample, in C++), underruns, and the controls by hand (README's
-   [Audio, input and saves](README.md#audio-input-and-saves)).
-8. Renderer: run `replay.vpk` on a Vita (README's
-   [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
-   More captures (beach, a cutscene, the HUD and text), then: the PS2's
-   constant-alpha blends in the shaders (`vitagl_compat.cpp` picks the nearest
-   factors sce_gxm has: exact for 0 and 1), etie's normals
-   (`GL_INT_2_10_10_10_REV`, which sce_gxm lacks; left out), the glow sprites'
-   depth probes (no depth textures; left out), 32-bit integer attributes
-   (`FullScreenDraw`), DXT pre-encoding in `vita:data` (load time) and DXT1. In
-   the game at Geyser Rock the treasure chests come out purple, where the
-   desktop's render of the same capture has them grey.
+10. Audio and input on a Vita: the audio thread's load on its core (989snd's
+    mixer is per sample, in C++), underruns, and the controls by hand (README's
+    [Audio, input and saves](README.md#audio-input-and-saves)).
+11. Renderer: run `replay.vpk` on a Vita (README's
+    [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame
+    time. More captures (beach, a cutscene, the HUD and text), then: the PS2's
+    constant-alpha blends in the shaders (`vitagl_compat.cpp` picks the nearest
+    factors sce_gxm has: exact for 0 and 1), etie's normals
+    (`GL_INT_2_10_10_10_REV`, which sce_gxm lacks; left out), the glow sprites'
+    depth probes (no depth textures; left out), 32-bit integer attributes
+    (`FullScreenDraw`), DXT pre-encoding in `vita:data` (load time) and DXT1. In
+    the game at Geyser Rock the treasure chests come out purple, where the
+    desktop's render of the same capture has them grey.
 
 ## How the plan changed
+
+- **The intro, not a level, sets the memory budget.** A new game's intro has
+  village1 next to misty, then beach, then training, so three loads happen next
+  to a big level. The plan sized memory for two levels. Streaming the fr3
+  decompression (the plan's pre-encoding wouldn't have helped here) and cutting
+  buffers the Vita doesn't use made it fit in the same 365 MB.
+- **"Playable" is checked by a script, with the training course skipped.**
+  `vita:play` drives a new game through the command channel's pad input and
+  steers Jak from his position. Collecting Geyser Rock's four cells by pad input
+  would need a recorded route that survives timing differences (jak-vita's
+  recording drifts here), so the cells are given; the gate, the warp and
+  everything after are played.
 
 - **Textures compressed on load first, pre-encoding later.** The plan has
   `vita:data` pre-encode DXT1/DXT5. Measured, textures are a small part of a
@@ -413,6 +448,13 @@ Vita runtime (phase 3):
       they went under `ux0:data/opengoal/ux0:data/...` and were never found).
 - [x] Streamed audio: the title's Naughty Dog and logo intros, VAG streams the
       overlord reads from `VAGWAD.ENG`, play and match the desktop's.
+- [x] One runtime with the display, sound, input and saves (vita/renderer and
+      vita/platform merged), pad 0 from SceCtrl with the display too.
+- [x] Jak 1 from boot into Sandover in Vita3K (`vita:play`): New Game, the
+      intro, Geyser Rock, the warp gate, Sandover, a save and its load after a
+      restart. The intro's levels ran the heap out until the loader decompressed
+      levels as it read them, the DECI2 buffer shrank from 32 MB to 256 KB and
+      collision meshes were dropped (below).
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -445,6 +487,9 @@ Phase 0 spikes:
   - [ ] Every level and renderer Jak 1 uses, checked the same way.
 - [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
       thread's load still need a Vita.
+- [x] Jak 1 playable in Vita3K from boot through Geyser Rock into Sandover, with
+      the display, sound, input and saves (`vita:play`; the training course's
+      cells are given). On a Vita: still to run.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
 
@@ -661,6 +706,35 @@ polygons that the desktop doesn't have (pink and black lines on the ground,
 clearest at Geyser Rock), and small details: a patch of sky through the trees,
 grass. The treasure chests' metal is purple in `vita:boot` screenshots, grey in
 these frames and on the desktop (not explained).
+
+### Playing from boot (Vita3K)
+
+`vita:play`, Vita3K 4477 on an M-series Mac mini, shader cache warm, an empty
+memory card (run of 2026-11-29):
+
+| Step                                    | Time from boot |
+| --------------------------------------- | -------------- |
+| title says "press start"                | 31 s           |
+| New Game saved to slot 1, intro starts  | 41 s           |
+| Jak stands at Geyser Rock               | 407 s          |
+| switch down, warp gate up               | 454 s          |
+| Jak stands in Sandover (after cutscene) | 529 s          |
+| saved in Sandover                       | 545 s          |
+| second boot: the save loaded, Sandover  | 49 s from boot |
+
+Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 22 m (he
+starts against a slope), x jumped 3.1 to 3.5 m, square ran into an attack. The
+game ran at 40 to 54 frames a second (kernel dispatches over each minute;
+Vita3K's speed, not a Vita's). The sound mixer's output, by phase (RMS): title
+-28.8 dBFS, menu -48.9, intro -28.0, Geyser Rock -33.4, the warp -31.9, Sandover
+-34.4; 9670 sounds and 19 streams started. No OpenGL errors.
+
+newlib's heap ([vita] memory lines, used of the arena): first frame 85 MB, title
+94, village1 126, village1 and misty 193 of 214, the intro's second village1
+load 211 of 237, beach 199 of 262, training 187 of 254. The first frame was 121
+MB before the DECI2 buffer shrank. Before the loader streamed the decompression
+and dropped collision meshes, the training load failed (`std::bad_alloc`, 256 MB
+heap) and then a 13 MB vitaGL allocation did.
 
 ### Executable memory (Vita3K, provisional)
 
