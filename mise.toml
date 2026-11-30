@@ -246,6 +246,15 @@ flag "--place <point>" help="Also start play at this continue point through the 
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
 run = 'python3 vita/scripts/vita-boot.py --timeout "${usage_timeout}" ${usage_place:+--place "$usage_place"}'
 
+[tasks."vita:frame"]
+description = "Draw a frame of Jak 1 at a continue point in the Vita runtime with the display, and compare it with the desktop's"
+usage = '''
+flag "--place <point>" default="training-start" help="Continue point to jump to"
+flag "--frame <frame>" default="1400" help="Game frame to draw and compare"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --place "${usage_place}" --frame "${usage_frame}"'
+
 [tasks."vita:suite"]
 description = "Start play at every Jak 1 continue point on the Vita runtime in Vita3K and check each level loads"
 usage = '''

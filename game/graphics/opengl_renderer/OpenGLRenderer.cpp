@@ -1652,6 +1652,16 @@ void OpenGLRenderer::finish_screenshot(const std::string& output_name,
                                        int read_buffer,
                                        bool quick_screenshot) {
   std::vector<u32> buffer(width * height);
+#ifdef __vita__
+  // vitaGL reads the display's back buffer (fbo 0) or a framebuffer's texture, from memory, so
+  // the GPU must be done with the frame first (vitaGL waits only when the read framebuffer is the
+  // one being drawn to). It has no read buffer state to query or restore.
+  (void)read_buffer;
+  glFinish();
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer.data());
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+#else
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   GLint oldbuf, oldreadbuf;
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldbuf);
@@ -1659,6 +1669,7 @@ void OpenGLRenderer::finish_screenshot(const std::string& output_name,
   glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
   glReadBuffer(read_buffer);
   glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer.data());
+#endif
 
   // set alpha. our renderers mess this up in a way that isn't relevant to the final framebuffer.
   for (auto& px : buffer) {
@@ -1683,8 +1694,10 @@ void OpenGLRenderer::finish_screenshot(const std::string& output_name,
   }
 
   file_util::write_rgba_png(output_name, buffer.data(), width, height);
+#ifndef __vita__
   glReadBuffer(oldreadbuf);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, oldbuf);
+#endif
 }
 
 void OpenGLRenderer::do_pcrtc_effects(float alp,

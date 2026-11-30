@@ -694,16 +694,22 @@ void render_game_frame(int game_width,
     }
     auto& shot_frames = screenshot_frames();
     if (!shot_frames.empty() && g_gfx_data->frame_idx_of_input_data >= shot_frames.back()) {
-      // A fixed internal resolution, so every build's screenshot has the same size
+      // A fixed internal resolution, so every build's screenshot has the same size. The Vita's is
+      // its screen's, without MSAA (vita/scripts/vita-frame.py compares it with render-replay's).
+#ifdef __vita__
+      constexpr int shot_w = 960, shot_h = 544, shot_msaa = 1;
+#else
+      constexpr int shot_w = 1280, shot_h = 720, shot_msaa = 4;
+#endif
       options.save_screenshot = true;
       options.internal_res_screenshot = true;
-      options.game_res_w = 1280;
-      options.game_res_h = 720;
+      options.game_res_w = shot_w;
+      options.game_res_h = shot_h;
       options.window_framebuffer_width = options.game_res_w;
       options.window_framebuffer_height = options.game_res_h;
       options.draw_region_width = options.game_res_w;
       options.draw_region_height = options.game_res_h;
-      options.msaa_samples = 4;
+      options.msaa_samples = shot_msaa;
       const auto name = fmt::format("frame-{:05}", shot_frames.back());
       // OG_SCREENSHOT_DIR puts them somewhere a test harness can reach, such as Android's
       // external app storage
@@ -714,6 +720,11 @@ void render_game_frame(int game_width,
       } else {
         options.screenshot_path = file_util::make_screenshot_filepath(g_game_version, name);
       }
+#ifdef __vita__
+      // and the frame stays on the screen a while (OG_VITA_FRAME_HOLD), for Vita3K's screenshot
+      vita::hold_next_frame(
+          fs::path(options.screenshot_path).replace_extension(".shown").string().c_str());
+#endif
       shot_frames.pop_back();
     }
     // note : it's important we call get_screenshot_flag first because it modifies state

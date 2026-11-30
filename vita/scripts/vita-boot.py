@@ -194,8 +194,13 @@ def main() -> int:
                     (data / "cmd/in.txt").write_text(f"start {args.place}\n")
                     sent = time.monotonic()
                 continue
-            # in play: target-continue still waits for the continue point's levels
-            if m and m[-1][0] != "#f" and re.search(r"target-(?!continue)", m[-1][1]):
+            # in play: target-continue still waits for the continue point's levels, and
+            # target-title-play is the title screen's Jak, before the start took
+            if (
+                m
+                and m[-1][0] != "#f"
+                and re.search(r"target-(?!continue|title)", m[-1][1])
+            ):
                 level = m[-1]
                 print(
                     f"{time.monotonic() - start:.0f} s: in level {level[0]}, {level[1]}"

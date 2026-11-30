@@ -7,7 +7,9 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <malloc.h>
+#include <string>
 #include <vitaGL.h>
 
 #include "common/common_types.h"
@@ -16,6 +18,7 @@
 #include "game/graphics/gl.h"
 #include "game/vita/vita_platform.h"
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 
 #include "fmt/format.h"
 
@@ -70,6 +73,14 @@ bool init_gl() {
   return true;
 }
 
+namespace {
+std::string g_hold_marker;
+}
+
+void hold_next_frame(const char* marker) {
+  g_hold_marker = marker;
+}
+
 void swap_buffers() {
   // OpenGL errors of the frame (vitaGL keeps the first one until it's read)
   static u64 frame = 0;
@@ -81,6 +92,20 @@ void swap_buffers() {
     lg::error("[vita] OpenGL error 0x{:x} in frame {}", (unsigned)error, frame);
   }
   vglSwapBuffers(GL_FALSE);
+  if (!g_hold_marker.empty()) {
+    const char* env = std::getenv("OG_VITA_FRAME_HOLD");
+    const int seconds = env ? std::atoi(env) : 0;
+    if (seconds > 0) {
+      glFinish();
+      if (FILE* f = fopen(g_hold_marker.c_str(), "w")) {
+        fputs("shown\n", f);
+        fclose(f);
+      }
+      lg::info("[vita] frame {} held on the screen for {} s", frame, seconds);
+      sceKernelDelayThread(seconds * 1000000);
+    }
+    g_hold_marker.clear();
+  }
   if (frame == 1 || frame % 1800 == 0) {
     log_gl_memory(frame == 1 ? "first frame" : "every 1800 frames");
   }

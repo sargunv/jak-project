@@ -19,6 +19,11 @@ bool init_gl();
 //! Shows the frame drawn since the last swap.
 void swap_buffers();
 
+//! After the next swap, keeps that frame on the screen for OG_VITA_FRAME_HOLD seconds (env), having
+//! written "shown" to marker, so a screenshot of Vita3K's window shows it (vita/scripts/
+//! vita-frame.py: Vita3K on macOS can't copy a frame back for glReadPixels).
+void hold_next_frame(const char* marker);
+
 //! Frame pacing: with vsync, a swap waits for the 60 Hz screen's vertical blank, every
 //! 60 / target_fps of them (2 at 30 fps), so the frame rate is steady without a CPU timer. Without
 //! vsync, swaps don't wait.
