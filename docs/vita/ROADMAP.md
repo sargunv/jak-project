@@ -66,12 +66,16 @@ come after Jak 1; Jak 2's work has started (its own section below).
   (saved to the memory card), the intro, Geyser Rock with Jak running, jumping
   and attacking under pad input, the warp gate to Sandover, a save there, and a
   second boot that loads it from the title's menu. Pad input comes through the
-  command channel, not deterministic mode. Geyser Rock's training course isn't
-  played: its four power cells, which open the warp gate, are given through the
-  command channel. Jak rides the flut flut (`vita:mechanics`), Klaww starts his
-  fight and Gol and Maia's robot goes through its blue stage to the dark eco
-  bomb, and desktop pad scripts replay frame for frame at Klaww's, the dark eco
-  plant's and Gol and Maia's continue points too. No boss is beaten yet.
+  command channel, not deterministic mode. Geyser Rock's training course is
+  played by pad for two of the four power cells that open the warp gate (the
+  cell on the path and the seven scout flies, along a route planned over the
+  level's collision mesh, `training_course.py`); the precursor door's and the
+  cliff's cells are still given through the command channel. Jak rides the flut
+  flut (`vita:mechanics`), Klaww starts his fight, the dark eco plant lowers its
+  head once Jak has killed its aphids by pad, and Gol and Maia's robot goes
+  through its blue stage to the dark eco bomb; desktop pad scripts replay frame
+  for frame at Klaww's, the dark eco plant's and Gol and Maia's continue points
+  too. No boss is beaten yet.
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the renderer and platform merges): the desktop
   `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
@@ -145,18 +149,24 @@ Jak 1:
    runs (Vita3K logs only "Shutting down game"). One way that happens was found
    and fixed: every script stopped Vita3K with `pkill -f "Vita3K.*<vpk>"`, which
    also stops another script's run of the same VPK (`vita3k-run.sh` now stops
-   only its own Vita3K). Not shown to be what stopped those two runs. Not the
-   DECI2 listener: the Vita never opens it (it waits for the REPL's protocol,
-   which no code registers), so nothing on the host can reach it.
+   only its own Vita3K). Since then two runs of the same VPK side by side, in
+   their own state folders, didn't stop each other: in session 3 `vita:suite`
+   (976 s), `vita:mechanics`, `vita:replay-check` and `vita:walk` each ran next
+   to a `vita:play` or a driven session, and every run went to its end. Not
+   shown to be what stopped those two earlier runs. Not the DECI2 listener: the
+   Vita never opens it (it waits for the REPL's protocol, which no code
+   registers), so nothing on the host can reach it.
 6. The bosses' fights are started, not won (`vita:mechanics`): Klaww starts
    stage 1 (boulders) once Jak is put on his side of the lava (`poke`), but Jak
    then goes back to the continue point and Klaww to waiting (stage 2, after the
-   bridge, isn't reached); the robot's blue stage ends in its dark eco bomb when
-   it's given its last hit, and the green stage needs Jak to escape the bomb on
-   a launcher. The dark eco plant isn't spawned at jungleb's only continue
-   point, the top of the tower. Next: Jak kept in Klaww's range (where he stands
-   in the fight), the launcher jump, the plant by teleporting Jak down the
-   tower.
+   bridge, isn't reached); the dark eco plant (Jak put in its room under the
+   tower, kept from harm) lowers its head once Jak has killed its aphids, but
+   the hit needs a bounce off its leaves onto the head, which isn't scripted
+   (tried: a double jump under it and a jump on a leaf, from a spin; the head
+   hangs 8 m up); the robot's blue stage ends in its dark eco bomb when it's
+   given its last hit, and the green stage needs Jak to escape the bomb on a
+   launcher. Next: Jak kept in Klaww's range, the leaf bounce, the launcher
+   jump; `level-nav.py` over those rooms' meshes and `walk` would aim them.
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
@@ -179,9 +189,17 @@ Jak 1:
 11. Renderer: run `replay.vpk` on a Vita (README's
     [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame
     time.
-12. Geyser Rock's training course by pad input instead of the given cells, with
-    the same position-based steering and jumps (jak-vita's recording has the
-    path).
+12. The rest of the training course by pad: the precursor door (blue eco from
+    the vent on the ridge, `training_course.py` has the step) and the cliff.
+    `level-nav.py training --door-and-cliff` plans them, but in Vita3K Jak
+    stopped where the mesh shows a way: by the thorn trench on the way north
+    (logs along it; going around over the rocks east of it, a 2.3 m jump up
+    didn't land), and at the climb's first ledge on the beach (that grid has no
+    walls: its ledges are narrower than the walls' cells). Next: walls as thin
+    lines between cells instead of whole cells, and a look at each stop with a
+    screenshot. The route is fixed (`training-route.json`): after a death Jak
+    walks it back from its waypoint nearest to him, which works where the route
+    passes near the checkpoint (the beach).
 
 ## How the plan changed
 
@@ -532,6 +550,9 @@ Vita runtime (phase 3):
 - [x] `vita:play --start training-start` reaches Sandover (the intro's task is
       closed as the intro's last scene does).
 - [x] The flut flut, ridden by pad input (`vita:mechanics`).
+- [x] Geyser Rock's training course by pad, the path's cell and the scout flies
+      (`vita:play`); the door and the cliff are still given.
+- [x] The dark eco plant's fight up to its lowered head (`vita:mechanics`).
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -567,8 +588,8 @@ Phase 0 spikes:
 - [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
       thread's load still need a Vita.
 - [x] Jak 1 playable in Vita3K from boot through Geyser Rock into Sandover, with
-      the display, sound, input and saves (`vita:play`; the training course's
-      cells are given). On a Vita: still to run.
+      the display, sound, input and saves (`vita:play`; two of the training
+      course's four cells played by pad, two given). On a Vita: still to run.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
   - [x] Jak 2 translated by goal2c and checked in desktop mixed mode at the
@@ -608,7 +629,9 @@ in the level already loaded is a new start too); the first place, and
 `finalboss-start` after the citadel, took 8 to 11 s. Earlier suite runs failed
 `village1-demo-convo` (the player is inside misty's bounds there; the check now
 accepts either level a continue point loads) and twice stopped without an error
-(Next, item 2).
+(Next, item 2). On `vita/polish` after `vita/port`'s Jak 2 suite and shrub
+pieces were merged in (session 3): 74 of 74 in 976 s, one Vita3K session, with
+another Vita3K running beside it the whole time.
 
 ### Replays: the Vita against the desktop
 
@@ -634,19 +657,23 @@ from boot to the end, each frame's game-state and DMA hashes compared.
 | With Jak 2's merge: `village1-hut`, 60 s    |   4203 | all equal              | all equal             |   41 s |
 | With Jak 2's merge: `ogre-start`, 60 s      |   4203 | all equal              | all equal             |  111 s |
 | With Jak 2's merge: `finalboss-fight`, 60 s |   4203 | all equal              | all equal             |   57 s |
+| Session 3: `training-start`, 60 s           |   4203 | all equal              | all equal             |   25 s |
+| Session 3: `ogre-start` (Klaww), 60 s       |   4203 | all equal              | all equal             |   39 s |
+| Session 3: `finalboss-fight`, 60 s          |   4203 | all equal              | all equal             |   25 s |
 
 The "after M2" rows ran on `vita/polish` with goal2c-route after the renderer,
 platform and playable merges (and the level jump's fix), the "with Jak 2's
 merge" rows after `vita/port`'s Jak 2 work (goal2c's copy of the return
-register) was merged into it, with the renderer fixes below; Vita3K's column is
-real time for the whole run. The bosses there wait for Jak, so the fights
-themselves aren't in those frames. The drift row is the drift without the float
-settings (denormals already flushed): from frame 967 Jak's velocity differs by
-about 6 units in the last place, from the desktop mips2c code's fused
-multiply-adds. Before that, with denormals kept, frame 0 already differed
-(`*math-camera*` holds a denormal the Vita reads as -0). The one DMA frame of
-the recording isn't explained yet (the game state is equal there). Vita3K runs
-the game headless at about 3 times real time.
+register) was merged into it, with the renderer fixes below, and the "session 3"
+rows after `vita/port`'s Jak 2 suite and shrub pieces were merged in, with the
+command channel's `walk`; Vita3K's column is real time for the whole run. The
+bosses there wait for Jak, so the fights themselves aren't in those frames. The
+drift row is the drift without the float settings (denormals already flushed):
+from frame 967 Jak's velocity differs by about 6 units in the last place, from
+the desktop mips2c code's fused multiply-adds. Before that, with denormals kept,
+frame 0 already differed (`*math-camera*` holds a denormal the Vita reads as
+-0). The one DMA frame of the recording isn't explained yet (the game state is
+equal there). Vita3K runs the game headless at about 3 times real time.
 
 ### Audio, input and saves in Vita3K
 
@@ -930,6 +957,17 @@ messages per run from the game's particle code (the desktop's goalc build prints
 After Jak 2's merge and the renderer fixes (Vita3K's batch span, distort sprites
 off), warm cache: title 37 s, Geyser Rock 417 s, Sandover 533 s, saved 591 s,
 the save loaded 56 s from boot, no OpenGL errors, the heap's peak 197 of 209 MB.
+
+With the training course played by pad (session 3, `vita/port`'s Jak 2 suite
+merged in, another Vita3K running beside it): title 31 s, Geyser Rock 402 s, the
+course's two cells (the path's and the seven scout flies) in 370 s, Sandover 857
+s, saved 871 s, the save loaded 46 s from boot, no OpenGL errors, the heap's
+peak 179 of 194 MB in the `[vita] memory` lines (every 1800 frames). The course
+alone, from `--start training-start`: 247 s, Sandover at 367 s. The phases'
+sound -28 to -47 dBFS. The run logged 6326
+`sp-launch-particles ... queue is full` lines, most during the course (the
+crates' and flies' effects); the desktop wasn't run over the same path to
+compare.
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
