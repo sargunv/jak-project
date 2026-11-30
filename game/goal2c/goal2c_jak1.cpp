@@ -2447,6 +2447,20 @@ void frame_fingerprint(u32 chain) {
         fclose(f);
         lg::info("[fingerprint] memory {:x}+{:x} in {}", start, size, path);
       }
+      // GOAL2C_MEM_DUMP_SYMS=<name>,...: those symbols' values, to tell what's where in the dump
+      if (const char* syms = std::getenv("GOAL2C_MEM_DUMP_SYMS")) {
+        std::string list = syms;
+        size_t at = 0;
+        while (at <= list.size()) {
+          size_t end = list.find(',', at);
+          end = end == std::string::npos ? list.size() : end;
+          std::string name = list.substr(at, end - at);
+          if (!name.empty()) {
+            lg::info("[fingerprint] symbol {} = {:x}", name, symbol_value(name.c_str()));
+          }
+          at = end + 1;
+        }
+      }
     }
   }
   // 64-bit FNV-1a over each transfer (VIF tag and data), following the chain. Two hashes: strict

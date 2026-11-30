@@ -860,12 +860,20 @@ def main() -> int:
         action="store_true",
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
     )
+    ap.add_argument(
+        "--mixed-env",
+        nargs="+",
+        default=[],
+        metavar="NAME=VALUE",
+        help="extra environment for the mixed-mode run only (diagnosis, e.g. GOAL2C_OBJ_GOAL=all)",
+    )
     args = ap.parse_args()
     set_game(args.game)
+    MIXED.update(kv.split("=", 1) for kv in args.mixed_env)
     args.llvm = args.backend == "llvm"
     prune_configs()
     if args.goalc_kernel:
-        MIXED.clear()
+        MIXED.pop("GOAL2C_NATIVE_KERNEL", None)
     DEBUG["on"] = args.debug
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})

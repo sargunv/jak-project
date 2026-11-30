@@ -1120,6 +1120,12 @@
                 (set! (-> gp-0 collide-with) (collide-spec backgnd))
                 (set! (-> gp-0 ignore-process0) #f)
                 (set! (-> gp-0 ignore-process1) #f)
+                ;; og:preserve-this the original fills the first leg's cache with ignore-pat
+                ;; uninitialized (stack-no-clear); the other legs get the probe's from the leg
+                ;; before. Set it for every leg, so the result doesn't depend on old stack.
+                (set! (-> gp-0 ignore-pat)
+                      (new 'static 'pat-surface :noentity #x1 :nojak #x1 :probe #x1 :noendlessfall #x1)
+                      )
                 (fill-using-bounding-box *collide-cache* gp-0)
                 (let ((f0-11 (lerp-scale 1.0 0.0 (- (-> s0-0 y) (-> s5-0 gspot-pos y)) 2048.0 12288.0)))
                   (seek! (-> s3-0 user-blend) f0-11 (* 4.0 (seconds-per-frame)))
