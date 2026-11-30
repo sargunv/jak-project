@@ -26,6 +26,7 @@
 # the home folder), so it never touches a Vita3K you use yourself. The memory card is
 # $VITA3K_HOME/home/Library/Application Support/Vita3K/Vita3K/fs/ux0. OG_VITA3K_STATE names another
 # folder instead, for two runs at once (the game runtime uses $VITA3K_HOME/home-runtime).
+# OG_VITA3K_LLDB=1 runs Vita3K under lldb, for a backtrace of a crash in Vita3K (stdout.txt).
 #
 # Exits 0 when the app exited with code 0 by itself, wrote every --log file and every screenshot
 # asked for while it ran was saved.
@@ -102,6 +103,20 @@ for p in ${logs[@]+"${logs[@]}"}; do
 done
 rm -f "$base/vita3k.log"
 
+# OG_VITA3K_LLDB=1: Vita3K runs under lldb, which prints every thread's backtrace in stdout.txt
+# when Vita3K crashes. Vita3K handles its own memory faults (guest memory, write tracking), so lldb
+# lets them through; it stops on the SIGTRAP Vita3K raises for a fault it can't handle.
+lldb_run() {
+  local exe=$1
+  shift
+  # (DYLD_ variables don't reach lldb, a protected binary, so it sets them for Vita3K)
+  lldb --batch \
+    -o "settings set platform.plugin.darwin.ignored-exceptions EXC_BAD_ACCESS" \
+    -o "settings set target.env-vars DYLD_FALLBACK_LIBRARY_PATH=$vk:/usr/lib" \
+    -o "process handle SIGSEGV SIGBUS -p true -s false -n false" \
+    -o run -o "bt all" -o "kill" -k "bt all" -k quit -- "$exe" "$@"
+}
+
 shots=$(mktemp -d)
 trigger="$shots/trigger"
 echo "Running $title ($vpk) in Vita3K, for at most ${timeout}s"
@@ -115,7 +130,7 @@ CFFIXED_USER_HOME="$home" \
   OG_VK_SCREENSHOT_DIR="$shots" \
   OG_VK_SCREENSHOT_TRIGGER="$trigger" \
   OG_VK_SCREENSHOT_FRAMES="$shot_frames" \
-  "$exe" --frontend sdl "$vpk" >"$out/stdout.txt" 2>&1 &
+  ${OG_VITA3K_LLDB:+lldb_run} "$exe" --frontend sdl "$vpk" >"$out/stdout.txt" 2>&1 &
 pid=$!
 start=$SECONDS
 timed_out=0

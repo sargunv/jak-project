@@ -20,14 +20,23 @@ set(og_vitagl_log "")
 if(OG_VITAGL_LOG_ERRORS)
   set(og_vitagl_log LOG_ERRORS=1)
 endif()
+# the patches' hash is in the patch step's command, so a new or changed patch runs the steps again
+file(GLOB og_vitagl_patches CONFIGURE_DEPENDS "${og_vita_dir}/patches/vitagl-*.patch")
+set(og_vitagl_patch_text "")
+foreach(p ${og_vitagl_patches})
+  file(READ "${p}" t)
+  string(APPEND og_vitagl_patch_text "${t}")
+endforeach()
+string(SHA256 og_vitagl_patch_hash "${og_vitagl_patch_text}")
 include(ExternalProject)
 ExternalProject_Add(og_vitagl_build
   URL "${VITAGL_SRC_URL}"
   URL_HASH SHA256=${VITAGL_SRC_SHA256}
   DOWNLOAD_EXTRACT_TIMESTAMP ON
-  # vita/patches/: keep a framebuffer's depth across render target switches, and uniform blocks in
-  # the shader cache
-  PATCH_COMMAND sh "${og_vita_dir}/patches/apply.sh"
+  # vita/patches/: keep a framebuffer's depth across render target switches, uniform blocks in the
+  # shader cache, and no copies into allocations that failed (which it reports to the runtime)
+  PATCH_COMMAND ${CMAKE_COMMAND} -E env "OG_VITAGL_PATCHES=${og_vitagl_patch_hash}"
+                sh "${og_vita_dir}/patches/apply.sh"
   CONFIGURE_COMMAND ""
   BUILD_IN_SOURCE ON
   # clean first: the step runs again when the patches or flags change, which make doesn't see

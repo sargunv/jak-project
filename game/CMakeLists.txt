@@ -538,6 +538,10 @@ if(VITA)
     # code ends just short of it (as the replay app found, vita/CMakeLists.txt).
     target_compile_options(runtime PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(gk PRIVATE -Wl,--gc-sections)
+    if(OG_VITA_RENDERER)
+        # vitaGL's copies to address 0 are skipped and logged (game/vita/vita_display.cpp)
+        target_link_options(gk PRIVATE -Wl,--wrap=sceClibMemcpy -Wl,--wrap=sceDmacMemcpy)
+    endif()
     # Extended memory mode (ATTRIBUTE2 = 12): GOAL memory and two levels need more than the 256 MB
     # of a normal app (docs/vita/ROADMAP.md)
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")

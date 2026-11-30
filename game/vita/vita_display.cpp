@@ -119,6 +119,62 @@ void log_gl_memory(const char* when) {
 
 }  // namespace vita
 
+// vita/patches/vitagl-alloc-failures.patch: an allocation vitaGL couldn't make. Stage 0: the first
+// try failed, and vitaGL now waits for the GPU and collects garbage (up to a second each time);
+// stage 1: it gave up, and the buffer or texture is left without data.
+extern "C" void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) {
+  static int logged = 0;
+  if (logged >= 40) {
+    return;
+  }
+  logged++;
+  struct mallinfo mi = mallinfo();
+  lg::error(
+      "[vita] vitaGL couldn't allocate {} KB {} ({}); heap used {} MB of {} MB, main memory free {} MB",
+      (unsigned)(size / 1024), for_gpu ? "for the GPU" : "for the CPU",
+      stage ? "gave up" : "collecting garbage", (unsigned)(mi.uordblks / (1024 * 1024)),
+      (unsigned)(mi.arena / (1024 * 1024)), vita::free_main_memory() / (1024 * 1024));
+  if (stage) {
+    vita::log_gl_memory("failed allocation");
+  }
+}
+
+// vitaGL copies with sceClibMemcpy and sceDmacMemcpy (vgl_fast_memcpy, vgl_memcpy). A copy to
+// address 0 (an allocation that failed and wasn't checked) faults host side in Vita3K, with no word
+// on who made it. The link wraps both (game/CMakeLists.txt): such a copy is skipped and logged with
+// its caller, as an offset from og_vitagl_alloc_failed, which arm-vita-eabi-addr2line maps in game/gk.
+namespace {
+void null_copy(const char* fn, void* caller, const void* src, unsigned size) {
+  static int logged = 0;
+  if (logged < 20) {
+    logged++;
+    lg::error(
+        "[vita] {} to address 0 skipped: {} bytes from {}, called from "
+        "og_vitagl_alloc_failed{:+#x}",
+        fn, size, src, (intptr_t)caller - (intptr_t)(void*)&og_vitagl_alloc_failed);
+  }
+}
+}  // namespace
+
+extern "C" {
+void* __real_sceClibMemcpy(void* dst, const void* src, SceSize len);
+void* __real_sceDmacMemcpy(void* dst, const void* src, SceSize len);
+void* __wrap_sceClibMemcpy(void* dst, const void* src, SceSize len) {
+  if (!dst && len) {
+    null_copy("sceClibMemcpy", __builtin_return_address(0), src, len);
+    return dst;
+  }
+  return __real_sceClibMemcpy(dst, src, len);
+}
+void* __wrap_sceDmacMemcpy(void* dst, const void* src, SceSize len) {
+  if (!dst && len) {
+    null_copy("sceDmacMemcpy", __builtin_return_address(0), src, len);
+    return dst;
+  }
+  return __real_sceDmacMemcpy(dst, src, len);
+}
+}
+
 #ifdef OG_VITA_GL_TRACE
 // vitagl_compat.h's trace of what hands vitaGL memory
 void og_vita_gl_trace(const char* fmt, ...) {

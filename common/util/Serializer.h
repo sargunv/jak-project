@@ -52,6 +52,16 @@ class Serializer {
     memcpy(m_data, data, size);
   }
 
+#ifdef __vita__
+  struct Borrow {};
+  /*!
+   * Construct a serializer that reads from the given data in place, without a copy (the Vita's
+   * loader: a level's decompressed fr3 is ~40 MB). The data must outlive the serializer.
+   */
+  Serializer(const u8* data, size_t size, Borrow)
+      : m_data(const_cast<u8*>(data)), m_size(size), m_writing(false), m_owned(false) {}
+#endif
+
   // don't allow copying, assigning, or move constructing.
   Serializer(const Serializer& other) = delete;
   Serializer& operator=(const Serializer& other) = delete;
@@ -67,6 +77,9 @@ class Serializer {
     m_size = other.m_size;
     m_offset = other.m_offset;
     m_writing = other.m_writing;
+#ifdef __vita__
+    m_owned = other.m_owned;
+#endif
 
     other.m_data = nullptr;
     other.m_size = 0;
@@ -74,7 +87,15 @@ class Serializer {
     return *this;
   }
 
+#ifdef __vita__
+  ~Serializer() {
+    if (m_owned) {
+      free(m_data);
+    }
+  }
+#else
   ~Serializer() { free(m_data); }
+#endif
 
   /*!
    * Save or load the thing pointed to by ptr.
@@ -230,4 +251,7 @@ class Serializer {
   size_t m_size = 0;
   size_t m_offset = 0;
   bool m_writing = false;
+#ifdef __vita__
+  bool m_owned = true;
+#endif
 };

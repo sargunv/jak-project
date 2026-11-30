@@ -288,18 +288,27 @@ void Loader::loader_thread() {
       auto decomp_data = compression::decompress_zstd(data.data(), data.size());
       double decomp_time = decomp_timer.getSeconds();
       prof().end_event();
+#ifdef __vita__
+      // The Vita's peak: the level, deserialized, next to its decompressed file (~40 MB each for
+      // beach): not also the compressed file and a copy of the decompressed one, which made the
+      // copy's allocation fail while Sandover and beach were loaded
+      std::vector<u8>().swap(data);
+#endif
 
       // Read back into the tfrag3::Level structure
       prof().begin_event("deserialize");
       Timer import_timer;
       auto result = std::make_unique<tfrag3::Level>();
+#ifdef __vita__
+      Serializer ser(decomp_data.data(), decomp_data.size(), Serializer::Borrow{});
+#else
       Serializer ser(decomp_data.data(), decomp_data.size());
+#endif
       result->serialize(ser);
       double import_time = import_timer.getSeconds();
       prof().end_event();
 #ifdef __vita__
       // the file is read: free it before unpacking, which needs as much memory again
-      std::vector<u8>().swap(data);
       std::vector<u8>().swap(decomp_data);
       // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
       // others are two thirds of its vertices. Changing the setting needs the level loaded again.
