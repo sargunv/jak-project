@@ -1,0 +1,30 @@
+#pragma once
+
+/*!
+ * @file vita_display.h
+ * The PS Vita's screen for the renderer: vitaGL's setup, its memory pools, and buffer swaps.
+ * game/graphics/pipelines/opengl.cpp calls these on __vita__ instead of SDL's OpenGL context.
+ */
+
+#include <cstddef>
+
+namespace vita {
+
+constexpr int kScreenWidth = 960;
+constexpr int kScreenHeight = 544;
+
+//! Starts vitaGL on the calling thread (the main thread, which draws). False if it failed.
+bool init_gl();
+
+//! Shows the frame drawn since the last swap.
+void swap_buffers();
+
+//! Frame pacing: with vsync, a swap waits for the 60 Hz screen's vertical blank, every
+//! 60 / target_fps of them (2 at 30 fps), so the frame rate is steady without a CPU timer. Without
+//! vsync, swaps don't wait.
+void set_frame_pacing(bool vsync, int target_fps);
+
+//! Logs what vitaGL's memory pools and the newlib heap have left.
+void log_gl_memory(const char* when);
+
+}  // namespace vita

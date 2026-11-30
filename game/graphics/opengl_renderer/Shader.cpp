@@ -10,14 +10,24 @@
 #include "game/graphics/opengl_renderer/vita_glsl.h"
 #endif
 
+namespace {
+// A shader file. The Vita's are in the VPK, at the same path as in the repository.
+std::string shader_path(const std::string& name) {
+#ifdef __vita__
+  return std::string("app0:/") + Shader::shader_folder + name;
+#else
+  return file_util::get_file_path({Shader::shader_folder, name});
+#endif
+}
+}  // namespace
+
 std::string shader_source_for_context(const std::string& source) {
 #ifdef OG_GLES
   constexpr const char* prelude_name = "prelude_gles.glsl";
 #else
   constexpr const char* prelude_name = "prelude_desktop.glsl";
 #endif
-  static const std::string prelude =
-      file_util::read_text_file(file_util::get_file_path({Shader::shader_folder, prelude_name}));
+  static const std::string prelude = file_util::read_text_file(shader_path(prelude_name));
 
   // OpenGL ES requires #version on the first line, so the prelude goes first and the shader's own
   // #version line becomes empty. #line keeps compile errors on the shader file's line numbers.
@@ -34,10 +44,8 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
   const std::string scissor_adjust = "512.0 / " + scissor_height;
 
   // read the shader source
-  auto vert_src =
-      file_util::read_text_file(file_util::get_file_path({shader_folder, shader_name + ".vert"}));
-  auto frag_src =
-      file_util::read_text_file(file_util::get_file_path({shader_folder, shader_name + ".frag"}));
+  auto vert_src = file_util::read_text_file(shader_path(shader_name + ".vert"));
+  auto frag_src = file_util::read_text_file(shader_path(shader_name + ".frag"));
 
   vert_src = std::regex_replace(vert_src, std::regex("HEIGHT_SCALE"), height_scale);
   vert_src = std::regex_replace(vert_src, std::regex("SCISSOR_HEIGHT"), scissor_height);
@@ -46,8 +54,8 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
 
 #ifdef __vita__
   // vitaGL reads GLSL ES 1.00 style declarations (vita_glsl.h). It binds attributes by name.
-  static const std::string vita_prelude = file_util::read_text_file(
-      file_util::get_file_path({Shader::shader_folder, "prelude_vita.glsl"}));
+  static const std::string vita_prelude =
+      file_util::read_text_file(shader_path("prelude_vita.glsl"));
   auto vita_vert = vita_shader_source(vita_prelude, vert_src, true);
   vert_src = vita_vert.source;
   frag_src = vita_shader_source(vita_prelude, frag_src, false).source;
@@ -96,18 +104,23 @@ Shader::Shader(const std::string& shader_name, GameVersion version) : m_name(sha
 #endif
   glLinkProgram(m_program);
 
+  glGetProgramiv(m_program, GL_LINK_STATUS, &compile_ok);
 #ifdef __vita__
-  // vitaGL compiles at link time (VGL_MODE_POSTPONED) and keeps libshacccg's messages per shader
+  // vitaGL compiles at link time (VGL_MODE_POSTPONED) and keeps libshacccg's messages per shader:
+  // warnings when it linked
   for (GLuint shader : {m_vert_shader, m_frag_shader}) {
     GLsizei log_len = 0;
     glGetShaderInfoLog(shader, len, &log_len, err);
     if (log_len > 0) {
-      lg::error("Shader {} ({}):\n{}", shader_name, shader == m_vert_shader ? "vertex" : "fragment",
-                err);
+      const char* stage = shader == m_vert_shader ? "vertex" : "fragment";
+      if (compile_ok) {
+        lg::debug("Shader {} ({}):\n{}", shader_name, stage, err);
+      } else {
+        lg::error("Shader {} ({}):\n{}", shader_name, stage, err);
+      }
     }
   }
 #endif
-  glGetProgramiv(m_program, GL_LINK_STATUS, &compile_ok);
   if (!compile_ok) {
     glGetProgramInfoLog(m_program, len, nullptr, err);
     lg::error("Failed to link shader {}:\n{}", shader_name.c_str(), err);

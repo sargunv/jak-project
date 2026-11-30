@@ -42,9 +42,11 @@
 #include "third-party/SDL/include/SDL3/SDL_hints.h"
 #include "third-party/SDL/include/SDL3/SDL_version.h"
 #include "third-party/imgui/imgui.h"
+#ifndef __vita__
 #include "third-party/imgui/imgui_freetype.h"
 #include "third-party/imgui/imgui_impl_opengl3.h"
 #include "third-party/imgui/imgui_impl_sdl3.h"
+#endif
 #include "third-party/imgui/imgui_style.h"
 #define STBI_WINDOWS_UTF8
 #include "common/util/dialogs.h"
@@ -55,9 +57,14 @@
 #ifdef __ANDROID__
 #include "game/android/activity.h"
 #endif
+#ifdef __vita__
+#include "game/vita/vita_display.h"
+#endif
 
 // The OpenGL version the renderer needs, for error messages
-#ifdef OG_GLES
+#if defined(__vita__)
+#define REQUIRED_GL "vitaGL"
+#elif defined(OG_GLES)
 #define REQUIRED_GL "OpenGL ES 3.2"
 #else
 #define REQUIRED_GL "OpenGL 4.3"
@@ -178,6 +185,7 @@ static void gl_exit() {
   gl_inited = false;
 }
 
+#ifndef __vita__
 static void init_imgui(SDL_Window* window,
                        SDL_GLContext gl_context,
                        const std::string& glsl_version) {
@@ -212,6 +220,7 @@ static void init_imgui(SDL_Window* window,
   // set up the renderer
   ImGui_ImplOpenGL3_Init(glsl_version.c_str());
 }
+#endif
 
 static std::shared_ptr<GfxDisplay> gl_make_display(int width,
                                                    int height,
@@ -219,6 +228,34 @@ static std::shared_ptr<GfxDisplay> gl_make_display(int width,
                                                    GfxGlobalSettings& /*settings*/,
                                                    GameVersion game_version,
                                                    bool is_main) {
+#ifdef __vita__
+  // vitaGL draws to the screen itself. The SDL window, without OpenGL, is for the display and input
+  // managers (SDL's Vita video driver has no OpenGL).
+  SDL_Window* window =
+      SDL_CreateWindow(title, vita::kScreenWidth, vita::kScreenHeight, SDL_WINDOW_FULLSCREEN);
+  if (!window) {
+    sdl_util::log_error("gl_make_display failed - Could not create display window");
+    return NULL;
+  }
+  if (!gl_inited) {
+    if (!vita::init_gl()) {
+      return NULL;
+    }
+    {
+      auto p = scoped_prof("startup::sdl::gfx_data_init");
+      g_gfx_data = std::make_unique<GraphicsData>(game_version);
+    }
+    gl_inited = true;
+    vita::log_gl_memory("renderer created");
+  }
+  auto display = std::make_shared<GLDisplay>(window, nullptr, is_main);
+  display->set_imgui_visible(false);
+  // stray ImGui calls find a context, though the Vita draws no debug windows
+  ImGui::CreateContext();
+  ImGui::GetIO().IniFilename = nullptr;
+  ImGui::GetIO().LogFilename = nullptr;
+  return std::static_pointer_cast<GfxDisplay>(display);
+#else
   // Setup the window
   prof().instant_event("ROOT");
   prof().begin_event("startup::sdl::create_window");
@@ -350,6 +387,7 @@ static std::shared_ptr<GfxDisplay> gl_make_display(int width,
   }
 
   return std::static_pointer_cast<GfxDisplay>(display);
+#endif
 }
 
 #ifdef __ANDROID__
@@ -410,6 +448,10 @@ GLDisplay::GLDisplay(SDL_Window* window, SDL_GLContext gl_context, bool is_main)
 }
 
 void GLDisplay::init_splash() {
+#ifdef __vita__
+  // no splash screen: its shaders aren't written for vitaGL
+  return;
+#endif
   if (m_splash_program)
     return;
   if (!Gfx::g_splash.ready.load())
@@ -515,11 +557,15 @@ GLDisplay::~GLDisplay() {
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.LogFilename = nullptr;
+#ifndef __vita__
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
+#endif
   ImGui::DestroyContext();
   // Cleanup SDL
+#ifndef __vita__
   SDL_GL_DestroyContext(m_gl_context);
+#endif
   SDL_DestroyWindow(m_window);
   // cleanup SDL related sub-systems before we quit SDL
   if (m_display_manager) {
@@ -679,13 +725,31 @@ void render_game_frame(int game_width,
     options.pmode_alp_register = g_gfx_data->pmode_alp;
 
     GLint msaa_max;
+#ifdef __vita__
+    msaa_max = 1;  // vitaGL's framebuffers have no MSAA (vitagl_compat.h)
+#else
     glGetIntegerv(GL_MAX_SAMPLES, &msaa_max);
+#endif
     if (options.msaa_samples > msaa_max) {
       options.msaa_samples = msaa_max;
     }
 
     options.ee_main_memory = g_ee_main_mem;
     options.offset_of_s7 = offset_of_s7();
+#ifdef __vita__
+    {
+      // the sizes the game asks for, when they change
+      static int last[4] = {-1, -1, -1, -1};
+      int now[4] = {options.game_res_w, options.game_res_h, options.draw_region_width,
+                    options.draw_region_height};
+      if (!std::equal(now, now + 4, last)) {
+        std::copy(now, now + 4, last);
+        lg::info("[vita] frame {}: game resolution {}x{}, draw region {}x{}, screen {}x{}",
+                 g_gfx_data->frame_idx_of_input_data, now[0], now[1], now[2], now[3],
+                 options.window_framebuffer_width, options.window_framebuffer_height);
+      }
+    }
+#endif
 
     std::unique_ptr<FrameCaptureRecorder> recorder;
     FrameCapture capture;
@@ -750,12 +814,14 @@ void GLDisplay::process_sdl_events() {
       auto p = scoped_prof("sdl-display-manager");
       m_display_manager->process_sdl_event(evt);
     }
+#ifndef __vita__
     if (!m_should_quit) {
       {
         auto p = scoped_prof("imgui-sdl-process");
         ImGui_ImplSDL3_ProcessEvent(&evt);
       }
     }
+#endif
     {
       auto p = scoped_prof("sdl-input-monitor-process-event");
       m_input_manager->process_sdl_event(evt);
@@ -774,6 +840,10 @@ void GLDisplay::render() {
   // approach). Binding handling is still taken care of by the event code though.
   {
     auto p = scoped_prof("sdl-input-monitor-poll-for-kb-mouse");
+#ifdef __vita__
+    m_input_manager->poll_keyboard_data();
+    m_input_manager->poll_mouse_data();
+#else
     ImGuiIO& io = ImGui::GetIO();
     if (io.WantCaptureKeyboard) {
       m_input_manager->clear_keyboard_actions();
@@ -785,6 +855,7 @@ void GLDisplay::render() {
     } else {
       m_input_manager->poll_mouse_data();
     }
+#endif
     m_input_manager->finish_polling();
   }
   // Now process SDL Events
@@ -800,6 +871,10 @@ void GLDisplay::render() {
     m_input_manager->process_ee_events();
   }
 
+#ifdef __vita__
+  // the screen vitaGL draws to
+  int fbuf_w = vita::kScreenWidth, fbuf_h = vita::kScreenHeight;
+#else
   // imgui start of frame
   {
     auto p = scoped_prof("imgui-new-frame");
@@ -811,6 +886,7 @@ void GLDisplay::render() {
   // framebuffer size
   int fbuf_w, fbuf_h;
   SDL_GetWindowSizeInPixels(m_window, &fbuf_w, &fbuf_h);
+#endif
 
   // render game!
   g_gfx_data->debug_gui.master_enable = is_imgui_visible();
@@ -849,6 +925,7 @@ void GLDisplay::render() {
     }
   }
 
+#ifndef __vita__
   // render debug
   if (is_imgui_visible()) {
     auto p = scoped_prof("debug-gui");
@@ -859,13 +936,20 @@ void GLDisplay::render() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
   }
+#endif
 
   // actual vsync
   g_gfx_data->debug_gui.finish_frame();
 #ifdef __ANDROID__
   android_set_frame_rate(Gfx::g_global_settings.target_fps);
 #endif
+#ifdef __vita__
+  // the display waits for vertical blanks instead of a CPU timer, when vsync is on
+  vita::set_frame_pacing(Gfx::g_global_settings.vsync, Gfx::g_global_settings.target_fps);
+  if (Gfx::g_global_settings.framelimiter && !Gfx::g_global_settings.vsync) {
+#else
   if (Gfx::g_global_settings.framelimiter) {
+#endif
     auto p = scoped_prof("frame-limiter");
     g_gfx_data->frame_limiter.run(
         Gfx::g_global_settings.target_fps, Gfx::g_global_settings.experimental_accurate_lag,
@@ -874,7 +958,11 @@ void GLDisplay::render() {
 
   {
     auto p = scoped_prof("swap-buffers");
+#ifdef __vita__
+    vita::swap_buffers();
+#else
     SDL_GL_SwapWindow(m_window);
+#endif
   }
 
   // actually wait for vsync
@@ -887,7 +975,9 @@ void GLDisplay::render() {
     Gfx::g_global_settings.old_vsync = Gfx::g_global_settings.vsync;
     // NOTE - -1 can be used for adaptive vsync, maybe useful for Jak 2+?
     // https://wiki.libsdl.org/SDL3/SDL_GL_SetSwapInterval
+#ifndef __vita__
     SDL_GL_SetSwapInterval(Gfx::g_global_settings.vsync);
+#endif
   }
 
   // Start timing for the next frame.

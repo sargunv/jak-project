@@ -396,16 +396,36 @@ add_subdirectory(sound)
 
 # we build the runtime as a static library.
 if(VITA)
-    # No display yet: the renderer (OpenGL, ImGui debug windows) is left out, and the game runs
-    # as with --no-display (docs/vita/README.md)
-    list(FILTER RUNTIME_SOURCE EXCLUDE REGEX "^graphics/(opengl_renderer|pipelines)/|^graphics/gfx_test.cpp$|^tools/")
-    add_library(runtime STATIC ${RUNTIME_SOURCE}
-        vita/vita_commands.cpp
-        vita/vita_kernel.cpp
-        vita/vita_mips2c.cpp
-        vita/vita_platform.cpp
-        vita/vita_stubs.cpp)
-    target_compile_definitions(runtime PUBLIC OG_VITA_NO_RENDERER)
+    # The renderer draws with vitaGL (vita/vitagl.cmake, docs/vita/README.md). Without it
+    # (OG_VITA_RENDERER=OFF) the game runs as with --no-display.
+    option(OG_VITA_RENDERER "Vita: build the renderer, on vitaGL" ON)
+    if(OG_VITA_RENDERER)
+        list(FILTER RUNTIME_SOURCE EXCLUDE REGEX "^graphics/gfx_test.cpp$")
+        add_library(runtime STATIC ${RUNTIME_SOURCE}
+            graphics/vitagl_compat.cpp
+            graphics/opengl_renderer/vita_glsl.cpp
+            vita/vita_commands.cpp
+            vita/vita_display.cpp
+            vita/vita_kernel.cpp
+            vita/vita_mips2c.cpp
+            vita/vita_platform.cpp
+            vita/vita_stubs.cpp)
+        include(${PROJECT_SOURCE_DIR}/vita/vitagl.cmake)
+        add_dependencies(runtime og_vitagl_build)
+        option(OG_VITA_GL_TRACE "Vita: log texture and buffer uploads and draws (vitagl_compat.h)" OFF)
+        if(OG_VITA_GL_TRACE)
+            target_compile_definitions(runtime PUBLIC OG_VITA_GL_TRACE)
+        endif()
+    else()
+        list(FILTER RUNTIME_SOURCE EXCLUDE REGEX "^graphics/(opengl_renderer|pipelines)/|^graphics/gfx_test.cpp$|^tools/")
+        add_library(runtime STATIC ${RUNTIME_SOURCE}
+            vita/vita_commands.cpp
+            vita/vita_kernel.cpp
+            vita/vita_mips2c.cpp
+            vita/vita_platform.cpp
+            vita/vita_stubs.cpp)
+        target_compile_definitions(runtime PUBLIC OG_VITA_NO_RENDERER)
+    endif()
 elseif(ANDROID)
     # Android only has OpenGL ES
     add_library(runtime STATIC ${RUNTIME_SOURCE} android/activity.cpp
@@ -417,6 +437,10 @@ endif()
 
 if(VITA)
     target_link_libraries(runtime common fmt SDL3::SDL3 discord-rpc sound stb_image libco)
+    if(OG_VITA_RENDERER)
+        # ImGui's core, without its SDL and OpenGL backends (the Vita draws no debug windows)
+        target_link_libraries(runtime imgui ${OG_VITAGL_LIBS})
+    endif()
 else()
 target_link_libraries(runtime common fmt SDL3::SDL3 imgui discord-rpc sound stb_image libco)
 endif()
@@ -466,9 +490,20 @@ if(VITA)
     # of a normal app (docs/vita/ROADMAP.md)
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
     vita_create_self(eboot.bin gk UNSAFE)
+    # the renderer's shaders, at their path in the repository (Shader.cpp reads them from app0:)
+    set(OG_VITA_VPK_FILES "")
+    if(OG_VITA_RENDERER)
+        file(GLOB og_shader_files RELATIVE "${PROJECT_SOURCE_DIR}"
+            "${PROJECT_SOURCE_DIR}/game/graphics/opengl_renderer/shaders/*")
+        list(APPEND OG_VITA_VPK_FILES FILE)
+        foreach(f ${og_shader_files})
+            list(APPEND OG_VITA_VPK_FILES "${PROJECT_SOURCE_DIR}/${f}" "${f}")
+        endforeach()
+    endif()
     vita_create_vpk(opengoal.vpk OGVT00010 eboot.bin
         VERSION 00.01
-        NAME "OpenGOAL")
+        NAME "OpenGOAL"
+        ${OG_VITA_VPK_FILES})
 elseif(ANDROID)
     # SDLActivity loads libmain.so and calls its main()
     add_library(gk SHARED main.cpp android/logcat.cpp)

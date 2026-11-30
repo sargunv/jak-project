@@ -71,7 +71,19 @@ int main(int argc, char** argv) {
   std::string unpack_hashes;
   app.add_option("--unpack-hashes", unpack_hashes,
                  "Print hashes of an fr3 file's unpacked background trees and exit");
+  std::vector<std::string> memory;
+  app.add_option("--memory", memory,
+                 "Print what fr3 files hold once loaded and unpacked, by kind, and exit");
   CLI11_PARSE(app, argc, argv);
+  if (!memory.empty()) {
+    for (auto& path : memory) {
+      printf("%s\n", path.c_str());
+      for (auto& line : fr3_memory_report(path)) {
+        printf("  %s\n", line.c_str());
+      }
+    }
+    return 0;
+  }
   if (!unpack_hashes.empty()) {
     for (auto& line : fr3_unpack_hashes(unpack_hashes)) {
       printf("%s\n", line.c_str());

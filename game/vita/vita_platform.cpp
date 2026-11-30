@@ -16,6 +16,7 @@
 
 #include "common/log/log.h"
 
+#include "game/vita/vita_commands.h"
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
@@ -24,7 +25,13 @@
 // mode (ATTRIBUTE2 = 12 in param.sfo, 365 MB in Vita3K): GOAL memory is its own block, and the
 // rest of the C++ runtime (IOP memory, sound banks, file buffers) comes from this heap.
 extern "C" {
+#ifdef OG_VITA_NO_RENDERER
 int _newlib_heap_size_user = 160 * 1024 * 1024;
+#else
+// and the renderer: its CPU side, the levels, and what doesn't fit in vitaGL's pools
+// (game/vita/vita_display.cpp). GOAL memory is 64 MB on the Vita (common/goal_constants.h).
+int _newlib_heap_size_user = 256 * 1024 * 1024;
+#endif
 // std::thread's default stack: the EE thread runs the C++ kernel, and the IOP and sound threads
 // are deep C++ too. GOAL code itself runs on stacks in GOAL memory.
 unsigned int _pthread_stack_default_user = 1024 * 1024;
@@ -139,12 +146,30 @@ void start_watchdog() {
               (long long)ms, (unsigned long long)(sceKernelGetProcessTimeWide() / 1000),
               (unsigned)(mi.uordblks >> 20), (unsigned)(mi.arena >> 20));
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
+      console("[vita]   EE: %s", vita_commands::status().c_str());
     }
   });
   t.detach();
 }
 
 std::vector<char*> runtime_args(int argc, char** argv) {
+  // env.txt: NAME=VALUE lines, the environment a desktop run would have (a Vita app gets none),
+  // such as OG_FRAME_CAPTURE_FRAMES and OG_SCREENSHOT_DIR for frame captures
+  if (FILE* f = fopen((std::string(data_dir()) + "/env.txt").c_str(), "rb")) {
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+      std::string l(line);
+      while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) {
+        l.pop_back();
+      }
+      auto eq = l.find('=');
+      if (eq != std::string::npos && eq > 0) {
+        setenv(l.substr(0, eq).c_str(), l.substr(eq + 1).c_str(), 1);
+        console("[vita] env.txt: %s", l.c_str());
+      }
+    }
+    fclose(f);
+  }
   static std::vector<std::string> args;
   args.clear();
   args.push_back(argc > 0 && argv[0] ? argv[0] : "gk");
@@ -173,10 +198,13 @@ std::vector<char*> runtime_args(int argc, char** argv) {
     }
   } else {
     std::string data = data_dir();
+#ifdef OG_VITA_NO_RENDERER
+    args.push_back("--no-display");
+#endif
     for (const std::string& a :
-         {std::string("--no-display"), std::string("--disable-ansi"), std::string("-g"),
-          std::string("jak1"), std::string("--proj-path"), data, std::string("--config-path"),
-          data + "/user", std::string("--"), std::string("-boot"), std::string("-fakeiso")}) {
+         {std::string("--disable-ansi"), std::string("-g"), std::string("jak1"),
+          std::string("--proj-path"), data, std::string("--config-path"), data + "/user",
+          std::string("--"), std::string("-boot"), std::string("-fakeiso")}) {
       args.push_back(a);
     }
   }

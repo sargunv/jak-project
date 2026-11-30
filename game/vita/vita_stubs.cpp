@@ -18,8 +18,10 @@ void flockfile(FILE*) {}
 void funlockfile(FILE*) {}
 }
 
+#ifdef OG_VITA_NO_RENDERER
 // Merc2.cpp (renderer) owns this; Jak 2 and 3's blend shape code locks it
 std::mutex g_merc_data_mutex;
+#endif
 
 namespace REPL {
 // Jak 2 and 3 boot with the REPL user's name (repl_wrapper.cpp, left out)
@@ -28,7 +30,9 @@ std::string find_repl_username() {
 }
 }  // namespace REPL
 
-// filter_menu.cpp (ImGui, left out) has these; the settings file saves the filters
+#ifdef OG_VITA_NO_RENDERER
+// filter_menu.cpp (ImGui, left out without the renderer) has these; the settings file saves the
+// filters
 void to_json(json& j, const DebugTextFilter& obj) {
   j = json{{"content", obj.content}, {"type", obj.type}};
 }
@@ -37,3 +41,4 @@ void from_json(const json& j, DebugTextFilter& obj) {
   j.at("content").get_to(obj.content);
   j.at("type").get_to(obj.type);
 }
+#endif

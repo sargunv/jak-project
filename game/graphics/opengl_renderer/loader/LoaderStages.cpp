@@ -1,5 +1,8 @@
 #include "LoaderStages.h"
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "Loader.h"
 
 #include "common/global_profiler/GlobalProfiler.h"
@@ -9,14 +12,71 @@ constexpr float LOAD_BUDGET = 4.5f;
 /*!
  * Upload a texture to the GPU, and give it to the pool.
  */
+#ifdef __vita__
+namespace {
+/*!
+ * The PS Vita's level textures are DXT5, with their mipmaps: a quarter of the video memory of
+ * RGBA8 (docs/vita/ROADMAP.md, "Memory"). vitaGL compresses each level as it's given (stb_dxt);
+ * it can't make mipmaps of a compressed texture, so they're made here with a 2x2 box filter, as
+ * glGenerateMipmap does.
+ */
+void upload_dxt5_with_mips(const tfrag3::Texture& tex) {
+  int w = tex.w, h = tex.h;
+  std::vector<u32> level(tex.data.begin(), tex.data.end());
+  std::vector<u32> next;
+  for (int mip = 0;; mip++) {
+    glTexImage2D(GL_TEXTURE_2D, mip, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, w, h, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, level.data());
+    if (w == 1 && h == 1) {
+      break;
+    }
+    const int nw = std::max(1, w / 2), nh = std::max(1, h / 2);
+    next.resize((size_t)nw * nh);
+    for (int y = 0; y < nh; y++) {
+      for (int x = 0; x < nw; x++) {
+        const int x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1);
+        const int y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
+        const u32 t[4] = {level[y0 * w + x0], level[y0 * w + x1], level[y1 * w + x0],
+                          level[y1 * w + x1]};
+        u32 out = 0;
+        for (int c = 0; c < 32; c += 8) {
+          u32 sum = 0;
+          for (u32 texel : t) {
+            sum += (texel >> c) & 0xff;
+          }
+          out |= ((sum + 2) / 4) << c;
+        }
+        next[y * nw + x] = out;
+      }
+    }
+    level.swap(next);
+    w = nw;
+    h = nh;
+  }
+}
+}  // namespace
+#endif
+
 u64 add_texture(TexturePool& pool, const tfrag3::Texture& tex, bool is_common) {
   GLuint gl_tex;
   glActiveTexture(GL_TEXTURE0);
   glGenTextures(1, &gl_tex);
   glBindTexture(GL_TEXTURE_2D, gl_tex);
+#ifdef __vita__
+  // OG_VITA_DXT=0: RGBA8, as on the desktop
+  static const bool dxt = !getenv("OG_VITA_DXT") || getenv("OG_VITA_DXT")[0] != '0';
+  if (dxt) {
+    upload_dxt5_with_mips(tex);
+  } else {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex.w, tex.h, 0, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV,
+                 tex.data.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+  }
+#else
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex.w, tex.h, 0, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV,
                tex.data.data());
   glGenerateMipmap(GL_TEXTURE_2D);
+#endif
   float aniso = 0.0f;
   glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &aniso);
   glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, aniso);
@@ -275,6 +335,44 @@ class TieLoadStage : public LoaderStage {
       return true;
     }
 
+#ifdef __vita__
+    // The Vita has no memory to unpack every tree at once (Loader.cpp leaves tie trees packed):
+    // one tree per call is unpacked, uploaded whole and dropped from main memory, but for its
+    // indices, which Tie3 reads.
+    if (!m_opengl_created) {
+      auto evt = scoped_prof("tie-unpack-upload");
+      auto& trees = data.lev_data->level->tie_trees;
+      while (m_next_geo < tfrag3::TIE_GEOS && m_next_tree >= trees[m_next_geo].size()) {
+        m_next_geo++;
+        m_next_tree = 0;
+      }
+      if (m_next_geo < tfrag3::TIE_GEOS) {
+        auto& in_tree = trees[m_next_geo][m_next_tree];
+        in_tree.unpack();
+        LevelData::TieOpenGL& tree_out = data.lev_data->tie_data[m_next_geo].emplace_back();
+        glGenBuffers(1, &tree_out.vertex_buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, tree_out.vertex_buffer);
+        glBufferData(GL_ARRAY_BUFFER,
+                     in_tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex),
+                     in_tree.unpacked.vertices.data(), GL_STATIC_DRAW);
+        glGenBuffers(1, &tree_out.index_buffer);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree_out.index_buffer);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, in_tree.unpacked.indices.size() * sizeof(u32),
+                     in_tree.unpacked.indices.data(), GL_STATIC_DRAW);
+        std::vector<tfrag3::PreloadedVertex>().swap(in_tree.unpacked.vertices);
+        in_tree.packed_vertices = {};
+        m_next_tree++;
+        return false;
+      }
+      m_opengl_created = true;
+      m_verts_done = true;
+      m_indices_done = true;
+      m_next_geo = 0;
+      m_next_tree = 0;
+      m_next_vert = 0;
+    }
+#endif
+
     if (!m_opengl_created) {
       auto evt = scoped_prof("tie-opengl-create");
       for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
@@ -409,6 +507,12 @@ class TieLoadStage : public LoaderStage {
         return false;
       }
     }
+
+#ifdef __vita__
+    // the indices went up with the vertices
+    m_done = true;
+    return true;
+#endif
 
     if (!m_indices_done) {
       auto evt = scoped_prof("tie-ind");

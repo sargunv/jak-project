@@ -106,8 +106,15 @@ constexpr u32 GOAL_RELOC_METHOD = 7;     // method ID of GOAL relocate
 constexpr u32 GOAL_MEMUSAGE_METHOD = 8;  // method ID of GOAL mem-usage
 
 constexpr int EE_MAIN_MEM_LOW_PROTECT = 512 * 1024;
+#ifdef __vita__
+// The PS Vita commits all of it, and Jak 1 without -debug uses the global heap (up to 0x3eb82e0)
+// and the kernel stack at the top: 64 MB leaves room for the renderer (docs/vita/ROADMAP.md).
+// There's no debug heap (DEBUG_HEAP_START is past it). Jak 2 and 3 need another look.
+constexpr int EE_MAIN_MEM_SIZE = 64 * (1 << 20);
+#else
 constexpr int EE_MAIN_MEM_SIZE = 128 * (1 << 20);  // 128 MB, same as PS2 TOOL
-constexpr u64 EE_MAIN_MEM_MAP = 0x2123000000;      // intentionally > 32-bit to catch pointer bugs
+#endif
+constexpr u64 EE_MAIN_MEM_MAP = 0x2123000000;  // intentionally > 32-bit to catch pointer bugs
 
 // when true, attempt to map the EE memory in the low 2 GB of RAM
 // this allows us to use EE pointers as real pointers.  However, this might not always work,

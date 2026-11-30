@@ -69,3 +69,23 @@ void operator delete(void* p, std::size_t) noexcept {
   std::free(p);
 }
 #endif
+
+// The loader's memory log (game/vita/vita_display.cpp in the game runtime)
+#include <malloc.h>
+
+#include "../common/log.h"
+#include "game/graphics/gl.h"
+namespace vita {
+void log_gl_memory(const char* when) {
+  size_t static_buffers, stream_buffers, textures, video, heap, pools;
+  og_vita_gl_memory(&static_buffers, &stream_buffers, &textures);
+  og_vita_gl_buffer_places(&video, &heap, &pools);
+  constexpr size_t MB = 1024 * 1024;
+  vita_log::log(
+      "memory (%s): heap used %u MB; vitaGL holds %u MB static buffers, %u MB stream "
+      "buffers (%u MB in video memory, %u MB in the heap), %u MB textures",
+      when, (unsigned)(mallinfo().uordblks / MB), (unsigned)(static_buffers / MB),
+      (unsigned)(stream_buffers / MB), (unsigned)(video / MB), (unsigned)(heap / MB),
+      (unsigned)(textures / MB));
+}
+}  // namespace vita

@@ -3,13 +3,40 @@
 #include <ranges>
 
 #include "common/global_profiler/GlobalProfiler.h"
+#include "common/log/log.h"
 #include "common/util/FileUtil.h"
 #include "common/util/Timer.h"
 #include "common/util/compress.h"
 
+#include "game/graphics/gfx.h"
 #include "game/graphics/opengl_renderer/loader/LoaderStages.h"
+#ifdef __vita__
+#include "game/vita/vita_display.h"
+#endif
 
 #include "third-party/imgui/imgui.h"
+
+#ifdef __vita__
+namespace {
+/*!
+ * The PS Vita has no memory for a second copy of what the GPU has: once a level is uploaded, drop
+ * tfrag's vertices from main memory (tie's go as each tree is uploaded, LoaderStages.cpp). The
+ * renderers keep reading the indices, colors and draws (and tfrag's packed vertex count).
+ */
+void free_uploaded_vertices(tfrag3::Level& level) {
+  size_t freed = 0;
+  for (auto& trees : level.tfrag_trees) {
+    for (auto& tree : trees) {
+      freed += tree.unpacked.vertices.capacity() * sizeof(tfrag3::PreloadedVertex);
+      std::vector<tfrag3::PreloadedVertex>().swap(tree.unpacked.vertices);
+    }
+  }
+  lg::info("[vita] loader: {} uploaded, {:.1f} MB of vertices freed", level.level_name,
+           freed / (1024. * 1024.));
+  vita::log_gl_memory(level.level_name.c_str());
+}
+}  // namespace
+#endif
 
 Loader::Loader(const fs::path& base_path, int max_levels)
     : m_base_path(base_path), m_max_levels(max_levels) {
@@ -270,10 +297,29 @@ void Loader::loader_thread() {
       result->serialize(ser);
       double import_time = import_timer.getSeconds();
       prof().end_event();
+#ifdef __vita__
+      // the file is read: free it before unpacking, which needs as much memory again
+      std::vector<u8>().swap(data);
+      std::vector<u8>().swap(decomp_data);
+      // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
+      // others are two thirds of its vertices. Changing the setting needs the level loaded again.
+      for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
+        if (geo != Gfx::g_global_settings.lod_tie) {
+          result->tie_trees[geo].clear();
+        }
+      }
+      for (int geo = 0; geo < tfrag3::TFRAG_GEOS; geo++) {
+        if (geo != Gfx::g_global_settings.lod_tfrag) {
+          result->tfrag_trees[geo].clear();
+        }
+      }
+#endif
 
       // and finally "unpack", which creates the vertex data we'll upload to the GPU
 
       Timer unpack_timer;
+#ifndef __vita__
+      // (the Vita unpacks tie trees one at a time as it uploads them, LoaderStages.cpp)
       {
         auto p = scoped_prof("tie-unpack");
         for (auto& tie_tree : result->tie_trees) {
@@ -282,6 +328,7 @@ void Loader::loader_thread() {
           }
         }
       }
+#endif
 
       {
         auto p = scoped_prof("tfrag-unpack");
@@ -531,6 +578,9 @@ void Loader::update(TexturePool& texture_pool) {
 
       if (done) {
         auto evt = scoped_prof("finish-stages");
+#ifdef __vita__
+        free_uploaded_vertices(*lev->level);
+#endif
         lk.lock();
         m_loaded_tfrag3_levels[name] = std::move(lev);
         m_initializing_tfrag3_levels.erase(it);

@@ -426,10 +426,28 @@ std::vector<uint8_t> read_binary_file(const fs::path& path) {
   std::vector<uint8_t> data;
   data.resize(len);
 
+#ifdef __vita__
+  // In pieces through a small buffer: Vita3K crashed (host side) reading a whole level file
+  // straight into the heap
+  {
+    std::vector<uint8_t> chunk(256 * 1024);
+    size_t done = 0;
+    while (done < (size_t)len) {
+      const size_t n = std::min(chunk.size(), (size_t)len - done);
+      if (fread(chunk.data(), n, 1, fp) != 1) {
+        fclose(fp);
+        throw std::runtime_error("File " + path.string() + " cannot be read");
+      }
+      memcpy(data.data() + done, chunk.data(), n);
+      done += n;
+    }
+  }
+#else
   if (fread(data.data(), len, 1, fp) != 1) {
     fclose(fp);
     throw std::runtime_error("File " + path.string() + " cannot be read");
   }
+#endif
   fclose(fp);
 
   return data;

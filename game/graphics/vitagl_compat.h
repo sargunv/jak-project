@@ -94,6 +94,19 @@ constexpr int OG_VITA_TEXTURE20_UNIT = 15;
 #endif
 inline void og_glPrimitiveRestartIndex(GLuint) {}
 #define glPrimitiveRestartIndex og_glPrimitiveRestartIndex
+// and turning it on or off is a no-op (vitaGL would set GL_INVALID_ENUM)
+inline void og_glEnable(GLenum cap) {
+  if (cap != GL_PRIMITIVE_RESTART) {
+    glEnable(cap);
+  }
+}
+inline void og_glDisable(GLenum cap) {
+  if (cap != GL_PRIMITIVE_RESTART) {
+    glDisable(cap);
+  }
+}
+#define glEnable og_glEnable
+#define glDisable og_glDisable
 
 // Integer attributes: sce_gxm reads 8 and 16-bit integers into float inputs, which is what the
 // Vita's shaders take. They're read normalized, and the shaders scale them back (vita_glsl.cpp,
@@ -116,16 +129,21 @@ inline void og_glVertexAttribIPointer(GLuint index,
 #define glUniform1ui(location, v) glUniform1i(location, (GLint)(v))
 #define glUniform1uiv(location, count, v) glUniform1iv(location, count, (const GLint*)(v))
 
-// sce_gxm has no constant blend color. TODO: the PS2's fixed-alpha blends (DirectRenderer,
-// Generic2) need it in the shader.
+// sce_gxm has no constant blend color. Blends that use one (the PS2's fixed alpha in
+// DirectRenderer and Generic2, background_common's 0.5 blend) are drawn with the nearest factors
+// sce_gxm has (vitagl_compat.cpp): exact when the constant is 0 or 1, the usual fixed alpha
+// (0x80), otherwise the source's alpha. TODO: the shaders could output the constant as alpha.
 #ifndef GL_CONSTANT_COLOR
 #define GL_CONSTANT_COLOR 0x8001
 #define GL_ONE_MINUS_CONSTANT_COLOR 0x8002
 #define GL_CONSTANT_ALPHA 0x8003
 #define GL_ONE_MINUS_CONSTANT_ALPHA 0x8004
 #endif
-inline void og_glBlendColor(GLfloat, GLfloat, GLfloat, GLfloat) {}
-#define glBlendColor og_glBlendColor
+void og_vita_blend_color(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
+void og_vita_blend_func_separate(GLenum src_rgb, GLenum dst_rgb, GLenum src_a, GLenum dst_a);
+#define glBlendColor og_vita_blend_color
+#define glBlendFuncSeparate og_vita_blend_func_separate
+#define glBlendFunc(src, dst) og_vita_blend_func_separate(src, dst, src, dst)
 
 // One color attachment per framebuffer.
 inline void og_glDrawBuffers(GLsizei, const GLenum*) {}
@@ -238,6 +256,18 @@ void og_vita_gl_trace(const char* fmt, ...) __attribute__((format(printf, 1, 2))
 #define OG_VITA_TRACE(...)
 #endif
 
+// What the renderer has handed vitaGL (vitagl_compat.cpp), for the memory log: buffers by usage,
+// and textures' first levels (mipmaps add a third).
+void og_vita_gl_memory(size_t* static_buffers, size_t* stream_buffers, size_t* textures);
+// and where vitaGL put the buffers: video memory, newlib's heap (its fallback), its main memory
+// pools
+void og_vita_gl_buffer_places(size_t* video, size_t* heap, size_t* pools);
+void og_vita_count_texture(size_t bytes);
+void og_vita_delete_buffers(GLsizei n, const GLuint* buffers);
+void og_vita_delete_textures(GLsizei n, const GLuint* textures);
+#define glDeleteBuffers og_vita_delete_buffers
+#define glDeleteTextures og_vita_delete_textures
+
 // Render targets: 24-bit RGB ones become RGBA, which sce_gxm draws to everywhere and Vita3K's
 // Vulkan renderer handles on macOS (it crashes on RGB ones).
 inline void og_glTexImage2D(GLenum target,
@@ -254,6 +284,13 @@ inline void og_glTexImage2D(GLenum target,
   if (!pixels && format == GL_RGB) {
     internal_format = GL_RGBA;
     format = GL_RGBA;
+  }
+  if (level == 0) {
+    const size_t texels = (size_t)width * height;
+    og_vita_count_texture(internal_format == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT ? texels
+                          : internal_format == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+                              ? texels / 2
+                              : texels * og_vita_bytes_per_texel(format, type));
   }
   glTexImage2D(target, level, internal_format, width, height, border, format, type, pixels);
 }

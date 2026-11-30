@@ -1,5 +1,7 @@
 #include "OpenGLRenderer.h"
 
+#include <set>
+
 #include "common/goal_constants.h"
 #include "common/log/log.h"
 #include "common/util/FileUtil.h"
@@ -152,7 +154,13 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
   }
 
   m_merc2 = std::make_shared<Merc2>(m_render_state.shaders, anim_slot_array());
+#ifdef __vita__
+  // 150,000 vertices a bucket instead of 500,000: the desktop's size is 21 MB of main memory and
+  // as much in vitaGL's buffers
+  m_generic2 = std::make_shared<Generic2>(m_render_state.shaders, 150000);
+#else
   m_generic2 = std::make_shared<Generic2>(m_render_state.shaders);
+#endif
 
   // initialize all renderers
   auto p = scoped_prof("init-bucket-renderers");
@@ -1370,6 +1378,15 @@ void OpenGLRenderer::dispatch_buckets_jak1(DmaFollower dma,
   ASSERT(dma.current_tag_offset() == m_render_state.next_bucket);
   m_render_state.next_bucket += 16;
 
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} before the buckets", (unsigned)error);
+    }
+  }
+#endif
   // loop over the buckets!
   for (size_t bucket_id = 0; bucket_id < m_bucket_renderers.size(); bucket_id++) {
     auto& renderer = m_bucket_renderers[bucket_id];
@@ -1381,6 +1398,15 @@ void OpenGLRenderer::dispatch_buckets_jak1(DmaFollower dma,
       auto pp = scoped_prof("finish");
       glFinish();
     }
+#ifdef __vita__
+    // which renderer made an OpenGL error (vitaGL keeps the first until it's read), once each
+    if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+      static std::set<std::string> reported;
+      if (reported.insert(g_current_renderer).second) {
+        lg::error("[vita] OpenGL error 0x{:x} in {}", (unsigned)error, g_current_renderer);
+      }
+    }
+#endif
 
     // lg::info("Render: {} end", g_current_renderer);
     //  should have ended at the start of the next chain

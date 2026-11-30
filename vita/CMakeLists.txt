@@ -108,35 +108,8 @@ else()
   message(STATUS "bench: not built (run mise run vita:bench)")
 endif()
 
-# vitaGL for the renderer, built from source at the commit of the vitaGL package
-# (vita/tools/versions.sh), with uniform blocks for merc's bones, textureSize (direct_basic_textured)
-# and libshacccg's error messages in glGetShaderInfoLog. Not HAVE_SHADER_CACHE: its cache drops
-# what vitaGL knows of a shader's uniform blocks, so merc's bones break on the second run. The
-# other apps use the package.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/tools/versions.sh" og_vitagl_pins REGEX "^VITAGL_")
-foreach(line ${og_vitagl_pins})
-  if(line MATCHES "^(VITAGL_[A-Z_0-9]+)=(.*)$")
-    set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
-  endif()
-endforeach()
-string(REPLACE "$VITAGL_COMMIT" "${VITAGL_COMMIT}" VITAGL_SRC_URL "${VITAGL_SRC_URL}")
-include(ExternalProject)
-ExternalProject_Add(og_vitagl_build
-  URL "${VITAGL_SRC_URL}"
-  URL_HASH SHA256=${VITAGL_SRC_SHA256}
-  DOWNLOAD_EXTRACT_TIMESTAMP ON
-  # vita/patches/: keep a framebuffer's depth across render target switches
-  PATCH_COMMAND patch -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/patches/vitagl-fbo-depth-store.patch"
-  CONFIGURE_COMMAND ""
-  BUILD_IN_SOURCE ON
-  BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}"
-                make -j6 NO_DEBUG=1 HAVE_GLSL_UBOS=1 HAVE_GLSL_TEXTURE_SIZE=1 HAVE_SHARK_LOG=1
-  INSTALL_COMMAND ""
-  BUILD_BYPRODUCTS "<SOURCE_DIR>/libvitaGL.a")
-ExternalProject_Get_Property(og_vitagl_build SOURCE_DIR)
-add_library(og_vitagl STATIC IMPORTED)
-set_target_properties(og_vitagl PROPERTIES IMPORTED_LOCATION "${SOURCE_DIR}/libvitaGL.a")
-add_dependencies(og_vitagl og_vitagl_build)
+# vitaGL built from source, with the renderer's patches (og_vitagl, OG_VITAGL_LIBS)
+include(vitagl.cmake)
 
 # replay: draws a desktop frame capture with the renderer on vitaGL (OGVT00005), see
 # vita/replay/main.cpp. Builds the renderer and the parts of common it needs, with fmt, zstd and
@@ -194,9 +167,8 @@ target_compile_options(replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>
                                       -mfpu=neon -Wno-unused-parameter -Wno-sign-compare)
 add_dependencies(replay og_vitagl_build)
 target_link_libraries(replay
-  og_vitagl vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub
-  SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceAppUtil_stub
-  SceSysmodule_stub SceIofilemgr_stub SceCtrl_stub ScePower_stub m)
+  ${OG_VITAGL_LIBS} SceAppMgr_stub SceAppUtil_stub SceSysmodule_stub SceIofilemgr_stub SceCtrl_stub
+  ScePower_stub m)
 # libstdc++'s std::thread (the loader's thread) finds pthreads through weak symbols, so link all
 # of it
 target_link_options(replay PRIVATE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive)

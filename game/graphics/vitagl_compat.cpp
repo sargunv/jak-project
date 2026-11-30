@@ -23,11 +23,16 @@
 #ifdef __vita__
 
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include <vitaGL.h>
 
+#include "common/log/log.h"
+
 #include "game/graphics/index_lowering.h"
+#include <psp2/kernel/sysmem.h>
 
 #ifdef OG_VITA_GL_TRACE
 void og_vita_gl_trace(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -39,6 +44,9 @@ struct og_vitagl_vbo_head {
   void* ptr;
   int32_t size;
 };
+
+// the bucket renderer running or being created (OpenGLRenderer.cpp)
+extern std::string g_current_renderer;
 
 namespace {
 
@@ -255,7 +263,89 @@ void trace_vertex_range(const uint32_t* indices, GLsizei count) {
 }
 #endif
 
+// What the renderer has handed vitaGL, for the memory log (vitaGL's own statistics are wrong in
+// Vita3K): buffer sizes by name, and textures' first levels.
+struct Allocation {
+  size_t bytes = 0;
+  bool stream = false;
+  int where = 0;  // kWhere*
+};
+std::unordered_map<GLuint, Allocation> g_buffer_bytes;
+std::unordered_map<GLuint, size_t> g_texture_bytes;
+size_t g_static_total = 0, g_stream_total = 0, g_texture_total = 0;
+// where vitaGL put a buffer: video memory, newlib's heap (its fallback), or its main memory pools
+enum { kWhereVideo, kWhereHeap, kWherePool, kWhereCount };
+size_t g_where_total[kWhereCount] = {};
+
+int where_is(const void* ptr) {
+  static SceUID heap = -1;
+  if (heap < 0) {
+    void* probe = malloc(16);
+    heap = sceKernelFindMemBlockByAddr(probe, 1);
+    free(probe);
+  }
+  SceUID block = sceKernelFindMemBlockByAddr(ptr, 1);
+  if (block >= 0 && block == heap) {
+    return kWhereHeap;
+  }
+  SceKernelMemBlockInfo info{};
+  info.size = sizeof(info);
+  if (sceKernelGetMemBlockInfoByAddr(const_cast<void*>(ptr), &info) >= 0 &&
+      info.type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW) {
+    return kWhereVideo;
+  }
+  return kWherePool;
+}
+
+GLuint bound(GLenum binding) {
+  GLint name = 0;
+  glGetIntegerv(binding, &name);
+  return (GLuint)name;
+}
 }  // namespace
+
+void og_vita_gl_memory(size_t* static_buffers, size_t* stream_buffers, size_t* textures) {
+  *static_buffers = g_static_total;
+  *stream_buffers = g_stream_total;
+  *textures = g_texture_total;
+}
+
+void og_vita_gl_buffer_places(size_t* video, size_t* heap, size_t* pools) {
+  *video = g_where_total[kWhereVideo];
+  *heap = g_where_total[kWhereHeap];
+  *pools = g_where_total[kWherePool];
+}
+
+void og_vita_delete_buffers(GLsizei n, const GLuint* buffers) {
+  for (GLsizei i = 0; i < n; i++) {
+    auto it = g_buffer_bytes.find(buffers[i]);
+    if (it != g_buffer_bytes.end()) {
+      (it->second.stream ? g_stream_total : g_static_total) -= it->second.bytes;
+      g_where_total[it->second.where] -= it->second.bytes;
+      g_buffer_bytes.erase(it);
+    }
+    g_buffers.erase(buffers[i]);
+  }
+  glDeleteBuffers(n, buffers);
+}
+
+void og_vita_delete_textures(GLsizei n, const GLuint* textures) {
+  for (GLsizei i = 0; i < n; i++) {
+    auto it = g_texture_bytes.find(textures[i]);
+    if (it != g_texture_bytes.end()) {
+      g_texture_total -= it->second;
+      g_texture_bytes.erase(it);
+    }
+  }
+  glDeleteTextures(n, textures);
+}
+
+void og_vita_count_texture(size_t bytes) {
+  const GLuint name = bound(GL_TEXTURE_BINDING_2D);
+  auto& entry = g_texture_bytes[name];
+  g_texture_total += bytes - entry;
+  entry = bytes;
+}
 
 void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
@@ -266,6 +356,25 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
   // vitaGL hands empty buffers to sce_gxm as they are
   if (size > 0) {
     glBufferData(target, size, data, usage);
+  }
+  // the memory log's accounting
+  const GLenum binding = target == GL_ELEMENT_ARRAY_BUFFER ? GL_ELEMENT_ARRAY_BUFFER_BINDING
+                         : target == GL_ARRAY_BUFFER       ? GL_ARRAY_BUFFER_BINDING
+                                                           : 0;
+  if (binding) {
+    const GLuint name = bound(binding);
+    auto& a = g_buffer_bytes[name];
+    (a.stream ? g_stream_total : g_static_total) -= a.bytes;
+    g_where_total[a.where] -= a.bytes;
+    a.bytes = size > 0 ? (size_t)size : 0;
+    a.stream = usage != GL_STATIC_DRAW;
+    a.where = size > 0 ? where_is(reinterpret_cast<const og_vitagl_vbo_head*>(name)->ptr) : 0;
+    if (size >= 1024 * 1024 && a.stream) {
+      // the renderers' big per-frame buffers, by renderer (OpenGLRenderer.cpp)
+      lg::info("[vita] {} KB stream buffer in {}", (int)(size / 1024), g_current_renderer);
+    }
+    (a.stream ? g_stream_total : g_static_total) += a.bytes;
+    g_where_total[a.where] += a.bytes;
   }
 }
 
@@ -362,6 +471,80 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, range.buffer);
   draw_batches(range.batches, nullptr);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+}
+
+#ifndef GL_CONSTANT_COLOR
+#define GL_CONSTANT_COLOR 0x8001
+#define GL_ONE_MINUS_CONSTANT_COLOR 0x8002
+#define GL_CONSTANT_ALPHA 0x8003
+#define GL_ONE_MINUS_CONSTANT_ALPHA 0x8004
+#endif
+
+// Constant blend colors (vitagl_compat.h): the factors asked for, and the constant, resolved to
+// factors sce_gxm has whenever either changes.
+namespace {
+GLenum g_blend[4] = {GL_ONE, GL_ZERO, GL_ONE, GL_ZERO};
+GLfloat g_blend_color[4] = {0, 0, 0, 0};
+
+GLenum resolve_factor(GLenum f, bool alpha_channel) {
+  // the constant's value for this factor: its alpha, or (for a color factor) its red, as the
+  // renderers only use gray constants
+  float c;
+  bool one_minus;
+  switch (f) {
+    case GL_CONSTANT_COLOR:
+      c = alpha_channel ? g_blend_color[3] : g_blend_color[0];
+      one_minus = false;
+      break;
+    case GL_ONE_MINUS_CONSTANT_COLOR:
+      c = alpha_channel ? g_blend_color[3] : g_blend_color[0];
+      one_minus = true;
+      break;
+    case GL_CONSTANT_ALPHA:
+      c = g_blend_color[3];
+      one_minus = false;
+      break;
+    case GL_ONE_MINUS_CONSTANT_ALPHA:
+      c = g_blend_color[3];
+      one_minus = true;
+      break;
+    default:
+      return f;
+  }
+  if (c >= 0.99f) {
+    return one_minus ? GL_ZERO : GL_ONE;
+  }
+  if (c <= 0.01f) {
+    return one_minus ? GL_ONE : GL_ZERO;
+  }
+  return one_minus ? GL_ONE_MINUS_SRC_ALPHA : GL_SRC_ALPHA;
+}
+
+void apply_blend() {
+  glBlendFuncSeparate(resolve_factor(g_blend[0], false), resolve_factor(g_blend[1], false),
+                      resolve_factor(g_blend[2], true), resolve_factor(g_blend[3], true));
+}
+}  // namespace
+
+void og_vita_blend_color(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
+  g_blend_color[0] = r;
+  g_blend_color[1] = g;
+  g_blend_color[2] = b;
+  g_blend_color[3] = a;
+  for (GLenum f : g_blend) {
+    if (f >= GL_CONSTANT_COLOR && f <= GL_ONE_MINUS_CONSTANT_ALPHA) {
+      apply_blend();
+      return;
+    }
+  }
+}
+
+void og_vita_blend_func_separate(GLenum src_rgb, GLenum dst_rgb, GLenum src_a, GLenum dst_a) {
+  g_blend[0] = src_rgb;
+  g_blend[1] = dst_rgb;
+  g_blend[2] = src_a;
+  g_blend[3] = dst_a;
+  apply_blend();
 }
 
 #endif

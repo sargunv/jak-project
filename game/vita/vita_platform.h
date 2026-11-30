@@ -37,8 +37,11 @@ void start_watchdog();
 
 //! The runtime's command line. A Vita app gets none, so it's read from <data_dir>/args.txt
 //! (arguments separated by spaces or newlines, as after "gk" on a desktop), and without that
-//! file Jak 1 boots without a display:
-//!   --no-display -g jak1 --proj-path <data> --config-path <data>/user -- -boot -fakeiso
+//! file Jak 1 boots on the screen (without a display in a build without the renderer, which adds
+//! --no-display):
+//!   --disable-ansi -g jak1 --proj-path <data> --config-path <data>/user -- -boot -fakeiso
+//! Before that, <data_dir>/env.txt (NAME=VALUE lines) sets environment variables, which the
+//! desktop's tools take (OG_FRAME_CAPTURE_FRAMES, OG_SCREENSHOT_DIR).
 std::vector<char*> runtime_args(int argc, char** argv);
 
 }  // namespace vita

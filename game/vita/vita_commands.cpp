@@ -24,6 +24,7 @@
 
 #include "vita_commands.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -278,8 +279,8 @@ std::string run(const std::string& line) {
     if (type_name(sym_value(lev.offset)) != "level-group") {
       return "error the game isn't up";
     }
-    u64 l = call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside),
-                 {sym_value(lev.offset)});
+    u64 l =
+        call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside), {sym_value(lev.offset)});
     std::string level = "#f";
     if (type_name(l) == "level") {
       level = describe(*(u32*)host((u32)l + 4 - 4));  // level name, offset 4
@@ -313,7 +314,32 @@ std::string run(const std::string& line) {
 
 }  // namespace
 
+namespace {
+std::atomic<u64> g_dispatches{0};
+}
+
+std::string status() {
+  std::string current = "none";
+  if (g_dispatches.load() == 0) {
+    return "not started";
+  }
+  auto kc = jak1::find_symbol_from_c("*kernel-context*");
+  if (kc.offset) {
+    u32 ctx = sym_value(kc.offset);
+    if (type_name(ctx) == "kernel-context") {
+      u32 proc = *(u32*)host(ctx + 24 - 4);  // current-process
+      if (type_name(proc) != "") {
+        current = describe(*(u32*)host(proc + 4 - 4)) + " (" + type_name(proc) + ")";
+      } else {
+        current = describe(proc);
+      }
+    }
+  }
+  return fmt::format("{} kernel dispatches, current process {}", g_dispatches.load(), current);
+}
+
 void poll() {
+  g_dispatches++;
   if (++g_poll < 30) {
     return;
   }

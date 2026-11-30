@@ -1,9 +1,12 @@
 """Build the Vita data bundle for Jak 1 and copy it where the Vita runtime reads it.
 
 The Vita runtime reads ux0:data/opengoal: out/jak1/iso (the game's CGO and DGO files, built from
-the ISO on a desktop, and its text, music and streams) is all a boot without a display needs. The
-objects inside must be the ones vita/scripts/vita-goal2c.py translated to C, since the runtime
+the ISO on a desktop, and its text, music and streams), and out/jak1/fr3 (the renderer's levels).
+The objects inside must be the ones vita/scripts/vita-goal2c.py translated to C, since the runtime
 finds each function in them at its offset, so both come from the same out/jak1.
+
+On Vita3K's memory card it also puts libshacccg.suprx in ur0:data, copied from the default Vita3K
+state's (docs/vita/README.md), for the renderer's shaders.
 
 By default the bundle goes onto the memory card of the Vita3K state folder vita/tools/vita3k-run.sh
 uses ($OG_VITA3K_STATE, or $VITA3K_HOME/home: .../fs/ux0/data/opengoal),
@@ -77,6 +80,22 @@ def main() -> int:
         )
     dest = pathlib.Path(args.dest) if args.dest else vita3k_ux0() / "data/opengoal"
     copy_tree(iso, dest / "out/jak1/iso")
+    fr3 = ROOT / "out/jak1/fr3"
+    if (fr3 / "GAME.fr3").exists():
+        copy_tree(fr3, dest / "out/jak1/fr3")
+    else:
+        print(f"warning: no levels in {fr3}: the renderer will draw nothing")
+    if not args.dest:
+        shacccg = vita3k_ux0().parent / "ur0/data/libshacccg.suprx"
+        default = (
+            pathlib.Path(os.environ.get("VITA3K_HOME", ""))
+            / "home/Library/Application Support/Vita3K/Vita3K/fs/ur0/data/libshacccg.suprx"
+        )
+        if not shacccg.exists() and default.exists():
+            shacccg.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(default, shacccg)
+        if not shacccg.exists():
+            print("warning: no libshacccg.suprx in Vita3K: the renderer can't compile shaders")
     assets = ROOT / "game/assets/sdl_controller_db.txt"
     if assets.exists():
         (dest / "game/assets").mkdir(parents=True, exist_ok=True)
@@ -86,8 +105,9 @@ def main() -> int:
         args_file.write_text(args.args + "\n")
     elif args_file.exists():
         args_file.unlink()
-    files = sum(1 for _ in (dest / "out/jak1/iso").iterdir())
-    size = sum(f.stat().st_size for f in (dest / "out/jak1/iso").iterdir())
+    bundle = [f for d in ("iso", "fr3") for f in (dest / "out/jak1" / d).glob("*")]
+    files = len(bundle)
+    size = sum(f.stat().st_size for f in bundle)
     print(f"data bundle: {files} files, {size / (1 << 20):.0f} MB in {dest}")
     return 0
 

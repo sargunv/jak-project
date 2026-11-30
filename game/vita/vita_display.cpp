@@ -1,0 +1,128 @@
+/*!
+ * @file vita_display.cpp
+ * vitaGL for the renderer on the PS Vita (vita_display.h).
+ */
+
+#include "vita_display.h"
+
+#include <cstdarg>
+#include <cstdio>
+#include <malloc.h>
+#include <vitaGL.h>
+
+#include "common/common_types.h"
+#include "common/log/log.h"
+
+#include "game/graphics/gl.h"
+#include "game/vita/vita_platform.h"
+#include <psp2/kernel/sysmem.h>
+
+#include "fmt/format.h"
+
+namespace vita {
+
+namespace {
+constexpr int MB = 1024 * 1024;
+// vitaGL's pools. Textures, vertex and index buffers and render targets come from them, video
+// memory (CDRAM) first, then main memory, and when they're full newlib's heap. Main memory is
+// shared with GOAL memory and newlib's heap (vita_platform.cpp). In Vita3K a bigger main memory
+// pool went unused (allocations went to the heap anyway), and with vglUseExtraMem(GL_FALSE)
+// Vita3K crashed host side while the second level loaded (docs/vita/ROADMAP.md).
+constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the renderer doesn't use
+constexpr int kRamPool = 24 * MB;
+// Of the 112 MB of video memory Vita3K gives the app; a 100 MB pool leaves vitaGL too little to
+// start (its display buffers and sce_gxm's are outside the pool).
+constexpr int kCdramPool = 96 * MB;
+constexpr int kPhycontPool = 2 * MB;
+constexpr int kCommonDialogPool = 1 * MB;
+}  // namespace
+
+bool init_gl() {
+  SceKernelFreeMemorySizeInfo info{};
+  info.size = sizeof(info);
+  sceKernelGetFreeMemorySize(&info);
+  const int cdram_pool = kCdramPool;
+  lg::info(
+      "[vita] vitaGL: {} MB of main memory, {} MB of video memory free before its pools; "
+      "video memory pool {} MB",
+      free_main_memory() / MB, info.size_cdram / MB, cdram_pool / MB);
+  // compiled shaders (vita/vitagl.cmake). The default path has the title ID, which vitaGL reads
+  // without a terminating zero (Vita3K once crashed on the garbage after it).
+  vglSetShaderCachePath("ux0:data/opengoal/shader-cache");
+  if (vglInitWithCustomSizes(kLegacyPool, kScreenWidth, kScreenHeight, kRamPool, cdram_pool,
+                             kPhycontPool, kCommonDialogPool, SCE_GXM_MULTISAMPLE_NONE)) {
+    lg::warn("[vita] vitaGL lowered the resolution below {}x{}", kScreenWidth, kScreenHeight);
+  }
+  set_frame_pacing(true, 60);
+  // where the pools are, to read addresses in crash logs
+  for (auto [type, name] : {std::pair{VGL_MEM_VRAM, "video"}, std::pair{VGL_MEM_RAM, "main"},
+                            std::pair{VGL_MEM_PHYCONT, "phycont"}}) {
+    void* probe = vglAlloc(64, type);
+    lg::info("[vita] vitaGL {} memory pool near {}", name, probe);
+    vglFree(probe);
+  }
+  lg::info("[vita] vitaGL: {}", (const char*)glGetString(GL_VERSION));
+  log_gl_memory("vitaGL started");
+  return true;
+}
+
+void swap_buffers() {
+  // OpenGL errors of the frame (vitaGL keeps the first one until it's read)
+  static u64 frame = 0;
+  static int logged = 0;
+  frame++;
+  GLenum error = glGetError();
+  if (error != GL_NO_ERROR && logged < 20) {
+    logged++;
+    lg::error("[vita] OpenGL error 0x{:x} in frame {}", (unsigned)error, frame);
+  }
+  vglSwapBuffers(GL_FALSE);
+  if (frame == 1 || frame % 1800 == 0) {
+    log_gl_memory(frame == 1 ? "first frame" : "every 1800 frames");
+  }
+}
+
+void set_frame_pacing(bool vsync, int target_fps) {
+  static int last = -1;
+  int interval = 0;
+  if (vsync) {
+    interval = target_fps > 0 ? (60 + target_fps / 2) / target_fps : 1;
+    interval = interval < 1 ? 1 : interval > 4 ? 4 : interval;
+  }
+  if (interval != last) {
+    last = interval;
+    // vitaGL's display queue waits for this many vertical blanks after each frame
+    eglSwapInterval(0, interval);
+    lg::info("[vita] frame pacing: {} (target {} fps)",
+             interval ? fmt::format("every {} vertical blanks", interval) : "no vsync", target_fps);
+  }
+}
+
+void log_gl_memory(const char* when) {
+  struct mallinfo mi = mallinfo();
+  // vglMemFree isn't here: its pools' statistics are garbage in Vita3K. These are what the
+  // renderer handed vitaGL.
+  size_t static_buffers, stream_buffers, textures, video, heap, pools;
+  og_vita_gl_memory(&static_buffers, &stream_buffers, &textures);
+  og_vita_gl_buffer_places(&video, &heap, &pools);
+  lg::info(
+      "[vita] memory ({}): heap used {} MB of {} MB; main memory free {} MB; vitaGL holds {} MB "
+      "static buffers, {} MB stream buffers ({} MB in video memory, {} MB in the heap, {} MB in "
+      "its pools), {} MB textures (first levels)",
+      when, (unsigned)(mi.uordblks / MB), (unsigned)(mi.arena / MB), free_main_memory() / MB,
+      static_buffers / MB, stream_buffers / MB, video / MB, heap / MB, pools / MB, textures / MB);
+}
+
+}  // namespace vita
+
+#ifdef OG_VITA_GL_TRACE
+// vitagl_compat.h's trace of what hands vitaGL memory
+void og_vita_gl_trace(const char* fmt, ...) {
+  char buf[512];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  lg::info("gl: {}", buf);
+}
+#endif

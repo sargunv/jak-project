@@ -19,7 +19,7 @@
 #include "common/versions/versions.h"
 
 #include "game/common/game_common_types.h"
-#ifndef OG_VITA_NO_RENDERER
+#ifndef __vita__
 #include "graphics/gfx_test.h"
 #endif
 #ifdef __vita__
@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-#ifndef OG_VITA_NO_RENDERER
+#ifndef __vita__
   if (!gpu_test.empty() && !gpu_test_out_path.empty()) {
     const auto output = tests::run_gpu_test(gpu_test);
     json data = output;

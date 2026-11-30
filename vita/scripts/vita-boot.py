@@ -1,4 +1,4 @@
-"""Boot Jak 1 on the Vita runtime in Vita3K without a display, and check how far it got.
+"""Boot Jak 1 on the Vita runtime in Vita3K, and check how far it got.
 
 Runs out/build/Release-vita/game/opengoal.vpk (mise run vita:runtime) with the data bundle
 (mise run vita:data) in Vita3K, with its own state folder ($VITA3K_HOME/home-runtime, so it
@@ -7,7 +7,12 @@ doesn't share Vita3K's log and memory card with other Vita3K runs), and reads th
 by default the title screen's (GAMEPLAY: enter title), or with --place, a continue point started
 through the command channel (see game/vita/vita_commands.cpp).
 
-    python3 vita/scripts/vita-boot.py [--timeout 300] [--place training-start]
+The game draws on the screen unless args.txt (vita:data --args, or --no-display here) says
+otherwise. With the display, a screenshot of Vita3K's window is taken --shot-after seconds after
+the place was reached (or the title, without --place), as screenshot.png in the output folder, and
+the run fails on OpenGL errors in the game's log.
+
+    python3 vita/scripts/vita-boot.py [--timeout 300] [--place training-start] [--no-display]
 """
 
 import argparse
@@ -44,6 +49,37 @@ def main() -> int:
         default=r"GAMEPLAY: enter title",
         help="regex in jak1.log that means the boot reached the title screen's level",
     )
+    ap.add_argument(
+        "--no-display",
+        action="store_true",
+        help="boot without a display (writes args.txt; without it, args.txt is left as it is)",
+    )
+    ap.add_argument(
+        "--vita3k-config",
+        action="append",
+        default=[],
+        help="a Vita3K config key for vita3k-run.sh, e.g. 'texture-cache: false'",
+    )
+    ap.add_argument(
+        "--settle",
+        default=r"NOTICE: loaded village1-vis",
+        help="regex in jak1.log to wait for after the title before --place: the title loads "
+        "Sandover in the background, and a continue point started during that load waits for it "
+        "forever ('' to not wait)",
+    )
+    ap.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        help="NAME=VALUE for the runtime's environment (env.txt), e.g. "
+        "OG_FRAME_CAPTURE_FRAMES=1200 OG_SCREENSHOT_DIR=ux0:data/opengoal/capture",
+    )
+    ap.add_argument(
+        "--shot-after",
+        type=float,
+        default=8,
+        help="with the display: seconds to wait at the place before the screenshot",
+    )
     args = ap.parse_args()
     state = state_dir()
     env = dict(os.environ, OG_VITA3K_STATE=str(state))
@@ -52,15 +88,31 @@ def main() -> int:
     if not (data / "out/jak1/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
     vpk = pathlib.Path(args.vpk).resolve()
-    for f in (data / "cmd/in.txt", data / "cmd/out.txt"):
+    for f in (data / "cmd/in.txt", data / "cmd/out.txt", data / "cmd/shot.txt"):
         f.unlink(missing_ok=True)
+    if args.no_display:
+        (data / "args.txt").write_text(
+            "--no-display --disable-ansi -g jak1 --proj-path ux0:data/opengoal "
+            "--config-path ux0:data/opengoal/user -- -boot -fakeiso\n"
+        )
+    if args.env:
+        (data / "env.txt").write_text("".join(e + "\n" for e in args.env))
+    else:
+        (data / "env.txt").unlink(missing_ok=True)
+    args_txt = (data / "args.txt").read_text() if (data / "args.txt").exists() else ""
+    display = "--no-display" not in args_txt.split()
     cmd = [
         str(ROOT / "vita/tools/vita3k-run.sh"),
         str(vpk),
         "--timeout",
         str(args.timeout),
     ]
-    cmd += ["--screenshot-at", "0", "--out", str(OUT)]
+    cmd += ["--out", str(OUT)]
+    for c in args.vita3k_config:
+        cmd += ["--config", c]
+    if display:
+        # vita3k-run.sh's screenshot once this script writes the file
+        cmd += ["--screenshot-when", "ux0:data/opengoal/cmd/shot.txt:now"]
     cmd += [
         "--log",
         "ux0:data/opengoal/log/boot.log",
@@ -80,14 +132,44 @@ def main() -> int:
     booted_at = None
     level = None
     sent = 0.0
+    reached_at = None
+    shot_asked = False
+
+    def shot_done() -> bool:
+        """With the display, ask for the screenshot once the wait is over; True when it's taken."""
+        nonlocal shot_asked
+        if not display:
+            return True
+        if time.monotonic() - reached_at < args.shot_after:
+            return False
+        if not shot_asked:
+            (data / "cmd").mkdir(exist_ok=True)
+            (data / "cmd/shot.txt").write_text("now\n")
+            shot_asked = True
+            asked[0] = time.monotonic()
+            return False
+        # the layer saves it within a frame or two; give Vita3K a few seconds
+        return time.monotonic() - asked[0] > 4
+
+    asked = [0.0]
     while proc.poll() is None:
         time.sleep(1)
         text = live.read_text(errors="replace") if live.exists() else ""
+        if reached_at is not None:
+            if shot_done():
+                break
+            continue
         if booted_at is None and re.search(args.expect, text):
             booted_at = time.monotonic() - start
             print(f"{booted_at:.0f} s: {args.expect}")
             if not args.place:
-                break
+                reached_at = time.monotonic()
+                continue
+        if booted_at is not None and args.place and not sent:
+            if args.settle and not re.search(args.settle, text):
+                continue
+            waited = args.settle or "title"
+            print(f"{time.monotonic() - start:.0f} s: {waited}, starting {args.place}")
             (data / "cmd").mkdir(exist_ok=True)
             (data / "cmd/in.txt").write_text(f"start {args.place}\n")
             sent = time.monotonic()
@@ -97,12 +179,14 @@ def main() -> int:
             m = re.findall(
                 r"ok level #x[0-9a-f]+ symbol (\S+) target-state (.*)", results
             )
-            if m and m[-1][0] != "#f" and "target" in m[-1][1]:
+            # in play: target-continue still waits for the continue point's levels
+            if m and m[-1][0] != "#f" and re.search(r"target-(?!continue)", m[-1][1]):
                 level = m[-1]
                 print(
                     f"{time.monotonic() - start:.0f} s: in level {level[0]}, {level[1]}"
                 )
-                break
+                reached_at = time.monotonic()
+                continue
             if time.monotonic() - sent > 5 and not (data / "cmd/in.txt").exists():
                 (data / "cmd/in.txt").write_text("level\n")
                 sent = time.monotonic()
@@ -134,6 +218,19 @@ def main() -> int:
         f"Vita3K ran {took:.0f} s; {objs} objects linked; log in {OUT.relative_to(ROOT)}"
     )
     ok = booted_at is not None and (not args.place or level is not None)
+    if display:
+        # OpenGL errors (glGetError at each frame, game/vita/vita_display.cpp)
+        gl_errors = re.findall(r".*\[vita\] OpenGL error.*", text)
+        for line in gl_errors[:10]:
+            print(f"jak1.log: {line}")
+        print(f"OpenGL errors in the log: {len(gl_errors)}")
+        # shaders libshacccg can't compile (those Jak 1 doesn't draw with, so far)
+        failed = sorted(set(re.findall(r"Failed to link shader (\S+):", text)))
+        print(f"shaders that didn't compile: {', '.join(failed) or 'none'}")
+        shot = OUT / "screenshot.png"
+        print(f"screenshot: {shot.relative_to(ROOT) if shot.exists() else 'none'}")
+        if gl_errors or (ok and not shot.exists()):
+            ok = False
     if ok:
         print(
             "OK" + (f": {args.place} reached, level {level[0]}" if args.place else "")
@@ -144,7 +241,13 @@ def main() -> int:
     print(run_out[-2000:])
     print(
         "FAIL: "
-        + ("no '" + args.expect + "' in the log" if booted_at is None else "no level")
+        + (
+            "no '" + args.expect + "' in the log"
+            if booted_at is None
+            else "no level"
+            if args.place and level is None
+            else "OpenGL errors or no screenshot"
+        )
     )
     return 1
 

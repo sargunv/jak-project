@@ -102,6 +102,109 @@ u64 hash_vector(const std::vector<V>& v) {
 }
 }  // namespace
 
+std::vector<std::string> fr3_memory_report(const std::string& fr3_path) {
+  std::vector<std::string> result;
+  auto data = file_util::read_binary_file(fr3_path);
+  auto decompressed = compression::decompress_zstd(data.data(), data.size());
+  Serializer ser(decompressed.data(), decompressed.size());
+  tfrag3::Level level;
+  level.serialize(ser);
+  constexpr double MB = 1024. * 1024.;
+  auto line = [&](const char* what, size_t bytes, const std::string& extra = "") {
+    result.push_back(fmt::format("{:<28s} {:8.2f} MB{}", what, bytes / MB, extra));
+  };
+  line("file (zstd)", data.size());
+  line("decompressed", decompressed.size());
+
+  // textures: RGBA8 as uploaded, the mip chain glGenerateMipmap adds, and DXT. A texture is DXT1
+  // when every texel is opaque or fully transparent, DXT5 otherwise.
+  size_t tex_bytes = 0, tex_mips = 0, dxt_bytes = 0, n_dxt1 = 0, n_dxt5 = 0;
+  for (auto& tex : level.textures) {
+    size_t level_bytes = (size_t)tex.w * tex.h * 4;
+    tex_bytes += level_bytes;
+    size_t dxt = 0;
+    bool binary_alpha = true;
+    for (u32 texel : tex.data) {
+      u8 a = texel >> 24;
+      // PS2 alpha: 0x80 is opaque
+      if (a != 0 && a < 0x7f) {
+        binary_alpha = false;
+        break;
+      }
+    }
+    int w = tex.w, h = tex.h;
+    while (true) {
+      tex_mips += (size_t)w * h * 4;
+      size_t blocks = (size_t)((w + 3) / 4) * ((h + 3) / 4);
+      dxt += blocks * (binary_alpha ? 8 : 16);
+      if (w == 1 && h == 1) {
+        break;
+      }
+      w = std::max(1, w / 2);
+      h = std::max(1, h / 2);
+    }
+    dxt_bytes += dxt;
+    (binary_alpha ? n_dxt1 : n_dxt5)++;
+  }
+  line("textures RGBA8", tex_bytes, fmt::format(" ({} textures)", level.textures.size()));
+  line("textures RGBA8 + mips", tex_mips);
+  line("textures DXT + mips", dxt_bytes, fmt::format(" ({} DXT1, {} DXT5)", n_dxt1, n_dxt5));
+  size_t idx_tex = 0;
+  for (auto& tex : level.index_textures) {
+    idx_tex += tex.index_data.size() + 256 * 4;
+  }
+  line("index textures", idx_tex);
+
+  // geometry, packed (as read) and unpacked (what the loader uploads)
+  size_t packed = 0, tfrag_v = 0, tfrag_i = 0, tie_v = 0, tie_i = 0, shrub_v = 0, shrub_i = 0;
+  tfrag3::MemoryUsageTracker tracker;
+  level.memory_usage(&tracker);
+  for (int c = 0; c < tfrag3::MemoryUsageCategory::NUM_CATEGORIES; c++) {
+    if (c != tfrag3::MemoryUsageCategory::TEXTURE &&
+        c != tfrag3::MemoryUsageCategory::SPECIAL_TEXTURE) {
+      packed += tracker.data[c];
+    }
+  }
+  line("geometry and the rest", packed);
+  for (auto& trees : level.tfrag_trees) {
+    for (auto& tree : trees) {
+      tree.unpack();
+      tfrag_v += tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex);
+      tfrag_i += tree.unpacked.indices.size() * sizeof(u32);
+      tree.unpacked = {};
+    }
+  }
+  std::string tie_by_lod;
+  for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
+    size_t lod_bytes = 0;
+    for (auto& tree : level.tie_trees[geo]) {
+      tree.unpack();
+      lod_bytes += tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex) +
+                   tree.unpacked.indices.size() * sizeof(u32);
+      tie_v += tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex);
+      tie_i += tree.unpacked.indices.size() * sizeof(u32);
+      tree.unpacked = {};
+    }
+    tie_by_lod += fmt::format("{}{:.2f}", geo ? ", " : "", lod_bytes / MB);
+  }
+  for (auto& tree : level.shrub_trees) {
+    tree.unpack();
+    shrub_v += tree.unpacked.vertices.size() * sizeof(tfrag3::ShrubGpuVertex);
+    shrub_i += tree.indices.size() * sizeof(u32);
+    tree.unpacked = {};
+  }
+  line("tfrag unpacked vertices", tfrag_v);
+  line("tfrag unpacked indices", tfrag_i);
+  line("tie unpacked vertices", tie_v);
+  line("tie unpacked indices", tie_i,
+       fmt::format(" (vertices and indices by LOD: {} MB)", tie_by_lod));
+  line("shrub unpacked vertices", shrub_v);
+  line("shrub indices", shrub_i);
+  line("merc vertices", level.merc_data.vertices.size() * sizeof(tfrag3::MercVertex));
+  line("merc indices", level.merc_data.indices.size() * sizeof(u32));
+  return result;
+}
+
 u64 preloaded_vertex_hash(const tfrag3::PreloadedVertex* vertices, size_t count) {
   return hash_vector(std::vector<tfrag3::PreloadedVertex>(vertices, vertices + count));
 }

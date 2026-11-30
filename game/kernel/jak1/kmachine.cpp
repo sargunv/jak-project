@@ -12,6 +12,7 @@
 
 #include "common/log/log.h"
 #include "common/symbols.h"
+#include "common/util/Assert.h"
 #include "common/util/FileUtil.h"
 #include "common/util/string_util.h"
 
@@ -308,6 +309,10 @@ int InitMachine() {
   kinitheap(kglobalheap, Ptr<u8>(HEAP_START), global_heap_size);
 
   // initialize the debug heap, if appropriate
+#ifdef __vita__
+  ASSERT_MSG(!MasterDebug || DEBUG_HEAP_START < (u32)EE_MAIN_MEM_SIZE,
+             "the Vita's GOAL memory has no room for the debug heap: boot without -debug");
+#endif
   if (MasterDebug) {
     u32 debug_heap_size = debug_heap_end - DEBUG_HEAP_START;
     kinitheap(kdebugheap, Ptr<u8>(DEBUG_HEAP_START), debug_heap_size);
