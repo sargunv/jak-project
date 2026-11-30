@@ -5,6 +5,7 @@
 
 #include "vita_platform.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -188,8 +189,29 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   static std::vector<std::string> args;
   args.clear();
   args.push_back(argc > 0 && argv[0] ? argv[0] : "gk");
-  std::string path = std::string(data_dir()) + "/args.txt";
+  const std::string data = data_dir();
+  // the runtime's arguments, then the game's (after "--")
+  std::vector<std::string> defaults = {"--disable-ansi",
+                                       "-g",
+                                       "jak1",
+                                       "--proj-path",
+                                       data,
+                                       "--config-path",
+                                       data + "/config",
+                                       "--memcard-path",
+                                       data + "/memcards/Mcd001.ps2",
+                                       "--",
+                                       "-boot",
+                                       "-fakeiso"};
+#ifdef OG_VITA_NO_RENDERER
+  // without the renderer, the game runs as with --no-display
+  defaults.insert(defaults.begin(), "--no-display");
+#endif
+  std::vector<std::string> words;
+  std::string path = data + "/args.txt";
+  bool have_file = false;
   if (FILE* f = fopen(path.c_str(), "rb")) {
+    have_file = true;
     std::string text;
     char buf[512];
     size_t n;
@@ -201,7 +223,7 @@ std::vector<char*> runtime_args(int argc, char** argv) {
     for (char c : text) {
       if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
         if (!cur.empty()) {
-          args.push_back(cur);
+          words.push_back(cur);
           cur.clear();
         }
       } else {
@@ -209,24 +231,25 @@ std::vector<char*> runtime_args(int argc, char** argv) {
       }
     }
     if (!cur.empty()) {
-      args.push_back(cur);
+      words.push_back(cur);
     }
+  }
+  if (!have_file) {
+    args.insert(args.end(), defaults.begin(), defaults.end());
+  } else if (!words.empty() && words[0] == "+") {
+    // "+ <args>": these runtime arguments added to the default command line
+    auto dashes = std::find(defaults.begin(), defaults.end(), std::string("--"));
+    args.insert(args.end(), defaults.begin(), dashes);
+    args.insert(args.end(), words.begin() + 1, words.end());
+    args.insert(args.end(), dashes, defaults.end());
   } else {
-    std::string data = data_dir();
-#ifdef OG_VITA_NO_RENDERER
-    args.push_back("--no-display");
-#endif
-    for (const std::string& a :
-         {std::string("--disable-ansi"), std::string("-g"), std::string("jak1"),
-          std::string("--proj-path"), data, std::string("--config-path"), data + "/user",
-          std::string("--"), std::string("-boot"), std::string("-fakeiso")}) {
-      args.push_back(a);
-    }
+    args.insert(args.end(), words.begin(), words.end());
   }
   std::vector<char*> out;
   for (auto& a : args) {
     out.push_back(a.data());
   }
+  // argv[argc] is null, past the end
   out.push_back(nullptr);
   out.pop_back();
   return out;

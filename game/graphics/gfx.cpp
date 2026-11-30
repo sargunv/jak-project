@@ -5,8 +5,10 @@
 
 #include "gfx.h"
 
+#include <chrono>
 #include <cstdio>
 #include <functional>
+#include <thread>
 #include <utility>
 
 #include "display.h"
@@ -123,12 +125,36 @@ void clear_vsync_callback() {
   vsync_callback = nullptr;
 }
 
+namespace {
+int g_headless_fps = 0;
+}
+
+void set_headless_fps(int fps) {
+  g_headless_fps = fps;
+}
+
 u32 vsync() {
   if (GetCurrentRenderer()) {
     // Inform the IOP kernel that we're vsyncing so it can run the vblank handler
     if (vsync_callback != nullptr)
       vsync_callback();
     return GetCurrentRenderer()->vsync();
+  }
+  if (g_headless_fps > 0) {
+    // --headless-fps: without a display nothing else paces the game, so wait for the next frame
+    // as a display's vsync would, and run the IOP's vblank handler
+    using clock = std::chrono::steady_clock;
+    static clock::time_point next = clock::now();
+    const auto frame = std::chrono::nanoseconds(1000000000 / g_headless_fps);
+    auto now = clock::now();
+    if (now < next) {
+      std::this_thread::sleep_until(next);
+      next += frame;
+    } else {
+      next = now + frame;  // late: start counting again from now
+    }
+    if (vsync_callback != nullptr)
+      vsync_callback();
   }
   return 0;
 }

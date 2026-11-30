@@ -5,11 +5,12 @@ to the Android port. The plan is
 [issue #3](https://github.com/sargunv/jak-project/issues/3): compile GOAL ahead
 of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
 Vita runtime in Vita3K, all of its code native (built from goal2c's LLVM IR),
-and reaches every continue point's level without a display; desktop replays play
-the same there frame for frame ([the game runtime](#the-game-runtime)). With the
-display, Geyser Rock, Sandover and beach draw in play, close to the desktop's
-frame ([the display](#the-display)), and the renderer's replay app draws frames
-captured on the desktop ([the renderer](#the-renderer)). No sound or input yet.
+and reaches every continue point's level; desktop replays play the same there
+frame for frame ([the game runtime](#the-game-runtime)). With the display,
+Geyser Rock, Sandover and beach draw in play, close to the desktop's frame
+([the display](#the-display)), with sound, the Vita's controls and saves on a
+memory card ([audio, input and saves](#audio-input-and-saves)). The renderer's
+replay app draws frames captured on the desktop ([the renderer](#the-renderer)).
 Also here: the toolchain, the emulator set up for unattended runs, the desktop
 reference on macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop
 game in mixed mode, and the phase 0 spikes and bench, run in Vita3K.
@@ -26,45 +27,49 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 
 ## Layout
 
-| Path                                                            | What                                                                                           |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `vita/CMakeLists.txt`                                           | The Vita test apps, a CMake project of their own on VitaSDK                                    |
-| `vita/hello/`                                                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                  |
-| `vita/spike/`                                                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                 |
-| `vita/bench/`                                                   | Phase 0 bench: goal2c's C against its LLVM IR (`OGVT00004`)                                    |
-| `vita/replay/`                                                  | Draws a desktop frame capture with the renderer on vitaGL (`OGVT00005`)                        |
-| `vita/common/`                                                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                            |
-| `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                    |
-| `vita/tools/versions.sh`                                        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                     |
-| `vita/tools/setup-*.sh`                                         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)                                     |
-| `vita/tools/vita3k-run.sh`                                      | Runs a VPK in Vita3K and collects logs and screenshots                                         |
-| `vita/tools/vk-screenshot`                                      | Vulkan layer that saves Vita3K's frames                                                        |
-| `vita/tools/glsl-translate/`                                    | vitaGL's GLSL to Cg translator, built for the desktop (`vita:shaders`)                         |
-| `vita/scripts/desktop-smoke.py`                                 | Boots Jak 1 on desktop without a display and starts play                                       |
-| `vita/scripts/goal2c-mixed.py`                                  | Runs goal2c's translation in the desktop game and compares every frame                         |
-| `vita/scripts/goal2c-route.txt`                                 | The pad script that check plays after its level jump                                           |
-| `vita/scripts/replays/`                                         | Recorded play the suite replays from boot (jak-vita's)                                         |
-| `vita/scripts/mechanics/`                                       | Pad scripts that play a mechanic after a jump (the zoomer)                                     |
-| `vita/scripts/llvm-spike.py`                                    | The bench's inputs, its desktop run and the code sizes                                         |
-| `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to LLVM IR (or C) for the Vita runtime                                     |
-| `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                               |
-| `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                 |
-| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)     |
-| `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's               |
-| `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                          |
-| `vita/scripts/vita-frame.py`                                    | A frame of the game runtime with the display, against the desktop's (`vita:frame`)             |
-| `vita/scripts/check-vita-shaders.py`                            | Translates the shaders as the Vita does, and compiles the Cg with NVIDIA's cgc                 |
-| `vita/scripts/image-diff.py`                                    | Mean difference and PSNR of two screenshots                                                    |
-| `game/vita/`                                                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel, vitaGL setup  |
-| `vita/vitagl.cmake`                                             | vitaGL built from source with `vita/patches/`, for the runtime and the replay app              |
-| `game/graphics/vitagl_compat.*`                                 | OpenGL features the renderer uses that vitaGL lacks, indexed draws sce_gxm can take            |
-| `game/graphics/index_lowering.h`                                | Restarted strips to triangle lists, and 16-bit index batches                                   |
-| `game/graphics/opengl_renderer/FrameCapture.*`, `FrameReplay.*` | Frame captures and their replay                                                                |
-| `game/graphics/opengl_renderer/vita_glsl.cpp`                   | The shaders' declarations rewritten for vitaGL                                                 |
-| `game/tools/render_replay/`                                     | `render-replay`: draws a capture on the desktop                                                |
-| `goalc/c_backend/`                                              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools |
-| `game/goal2c/`                                                  | Mixed mode, frame fingerprints and level jumps in the runtime                                  |
-| `test/goal2c/`                                                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                         |
+| Path                                                            | What                                                                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `vita/CMakeLists.txt`                                           | The Vita test apps, a CMake project of their own on VitaSDK                                          |
+| `vita/hello/`                                                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                        |
+| `vita/spike/`                                                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                       |
+| `vita/bench/`                                                   | Phase 0 bench: goal2c's C against its LLVM IR (`OGVT00004`)                                          |
+| `vita/replay/`                                                  | Draws a desktop frame capture with the renderer on vitaGL (`OGVT00005`)                              |
+| `vita/common/`                                                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                                  |
+| `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                          |
+| `vita/tools/versions.sh`                                        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                           |
+| `vita/tools/setup-*.sh`                                         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)                                           |
+| `vita/tools/vita3k-run.sh`                                      | Runs a VPK in Vita3K and collects logs and screenshots                                               |
+| `vita/tools/vk-screenshot`                                      | Vulkan layer that saves Vita3K's frames                                                              |
+| `vita/tools/glsl-translate/`                                    | vitaGL's GLSL to Cg translator, built for the desktop (`vita:shaders`)                               |
+| `vita/scripts/desktop-smoke.py`                                 | Boots Jak 1 on desktop without a display and starts play                                             |
+| `vita/scripts/goal2c-mixed.py`                                  | Runs goal2c's translation in the desktop game and compares every frame                               |
+| `vita/scripts/goal2c-route.txt`                                 | The pad script that check plays after its level jump                                                 |
+| `vita/scripts/replays/`                                         | Recorded play the suite replays from boot (jak-vita's)                                               |
+| `vita/scripts/mechanics/`                                       | Pad scripts that play a mechanic after a jump (the zoomer)                                           |
+| `vita/scripts/llvm-spike.py`                                    | The bench's inputs, its desktop run and the code sizes                                               |
+| `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to LLVM IR (or C) for the Vita runtime                                           |
+| `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                                     |
+| `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                       |
+| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)           |
+| `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
+| `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
+| `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
+| `vita/scripts/audio-compare.py`                                 | Compares two audio dumps of the same place in the game                                               |
+| `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                                |
+| `vita/scripts/vita-frame.py`                                    | A frame of the game runtime with the display, against the desktop's (`vita:frame`)                   |
+| `vita/scripts/check-vita-shaders.py`                            | Translates the shaders as the Vita does, and compiles the Cg with NVIDIA's cgc                       |
+| `vita/scripts/image-diff.py`                                    | Mean difference and PSNR of two screenshots                                                          |
+| `game/vita/`                                                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, input, command channel, vitaGL setup |
+| `vita/vitagl.cmake`                                             | vitaGL built from source with `vita/patches/`, for the runtime and the replay app                    |
+| `game/sound/989snd/output_dump.*`                               | `--audio-dump`: the sound mixer's output as a WAV, and the sounds it starts                          |
+| `game/graphics/vitagl_compat.*`                                 | OpenGL features the renderer uses that vitaGL lacks, indexed draws sce_gxm can take                  |
+| `game/graphics/index_lowering.h`                                | Restarted strips to triangle lists, and 16-bit index batches                                         |
+| `game/graphics/opengl_renderer/FrameCapture.*`, `FrameReplay.*` | Frame captures and their replay                                                                      |
+| `game/graphics/opengl_renderer/vita_glsl.cpp`                   | The shaders' declarations rewritten for vitaGL                                                       |
+| `game/tools/render_replay/`                                     | `render-replay`: draws a capture on the desktop                                                      |
+| `goalc/c_backend/`                                              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools       |
+| `game/goal2c/`                                                  | Mixed mode, frame fingerprints and level jumps in the runtime                                        |
+| `test/goal2c/`                                                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                               |
 
 ## Setup
 
@@ -466,9 +471,9 @@ mise run vita:replay-check  # a desktop pad script in Vita3K, every frame compar
 ```
 
 `vita:runtime` builds `gk` with VitaSDK from the top-level CMake project (preset
-`Release-vita`): the C++ runtime, the overlord and 989snd, and the renderer on
-vitaGL ([below](#the-display)), without audio output, the tools, Discord or the
-terminal REPL. Every Vita change sits behind `__vita__`, `VITA` (set by
+`Release-vita`): the C++ runtime, the overlord and 989snd with audio output, and
+the renderer on vitaGL ([below](#the-display)), without the tools, Discord or
+the terminal REPL. Every Vita change sits behind `__vita__`, `VITA` (set by
 VitaSDK's toolchain file) or `OG_VITA_NO_RENDERER` (`-DOG_VITA_RENDERER=OFF`
 builds without the renderer).
 
@@ -534,8 +539,9 @@ seconds with the IOP threads' states). Vita3K doesn't show what an app prints,
 so the logs are files. `ux0:data/opengoal/args.txt` holds the runtime's command
 line if present (`vita:data --args "..."`; add `-v` to flush the log on each
 line); without it,
-`-g jak1 --proj-path ux0:data/opengoal --config-path ux0:data/opengoal/user -- -boot -fakeiso`
-(with `--no-display` in a build without the renderer).
+`--disable-ansi -g jak1 --proj-path ux0:data/opengoal --config-path ux0:data/opengoal/config --memcard-path ux0:data/opengoal/memcards/Mcd001.ps2 -- -boot -fakeiso`
+(with `--no-display` in a build without the renderer). An `args.txt` that starts
+with `+` adds the rest to those runtime arguments (`+ -v` flushes the log).
 `ux0:data/opengoal/env.txt` sets environment variables first (`NAME=VALUE`
 lines; `vita:boot --env`), such as `OG_FRAME_CAPTURE_FRAMES` and
 `OG_SCREENSHOT_DIR` for frame captures made on the Vita, which `render-replay`
@@ -544,12 +550,13 @@ draws on the desktop.
 The command channel (`game/vita/vita_commands.cpp`) takes commands instead of
 REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 `cmd/out.txt`: `call <function> [args]`, `get <symbol>`, `set <symbol> <value>`,
-`ps`, `level`, and `start <continue point>`. `vita:boot --place <point>` uses it
-to start play at a continue point. `start` answers `busy` while a level loads
-(`loading-level` isn't the global heap): the title screen loads village1 after
-it begins, and a start in the middle of that load killed the title level and
-then overran its heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at
-the title first.
+`ps`, `level`, `levels`, `start <continue point>`, `pad`, `pos`, `track` and
+`frames` (the file's comment says what each does). It's read every 10 frames.
+`vita:boot --place <point>` uses it to start play at a continue point. `start`
+answers `busy` while a level loads (`loading-level` isn't the global heap): the
+title screen loads village1 after it begins, and a start in the middle of that
+load killed the title level and then overran its heap (`misty-start`'s abort).
+`vita:boot --wait <s>` waits at the title first.
 
 `ux0:data/opengoal/env.txt` sets environment variables (`KEY=VALUE` lines),
 which a Vita has no other way to set: the switches of
@@ -596,7 +603,8 @@ share Vita3K's log and memory card with other apps' runs, and copies
 `libshacccg.suprx` into its `ur0:data` from the default state's. `--dest DIR`
 writes the bundle to a folder instead, to copy to `ux0:data/opengoal` on a Vita.
 The bundle must come from the same build as the C: the runtime finds every
-function at its offset in the objects.
+function at its offset in the objects. It also copies the disc's save icon
+(`iso_data/jak1/DRIVERS/SAVEGAME.ICO`) for the memory card.
 
 ### The display
 
@@ -656,6 +664,78 @@ address 0 by `sceClibMemcpy` or `sceDmacMemcpy` (the link wraps both): the copy
 is skipped and its caller logged as an offset from `og_vitagl_alloc_failed`,
 which `arm-vita-eabi-addr2line -e game/gk` maps. Such a copy made Vita3K fault
 host side with no word on who made it.
+
+### Audio, input and saves
+
+```sh
+mise run vita:platform          # audio, input and save, or one of them
+```
+
+Audio: 989snd, the desktop's software mixer, mixes on a thread of its own on the
+third core and plays through `sceAudioOut` (48 kHz stereo, 512 frames a buffer)
+instead of cubeb. Music, sound effects and the overlord's streams all go through
+it. `--audio-dump <file.wav>` (every platform, off unless given, with
+`--audio-dump-seconds`) writes what the mixer makes to a WAV, and the banks it
+loads, sounds it starts and streams the overlord plays to `<file>.events.txt`.
+The WAV is the mixer's output, so an underrun doesn't show in it.
+
+Without a display nothing paces the game: it runs as fast as it can, and the
+IOP's vblank handler never runs. `--headless-fps 60` (every platform, off unless
+given) waits for each frame and runs the vblank handler, as a display's vsync
+does, so the title's intro plays at its own speed and two platforms' audio can
+be compared.
+
+Input: pad 0 comes from SceCtrl, with the display too (what SDL3's input manager
+read for it is replaced, so one mapping is in use). Its buttons are in the PS2
+pad's order. The shoulder buttons, which SceCtrl reports as L2 and R2 on a Vita,
+are L1 and R1, Jak's shoulder buttons. The rear touchpad's quarters are L2 and
+R2 (upper half) and L3 and R3 (lower half). The sticks pass through, and the
+game applies its own dead zone. The command channel's
+`pad <buttons> [lx ly [rx ry]] [for <n>]` holds input on pad 0 instead of the
+controls, for tests. `ctrl <buttons> [lx ly [rx ry]] [touch x y]... [for <n>]`
+replaces SceCtrl's sample and the rear touches instead, before the mapping, so a
+test goes through the mapping too (`padread` says what the game read). Vita3K's
+own controller mapping goes through SceCtrl too.
+
+Saves: as on Android, each game's saves are the PS2 game's folder on a PS2
+folder memory card, `ux0:data/opengoal/memcards/Mcd001.ps2/BASCUS-97124AYBABTU!`
+for Jak 1, with `icon.sys`, the disc's icon, and eight bank files of the PS2
+game's size. VitaSDK's newlib can't truncate, so the runtime appends the zeros
+that pad a bank to that size. Settings are in `ux0:data/opengoal/config`
+(`OpenGOAL/jak1/settings/pc-settings.gc`). VitaSDK's `std::filesystem` doesn't
+count a device (`ux0:`) as a path's root, so `file_util::get_file_path` treats
+such a path as absolute on the Vita; before, the game wrote its settings under
+`ux0:data/opengoal/ux0:data/opengoal/config` and never found them again.
+
+`vita:platform` (`vita/scripts/vita-platform.py`) checks all three in Vita3K:
+
+- `audio`: dumps 45 s of audio from boot, twice from the desktop's `gk` and once
+  from the Vita runtime, all without a display at 60 frames a second, and
+  compares them with `audio-compare.py`, aligned on the title's music. It
+  reports levels, spectra and the sounds and streams both started. The two
+  desktop runs show how far apart two runs of one build are.
+- `input`: starts play at `training-start`, holds the left stick forward, then
+  x, and checks that Jak moved and jumped (`pos`, `track`). Then it checks the
+  mapping with `ctrl` and `padread`: the shoulders read as L1 and R1, the
+  touchpad's quarters as L2, R2, L3 and R3, buttons and sticks pass through, and
+  the left stick forward moves Jak.
+- `save`: starts play at `village1-hut`, saves to the first slot
+  (`auto-save-command 'save`), checks the folder on the memory card, boots
+  again, loads it from the title (`auto-save-command 'restore`), and checks that
+  Jak stands in village1. Between the boots it flips `hinttitles?` in
+  `pc-settings.gc`, and checks that the second boot loads the file and writes
+  the flipped value back out (`write-to-file`). `--fresh-card` starts from an
+  empty card and no settings.
+
+Results are in `out/vita/platform/`.
+
+On a Vita: copy `opengoal.vpk` and the bundle (`vita:data --dest DIR`, to
+`ux0:data/opengoal`) as in [On a Vita](#on-a-vita), start OpenGOAL, and listen
+to the title: the Naughty Dog intro, then the logo and the title's music. With
+`+ --headless-fps 60` in `ux0:data/opengoal/args.txt` the game runs at the
+display's speed. The command channel's `start village1-hut` (in
+`ux0:data/opengoal/cmd/in.txt`) starts play, the sticks and buttons move Jak,
+and a save lands in `ux0:data/opengoal/memcards`.
 
 ## Develop
 

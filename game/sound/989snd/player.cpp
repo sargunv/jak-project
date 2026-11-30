@@ -15,6 +15,13 @@
 #endif
 #include "common/log/log.h"
 
+#include "game/sound/989snd/output_dump.h"
+
+#ifdef __vita__
+#include <psp2/audioout.h>
+#include <psp2/kernel/threadmgr.h>
+#endif
+
 namespace snd {
 
 u8 g_global_excite = 0;
@@ -28,13 +35,63 @@ Player::~Player() {
 }
 
 #ifdef __vita__
-// No audio output on the Vita yet (sceAudioOut comes with phase 6): the 989snd state still runs,
-// but nothing mixes it.
-void Player::InitCubeb() {
-  lg::info("989snd: no audio output on the Vita yet");
+// The Vita has no cubeb: a thread of its own mixes and hands the samples to sceAudioOut, on the
+// third core (SCE_KERNEL_CPU_MASK_USER_2), away from the EE and IOP threads.
+namespace {
+// 512 frames (10.7 ms) per sceAudioOutOutput; the port holds one buffer while the other mixes
+constexpr int kVitaGrain = 512;
+}  // namespace
+
+int Player::VitaAudioThread(SceSize, void* argp) {
+  auto* self = *(Player**)argp;
+  const int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, kVitaGrain, 48000,
+                                       SCE_AUDIO_OUT_MODE_STEREO);
+  if (port < 0) {
+    lg::error("989snd: sceAudioOutOpenPort failed: 0x{:08x}", (u32)port);
+    return 0;
+  }
+  lg::info("989snd: sceAudioOut port {} at 48000 Hz, {} frames per buffer", port, kVitaGrain);
+  static s16Output buffers[2][kVitaGrain];
+  int which = 0;
+  while (self->mVitaRun.load()) {
+    if (self->mVitaPaused.load()) {
+      sceKernelDelayThread(10000);
+      continue;
+    }
+    self->Tick(buffers[which], kVitaGrain);
+    // blocks until the port can take the buffer, which paces the mixer
+    sceAudioOutOutput(port, buffers[which]);
+    which ^= 1;
+  }
+  sceAudioOutOutput(port, nullptr);  // wait for the last buffer
+  sceAudioOutReleasePort(port);
+  return 0;
 }
-void Player::SetOutputPaused(bool) {}
-void Player::DestroyCubeb() {}
+
+void Player::InitCubeb() {
+  mVitaRun = true;
+  mVitaThread = sceKernelCreateThread("og-audio", &Player::VitaAudioThread, 70, 64 * 1024, 0,
+                                      SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+  if (mVitaThread < 0) {
+    lg::error("989snd: couldn't create the audio thread: 0x{:08x}", (u32)mVitaThread);
+    return;
+  }
+  Player* self = this;
+  sceKernelStartThread(mVitaThread, sizeof(self), &self);
+}
+
+void Player::SetOutputPaused(bool paused) {
+  mVitaPaused = paused;
+}
+
+void Player::DestroyCubeb() {
+  if (mVitaThread >= 0) {
+    mVitaRun = false;
+    sceKernelWaitThreadEnd(mVitaThread, nullptr, nullptr);
+    sceKernelDeleteThread(mVitaThread);
+    mVitaThread = -1;
+  }
+}
 #else
 void Player::InitCubeb() {
 #ifdef _WIN32
@@ -129,6 +186,7 @@ void Player::state_callback([[maybe_unused]] cubeb_stream* stream,
 
 void Player::Tick(s16Output* stream, int samples) {
   std::scoped_lock lock(mTickLock);
+  s16Output* const start = stream;
   static int htick = 200;
   static int stick = 48000;
   for (int i = 0; i < samples; i++) {
@@ -160,6 +218,9 @@ void Player::Tick(s16Output* stream, int samples) {
     htick++;
     *stream++ = mSynth.Tick();
   }
+  if (output_dump_enabled()) {
+    output_dump_samples(start, samples);
+  }
 }
 
 u32 Player::PlaySound(BankHandle bank_id, u32 sound_id, s32 vol, s32 pan, s32 pm, s32 pb) {
@@ -186,6 +247,9 @@ u32 Player::PlaySound(BankHandle bank_id, u32 sound_id, s32 vol, s32 pan, s32 pm
 
   handler.value()->m_sound_handle = handle;
   mHandlers.emplace(handle, std::move(handler.value()));
+  if (output_dump_enabled()) {
+    output_dump_event(fmt::format("play {} {}", output_dump_bank(bank), sound_id));
+  }
   // fmt::print("play_sound {}:{} - {}\n", bank_id, sound_id, handle);
 
   return handle;
@@ -304,7 +368,11 @@ void Player::SetMasterVolume(u32 group, s32 volume) {
 
 BankHandle Player::LoadBank(std::span<u8> bank) {
   std::scoped_lock lock(mTickLock);
-  return mLoader.BankLoad(bank);
+  auto handle = mLoader.BankLoad(bank);
+  if (output_dump_enabled() && handle) {
+    output_dump_bank_loaded(handle, bank.size());
+  }
+  return handle;
 }
 
 void Player::UnloadBank(BankHandle bank_handle) {

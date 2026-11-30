@@ -23,6 +23,11 @@
 
 static constexpr bool memcard_debug = false;
 
+// Android and the Vita keep each game's saves as the PS2 game's folder on a PS2 folder memory card
+#if defined(__ANDROID__) || defined(__vita__)
+#define OG_PS2_MEMCARD_FOLDER
+#endif
+
 using McCallbackFunc = void (*)(s32);
 
 McCallbackFunc callback;
@@ -115,12 +120,12 @@ int mc_get_total_bank_size(GameVersion) {
   return BANK_SIZE[g_game_version] + sizeof(McHeader) * 2;
 }
 
-#ifdef __ANDROID__
+#ifdef OG_PS2_MEMCARD_FOLDER
 /*
- * Android keeps each game's saves as the PS2 game does on a memory card: its folder holds the files
- * the PS2 game writes, and each bank file is as long as the PS2 game makes it. The saves directory
- * is a PS2 folder memory card (--memcard-path), so frontends sync these folders like a PS2
- * emulator's, and the same folder works in PocketGOAL, a PS2 emulator, or the PS2 game.
+ * Android and the Vita keep each game's saves as the PS2 game does on a memory card: its folder
+ * holds the files the PS2 game writes, and each bank file is as long as the PS2 game makes it. The
+ * saves directory is a PS2 folder memory card (--memcard-path), so frontends sync these folders
+ * like a PS2 emulator's, and the same folder works in PocketGOAL, a PS2 emulator, or the PS2 game.
  */
 
 // The PS2 game leaves 4 KB of zeros after each bank's footer. Checked against Jak 1's PS2 saves,
@@ -284,7 +289,7 @@ bool file_is_present(int id, int bank = 0) {
     // file doesn't exist, or size is bad. we do not want to open files that will crash on read!
     return false;
   }
-#ifdef __ANDROID__
+#ifdef OG_PS2_MEMCARD_FOLDER
   if (!mc_bank_has_save(bankname)) {
     return false;
   }
@@ -359,7 +364,7 @@ void pc_game_save_synch() {
   pc_update_card();
   auto path = mc_get_filename(g_game_version, 0);
   file_util::create_dir_if_needed_for_file(path.string());
-#ifdef __ANDROID__
+#ifdef OG_PS2_MEMCARD_FOLDER
   mc_write_ps2_files();
 #endif
 
@@ -405,9 +410,19 @@ void pc_game_save_synch() {
           // cb_savedfooter //
           if (fclose(fd) == 0) {
             // cb_closedsave //
-#ifdef __ANDROID__
+#ifdef OG_PS2_MEMCARD_FOLDER
             std::error_code ec;
-            fs::resize_file(save_path, mc_get_ps2_bank_file_size(), ec);
+            const auto ps2_size = (uintmax_t)mc_get_ps2_bank_file_size();
+            fs::resize_file(save_path, ps2_size, ec);
+            const auto size = fs::file_size(save_path, ec);
+            if (!ec && size < ps2_size) {
+              // VitaSDK's newlib can't truncate (resize_file does nothing): append the zeros
+              std::vector<u8> padding(ps2_size - size, 0);
+              if (auto pad = file_util::open_file(save_path.string().c_str(), "ab")) {
+                fwrite(padding.data(), 1, padding.size(), pad);
+                fclose(pad);
+              }
+            }
 #endif
             mc_print("All done with saving!!");
             op.operation = MemoryCardOperationKind::NO_OP;

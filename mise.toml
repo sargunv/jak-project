@@ -255,6 +255,12 @@ flag "--frame <frame>" default="1400" help="Game frame to draw and compare"
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
 run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --place "${usage_place}" --frame "${usage_frame}"'
 
+[tasks."vita:platform"]
+description = "Check the Vita runtime's audio (against the desktop's), input and saves in Vita3K"
+usage = 'arg "<check>" default="all" help="audio, input, save or all"'
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-platform.py "${usage_check}"'
+
 [tasks."vita:suite"]
 description = "Start play at every Jak 1 continue point on the Vita runtime in Vita3K and check each level loads"
 usage = '''

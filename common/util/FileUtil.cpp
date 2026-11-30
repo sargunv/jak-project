@@ -67,7 +67,7 @@ struct {
   fs::path user_config_dir_override = "";
   // by default - if the config dir is overridden, we don't use the default save location
   bool use_overridden_config_dir_for_saves = true;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   // Every game's saves, as folders on one PS2 folder memory card, which frontends sync
   fs::path memcard_dir_override = "";
 #endif
@@ -106,7 +106,7 @@ fs::path get_user_settings_dir(GameVersion game_version) {
 }
 
 fs::path get_user_memcard_dir(GameVersion game_version) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   if (!g_file_path_info.memcard_dir_override.empty()) {
     return g_file_path_info.memcard_dir_override;
   }
@@ -277,7 +277,7 @@ void override_user_config_dir(fs::path user_config_dir_override,
   g_file_path_info.use_overridden_config_dir_for_saves = use_overridden_config_dir_for_saves;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
 void override_user_memcard_dir(fs::path memcard_dir) {
   g_file_path_info.memcard_dir_override = memcard_dir;
 }
@@ -318,6 +318,17 @@ std::string get_file_path(const std::vector<std::string>& input) {
   if (input.size() == 1 && fs::path(input.at(0)).is_absolute()) {
     return input.at(0);
   }
+#ifdef __vita__
+  // Vita paths start with a device ("ux0:data/...", "app0:..."), which VitaSDK's std::filesystem
+  // doesn't count as a root, so they'd get the project folder put in front of them.
+  if (input.size() == 1) {
+    const auto& p = input.at(0);
+    const auto colon = p.find(':');
+    if (colon != std::string::npos && colon > 0 && p.find('/') > colon) {
+      return p;
+    }
+  }
+#endif
 
   auto current_path = file_util::get_jak_project_dir();
   for (auto& str : input) {

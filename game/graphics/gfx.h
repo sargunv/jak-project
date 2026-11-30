@@ -124,6 +124,9 @@ void Loop(std::function<bool()> f);
 u32 Exit();
 
 u32 vsync();
+//! Without a display, pace the game at this many frames a second and run the IOP's vblank handler
+//! each frame, as a display's vsync does (--headless-fps). 0, the default, runs it unpaced.
+void set_headless_fps(int fps);
 void register_vsync_callback(std::function<void()> f);
 void clear_vsync_callback();
 u32 sync_path();

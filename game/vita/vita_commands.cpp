@@ -17,6 +17,21 @@
  *   level                            the level the player is in, and the player's state
  *   start <continue point>           (start 'play (get-continue-by-name *game-info* "<point>")),
  *                                    or "busy" while a level loads
+ *   pad <buttons> [lx ly [rx ry]] [for <n>]
+ *                                    hold buttons ("x+square", "-" for none) and sticks (0-255,
+ *                                    128 centered, y 0 up) on pad 0 for n pad reads (one a
+ *                                    frame; without "for", until "pad off"), over the controls
+ *   pad off                          back to the Vita's controls
+ *   ctrl <buttons> [lx ly [rx ry]] [touch x y]... [for <n>]
+ *                                    replace the Vita's controls instead, before their mapping to
+ *                                    the PS2 pad: SceCtrl buttons ("cross+ltrigger", "-", or
+ *                                    #x bits), sticks, and rear touchpad touches (panel coordinates)
+ *   padread                          pad 0 as the game last read it (PS2 buttons and sticks)
+ *   pos                              the player's position (meters) and state
+ *   track <n>                        record the player's height and states for n frames
+ *   tracked                          what track recorded: frames, lowest and highest y, states
+ *   frames                           kernel dispatches (game frames) since boot
+ *   levels                           each level slot's name, status, display? and all-visible?
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -25,9 +40,11 @@
 
 #include "vita_commands.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -37,6 +54,7 @@
 #include "game/kernel/common/kscheme.h"
 #include "game/kernel/jak1/kscheme.h"
 #include "game/runtime.h"
+#include "game/vita/vita_input.h"
 #include "game/vita/vita_kernel.h"
 #include "game/vita/vita_platform.h"
 
@@ -47,6 +65,8 @@ namespace {
 
 u64 g_last = 0;
 int g_poll = 0;
+// kernel dispatches (frames) since boot; status() reads it from the heartbeat thread
+std::atomic<u64> g_dispatches{0};
 
 u8* host(u32 a) {
   return g_ee_main_mem + a;
@@ -196,12 +216,64 @@ void process_tree(u32 node, int depth, std::string* out) {
       }
     }
     *out += line + "\n";
-    u32 child = *(u32*)host(basic + 20 - 4);  // (pointer process-tree)
-    if (child) {
-      process_tree(*(u32*)host(child), depth + 1, out);
+    // (pointer process-tree), #f when there's none
+    auto deref = [](u32 p) { return p && p != (u32)s7.offset ? *(u32*)host(p) : 0u; };
+    u32 child = deref(*(u32*)host(basic + 20 - 4));
+    if (child && child != (u32)s7.offset) {
+      process_tree(child, depth + 1, out);
     }
-    u32 brother = *(u32*)host(basic + 16 - 4);
-    node = brother ? *(u32*)host(brother) : 0;
+    node = deref(*(u32*)host(basic + 16 - 4));
+    if (node == (u32)s7.offset || out->size() > (1 << 20)) {
+      break;
+    }
+  }
+}
+
+//! The player's position in meters and the name of its state, false without a player.
+bool target_pos(float trans[3], std::string* state) {
+  u32 t = sym_value(symbol("*target*").offset);
+  if (type_name(t) != "target") {
+    return false;
+  }
+  u32 root = *(u32*)host(t + 112 - 4);  // process-drawable root (trsqv)
+  if (type_name(root).empty()) {
+    return false;
+  }
+  memcpy(trans, host(root + 16 - 4), 3 * sizeof(float));  // trs trans
+  for (int i = 0; i < 3; i++) {
+    trans[i] /= 4096.f;
+  }
+  u32 st = *(u32*)host(t + 56 - 4);
+  *state = "#f";
+  if (st && st != (u32)s7.offset) {
+    u32 name = *(u32*)host(st + 4 - 4);
+    *state = type_name(name) == "symbol" ? symbol_name(name) : describe(name);
+  }
+  return true;
+}
+
+//! `track`: the player's height and states, every frame for a while
+struct Track {
+  int left = 0;
+  int frames = 0;
+  float min_y = 0, max_y = 0;
+  std::vector<std::string> states;  // in order, each once
+};
+Track g_track;
+
+void track_frame() {
+  float trans[3];
+  std::string state;
+  if (!target_pos(trans, &state)) {
+    return;
+  }
+  if (g_track.frames++ == 0) {
+    g_track.min_y = g_track.max_y = trans[1];
+  }
+  g_track.min_y = std::min(g_track.min_y, trans[1]);
+  g_track.max_y = std::max(g_track.max_y, trans[1]);
+  if (std::find(g_track.states.begin(), g_track.states.end(), state) == g_track.states.end()) {
+    g_track.states.push_back(state);
   }
 }
 
@@ -317,14 +389,128 @@ std::string run(const std::string& line) {
     g_last = call(sym_value(start.offset), {(u64)jak1::intern_from_c("play").offset, point});
     return "ok " + describe(g_last);
   }
+  if (cmd == "pad" && words.size() == 2 && words[1] == "off") {
+    vita_input::release();
+    return "ok pad off";
+  }
+  if (cmd == "pad" && words.size() >= 2) {
+    u16 buttons;
+    if (!vita_input::parse_buttons(words[1], &buttons)) {
+      return "error unknown button in " + words[1];
+    }
+    int frames = -1;
+    std::vector<int> sticks;
+    for (size_t i = 2; i < words.size(); i++) {
+      if (words[i] == "for" && i + 1 < words.size()) {
+        frames = std::stoi(words[++i]);
+      } else {
+        sticks.push_back(std::stoi(words[i]));
+      }
+    }
+    if (sticks.size() != 0 && sticks.size() != 2 && sticks.size() != 4) {
+      return "error pad takes 0, 2 or 4 stick values";
+    }
+    while (sticks.size() < 4) {
+      sticks.push_back(128);
+    }
+    vita_input::inject(buttons, sticks[0], sticks[1], sticks[2], sticks[3], frames);
+    return "ok pad " + vita_input::describe();
+  }
+  if (cmd == "ctrl" && words.size() >= 2) {
+    static const char* names[16] = {"select",   "l3",       "r3",     "start",  "up",    "right",
+                                    "down",     "left",     "ltrigger", "rtrigger", "l1",  "r1",
+                                    "triangle", "circle",   "cross",  "square"};
+    vita_input::Controls c;
+    c.buttons = 0;
+    if (words[1].rfind("#x", 0) == 0) {
+      c.buttons = (u32)std::stoul(words[1].substr(2), nullptr, 16);
+    } else if (words[1] != "-") {
+      size_t pos = 0;
+      while (pos <= words[1].size()) {
+        size_t end = std::min(words[1].find('+', pos), words[1].size());
+        auto name = words[1].substr(pos, end - pos);
+        auto it = std::find(std::begin(names), std::end(names), name);
+        if (it == std::end(names)) {
+          return "error unknown button " + name;
+        }
+        c.buttons |= 1u << (it - std::begin(names));
+        pos = end + 1;
+      }
+    }
+    int frames = -1;
+    std::vector<int> sticks;
+    for (size_t i = 2; i < words.size(); i++) {
+      if (words[i] == "for" && i + 1 < words.size()) {
+        frames = std::stoi(words[++i]);
+      } else if (words[i] == "touch" && i + 2 < words.size()) {
+        c.touches.push_back({std::stoi(words[i + 1]), std::stoi(words[i + 2])});
+        i += 2;
+      } else {
+        sticks.push_back(std::stoi(words[i]));
+      }
+    }
+    if (sticks.size() != 0 && sticks.size() != 2 && sticks.size() != 4) {
+      return "error ctrl takes 0, 2 or 4 stick values";
+    }
+    while (sticks.size() < 4) {
+      sticks.push_back(128);
+    }
+    c.lx = sticks[0];
+    c.ly = sticks[1];
+    c.rx = sticks[2];
+    c.ry = sticks[3];
+    vita_input::inject_controls(c, frames);
+    return "ok ctrl " + vita_input::describe();
+  }
+  if (cmd == "padread") {
+    return "ok padread " + vita_input::last_read();
+  }
+  if (cmd == "levels") {
+    u32 lg = sym_value(symbol("*level*").offset);
+    if (type_name(lg) != "level-group") {
+      return "error the game isn't up";
+    }
+    auto sym_text = [&](u32 v) { return type_name(v) == "symbol" ? symbol_name(v) : describe(v); };
+    std::string out = fmt::format("ok vis? {}", sym_text(*(u32*)host(lg + 24 - 4)));
+    for (int i = 0; i < 3; i++) {
+      u32 lev = lg + 96 + i * 2608;  // level-group's inline levels, #xa30 bytes each
+      out +=
+          fmt::format("\n{} status {} display? {} all-visible? {}",
+                      sym_text(*(u32*)host(lev + 4 - 4)), sym_text(*(u32*)host(lev + 20 - 4)),
+                      sym_text(*(u32*)host(lev + 376 - 4)), sym_text(*(u32*)host(lev + 396 - 4)));
+    }
+    return out;
+  }
+  if (cmd == "frames") {
+    return fmt::format("ok frames {}", g_dispatches.load());
+  }
+  if (cmd == "pos") {
+    float trans[3];
+    std::string state;
+    if (!target_pos(trans, &state)) {
+      return "error no target";
+    }
+    return fmt::format("ok pos {:.3f} {:.3f} {:.3f} target-state {}", trans[0], trans[1], trans[2],
+                       state);
+  }
+  if (cmd == "track" && words.size() == 2) {
+    g_track = Track();
+    g_track.left = std::stoi(words[1]);
+    return fmt::format("ok tracking {} frames", g_track.left);
+  }
+  if (cmd == "tracked") {
+    std::string states;
+    for (auto& st : g_track.states) {
+      states += (states.empty() ? "" : ",") + st;
+    }
+    return fmt::format("ok tracked {} frames y {:.3f} {:.3f} states {}", g_track.frames,
+                       g_track.frames ? g_track.min_y : 0.f, g_track.frames ? g_track.max_y : 0.f,
+                       states.empty() ? "-" : states);
+  }
   return "error unknown command: " + line;
 }
 
 }  // namespace
-
-namespace {
-std::atomic<u64> g_dispatches{0};
-}
 
 std::string status() {
   std::string current = "none";
@@ -348,7 +534,11 @@ std::string status() {
 
 void poll() {
   g_dispatches++;
-  if (++g_poll < 30) {
+  if (g_track.left > 0) {
+    g_track.left--;
+    track_frame();
+  }
+  if (++g_poll < 10) {  // six times a second at 60 fps
     return;
   }
   g_poll = 0;
@@ -381,7 +571,12 @@ void poll() {
     if (line.empty()) {
       continue;
     }
-    std::string result = run(line);
+    std::string result;
+    try {
+      result = run(line);
+    } catch (const std::exception& e) {
+      result = std::string("error ") + e.what();
+    }
     lg::info("[cmd] {} -> {}", line, result);
     if (out) {
       fprintf(out, "> %s\n%s\n", line.c_str(), result.c_str());

@@ -7,6 +7,7 @@
 #include "stream.h"
 
 #include <cstring>
+#include <string>
 
 #include "common/util/Assert.h"
 #include "common/util/FileUtil.h"
@@ -20,6 +21,9 @@
 #include "game/overlord/jak1/srpc.h"
 #include "game/runtime.h"
 #include "game/sce/iop.h"
+#include "game/sound/989snd/output_dump.h"
+
+#include "fmt/format.h"
 
 using namespace iop;
 
@@ -198,6 +202,11 @@ void* RPC_PLAY([[maybe_unused]] unsigned int fno, void* _cmd, int size) {
     }
 
     auto vag = FindVAGFile(namebuf);
+    if (cmd->result != 2 && snd::output_dump_enabled()) {  // --audio-dump: plays and stops
+      snd::output_dump_event(fmt::format("stream {} {} {}", cmd->result,
+                                         std::string(cmd->name, strnlen(cmd->name, 48)),
+                                         vag ? "found" : "missing"));
+    }
     memcpy(namebuf, "VAGWAD  ", 8);
     strcpy(&namebuf[8], gLanguage);
 

@@ -1,8 +1,9 @@
 """Build the Vita data bundle for Jak 1 and copy it where the Vita runtime reads it.
 
 The Vita runtime reads ux0:data/opengoal: out/jak1/iso (the game's CGO and DGO files, built from
-the ISO on a desktop, and its text, music and streams), and out/jak1/fr3 (the renderer's levels).
-The objects inside must be the ones vita/scripts/vita-goal2c.py translated to C, since the runtime
+the ISO on a desktop, and its text, music and streams), out/jak1/fr3 (the renderer's levels), and
+the disc's save icon (iso_data/jak1/DRIVERS/SAVEGAME.ICO) for the memory card. The objects inside
+must be the ones vita/scripts/vita-goal2c.py translated to C, since the runtime
 finds each function in them at its offset, so both come from the same out/jak1.
 
 On Vita3K's memory card it also puts libshacccg.suprx in ur0:data, copied from the default Vita3K
@@ -58,7 +59,12 @@ def copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
         t.unlink(missing_ok=True)
         # cp -c clones on APFS (no space, instant); fall back to a copy
         if sys.platform == "darwin":
-            if subprocess.run(["cp", "-c", "-p", str(f), str(t)]).returncode == 0:
+            if (
+                subprocess.run(
+                    ["cp", "-c", "-p", str(f), str(t)], check=False
+                ).returncode
+                == 0
+            ):
                 continue
         shutil.copy2(f, t)
     for t in dst.iterdir():
@@ -96,6 +102,13 @@ def main() -> int:
             shutil.copy2(default, shacccg)
         if not shacccg.exists():
             print("warning: no libshacccg.suprx in Vita3K: the renderer can't compile shaders")
+    # The disc's save icon, which the runtime copies into the save folder on the memory card
+    # (game/kernel/common/kmemcard.cpp), as Android's installer keeps it with the disc files
+    icon = ROOT / "iso_data/jak1/DRIVERS/SAVEGAME.ICO"
+    if icon.exists():
+        shutil.copy2(icon, dest / "out/jak1/iso/SAVEGAME.ICO")
+    else:
+        print(f"no {icon.relative_to(ROOT)}: saves on the memory card get no icon")
     assets = ROOT / "game/assets/sdl_controller_db.txt"
     if assets.exists():
         (dest / "game/assets").mkdir(parents=True, exist_ok=True)

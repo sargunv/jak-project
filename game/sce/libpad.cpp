@@ -6,6 +6,9 @@
 #include "game/graphics/gfx.h"
 #include "game/kernel/common/kernel_types.h"
 #include "game/system/hid/input_bindings.h"
+#ifdef __vita__
+#include "game/vita/vita_input.h"
+#endif
 
 /*!
  * @file libpad.cpp
@@ -93,6 +96,10 @@ int scePadRead(int port, int /*slot*/, u8* rdata) {
       cpad->button0 |= pad_data.value()->button_data.at(i) << i;
     }
   }
+#ifdef __vita__
+  // the Vita's own controls, and input from the command channel
+  vita_input::read_pad(port, cpad);
+#endif
 
   return 32;
 }

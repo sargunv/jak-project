@@ -42,7 +42,10 @@ come after Jak 1.
   written for ARMv7. Desktop pad scripts replay there frame for frame: the game
   state and DMA chain hash the same as the desktop's in every frame
   (`mise run vita:replay-check`), once both flush denormals and the desktop's
-  mips2c code doesn't fuse multiply-adds. No sound or input yet.
+  mips2c code doesn't fuse multiply-adds. Its sound plays through `sceAudioOut`
+  (the title's music and effects match the desktop's), pad input moves Jak, and
+  a save made in the game, and the settings, survive a restart and load
+  (`mise run vita:platform`, below).
 - The renderer builds for the Vita on vitaGL (`replay.vpk`). The desktop game
   saves frame captures, and `render-replay` draws them identically to the game.
   In Vita3K, with a `libshacccg.suprx` from a Vita, every shader Jak 1 draws
@@ -93,9 +96,11 @@ come after Jak 1.
    music changes (the deterministic game waits forever for the music load, on
    the desktop too), 30 fps in the game (the display now always paces by
    vertical blanks, but a `pc-settings.gc` with `(fps 30)` didn't change the
-   target in Vita3K: not found why), and the render thread. Then sound
-   (sceAudioOut) and input.
-7. Renderer: run `replay.vpk` on a Vita (README's
+   target in Vita3K: not found why), and the render thread.
+7. Audio and input on a Vita: the audio thread's load on its core (989snd's
+   mixer is per sample, in C++), underruns, and the controls by hand (README's
+   [Audio, input and saves](README.md#audio-input-and-saves)).
+8. Renderer: run `replay.vpk` on a Vita (README's
    [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
    More captures (beach, a cutscene, the HUD and text), then: the PS2's
    constant-alpha blends in the shaders (`vitagl_compat.cpp` picks the nearest
@@ -118,6 +123,15 @@ come after Jak 1.
 - **64 MB of GOAL memory on the Vita.** The Vita commits all of a memory block,
   and retail Jak 1 uses under 63 MB of the desktop's 128 (no debug heap), so the
   Vita's GOAL memory is 64 MB, which left the room for the renderer.
+- **Input reads SceCtrl, not SDL3's Vita gamepad.** SceCtrl is what SDL's Vita
+  backend reads anyway, in the PS2 pad's bit order. With the display, the
+  SceCtrl reader replaces what the input manager read for pad 0, so one mapping
+  (shoulders as L1 and R1, the rear touchpad for L2, R2, L3, R3) is in use and
+  the command channel's `ctrl` checks it. SDL's rebinding isn't used.
+- **Audio is compared paced.** Without a display the game runs unpaced, so the
+  title's intro advanced at a rate that depended on the machine and no two
+  platforms' audio lined up. `--headless-fps 60` paces both sides as a display
+  would.
 - **Mixed mode runs on arm64, not x86-64.** The plan had the backend target
   x86-64 for the desktop check, as jak-vita does on Linux. This Mac has no
   Rosetta 2, and Colima's Linux VM runs x86-64 only through QEMU, too slow to
@@ -355,7 +369,7 @@ Ahead-of-time backend (goal2c, from jak-vita):
 Vita runtime (phase 3):
 
 - [x] `Release-vita` preset: gk with VitaSDK into `opengoal.vpk` (`OGVT00010`),
-      extended memory mode, without the renderer, audio output and tools
+      extended memory mode, without the renderer and tools
       (`mise run vita:runtime`).
 - [x] All of Jak 1 to C for the Vita (`vita:goal2c`): 518 of 518 objects
       byte-identical to the game's, 10076 functions and every top level; only
@@ -385,7 +399,20 @@ Vita runtime (phase 3):
       held a level's compressed file, its decompressed data and a copy of that
       at once (about 90 MB for beach), the copy's allocation failed and it was
       copied to address 0. Now the file is read in place.
-- [ ] Sound output (sceAudioOut), input.
+- [x] Sound output: 989snd mixes on its own core and plays through
+      `sceAudioOut`. The title's music and sound effects match the desktop's
+      (below). `--audio-dump` taps the mixer on any platform.
+- [x] Input: SceCtrl as the PS2 pad (shoulders as L1 and R1), the rear
+      touchpad's quarters for L2, R2, L3 and R3, and pad input from the command
+      channel. Injected input moves Jak and makes him jump at `training-start`;
+      a SceCtrl sample injected before the mapping (`ctrl`) checks the mapping.
+- [x] Saves: the PS2 game's folder on a PS2 folder memory card in
+      `ux0:data/opengoal/memcards`, as on Android; settings in
+      `ux0:data/opengoal/config`. A save at `village1-hut` survives a restart
+      and loads from the title, and so do the settings (until this was fixed
+      they went under `ux0:data/opengoal/ux0:data/...` and were never found).
+- [x] Streamed audio: the title's Naughty Dog and logo intros, VAG streams the
+      overlord reads from `VAGWAD.ENG`, play and match the desktop's.
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -416,7 +443,8 @@ Phase 0 spikes:
   - [x] In the game runtime: Geyser Rock and Sandover draw in play, close to the
         desktop's frame (`vita:frame`), in Vita3K.
   - [ ] Every level and renderer Jak 1 uses, checked the same way.
-- [ ] Phase 6: audio and input.
+- [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
+      thread's load still need a Vita.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
 
@@ -470,6 +498,45 @@ denormals kept, frame 0 already differed (`*math-camera*` holds a denormal the
 Vita reads as -0). The one DMA frame of the recording isn't explained yet (the
 game state is equal there). Vita3K runs the game headless at about 3 times real
 time.
+
+### Audio, input and saves in Vita3K
+
+Method: `mise run vita:platform` (`vita/scripts/vita-platform.py`) on an
+M-series Mac mini, Vita3K build 4477, the runtime built from goal2c's LLVM IR.
+Audio: 45 s from boot without a display at 60 frames a second
+(`--headless-fps 60`), twice from the desktop's `gk` and once from the Vita
+runtime (`--audio-dump`), compared over 30 s from the title's music, aligned on
+its start and then by cross-correlation (`audio-compare.py`). Those 30 s hold
+the title's music, the Naughty Dog and logo intros (VAG streams from
+`VAGWAD.ENG`) and the title's sound effects. The long-term spectrum is each of
+40 bands' energy over the 30 s.
+
+| Audio, the title's first 30 s           | Desktop against desktop | Desktop against Vita   |
+| --------------------------------------- | ----------------------- | ---------------------- |
+| Level (dBFS)                            | -29.33 and -29.33       | -29.33 and -29.33      |
+| Long-term spectrum correlation          | 1.0000                  | 1.0000                 |
+| Long-term spectrum difference           | 0.01 to 0.04 dB         | 0.01 to 0.05 dB        |
+| Spectrum correlation, 21 ms frames      | 0.970 to 0.991          | 0.886 to 0.953         |
+| Sounds started, first run               | 100 and 114, 95 matched | 100 and 96, 89 matched |
+| Streams `NDINTRO`, `LOINTRO`, first run | 0.35 s, 15.74 s         | 0.27 s, 15.75 s        |
+
+Three runs of the whole check; where a cell has one number, every run gave it.
+Sounds match when the same bank and sound start within 1 s. Without
+`--headless-fps` the game runs as fast as it can (200 to 270 frames a second in
+Vita3K, more on the desktop) and the title's intro is cut short at a rate that
+depends on the machine: the long-term spectra then differ by 1.5 to 6.7 dB.
+
+| Input and saves                       | Result                                                    |
+| ------------------------------------- | --------------------------------------------------------- |
+| Left stick forward for 120 frames     | Jak moves 19.0 m (to the same spot in every run)          |
+| x for 30 frames                       | `target-jump`, Jak rises 3.48 m, lands                    |
+| Game frames a second, headless        | 200 to 270 (nothing paces the game without a display)     |
+| Save at `village1-hut` (fresh card)   | `bank0.bin` 71680 bytes, the PS2 game's size              |
+| Restart, `'restore` from the title    | `village1`, `target-stance` 3 s later                     |
+| `'restore` from the title, empty card | stays at the title (`target-title-wait`)                  |
+| `ctrl`: shoulders, touch quarters     | L1, R1; L2, R2 (upper), L3, R3 (lower), as `padread`      |
+| `ctrl`: left stick forward, 120       | Jak moves 18.3 to 19.4 m (from where the checks left him) |
+| Settings, `hinttitles?` flipped       | found and loaded on the next boot, written back flipped   |
 
 ### Renderer replay (Geyser Rock, frame 1400)
 

@@ -18,7 +18,11 @@
 #include "../common/synth.h"
 #include "game/sound/989snd/vagvoice.h"
 
-#ifndef __vita__
+#ifdef __vita__
+#include <atomic>
+
+#include <psp2/types.h>
+#else
 #include "third-party/cubeb/cubeb/include/cubeb/cubeb.h"
 #endif
 
@@ -90,7 +94,12 @@ class Player {
   VoiceManager mVmanager;
   s32 mTick{0};
 
-#ifndef __vita__
+#ifdef __vita__
+  SceUID mVitaThread{-1};
+  std::atomic<bool> mVitaRun{false};
+  std::atomic<bool> mVitaPaused{false};
+  static int VitaAudioThread(SceSize args, void* argp);
+#else
   cubeb* mCtx{nullptr};
   cubeb_stream* mStream{nullptr};
 
