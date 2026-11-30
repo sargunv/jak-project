@@ -21,6 +21,15 @@ struct LevelData {
   std::array<std::vector<TieOpenGL>, tfrag3::TIE_GEOS> tie_data;
   std::array<std::vector<GLuint>, tfrag3::TIE_GEOS> tfrag_vertex_data;
   std::vector<GLuint> shrub_vertex_data;
+#ifdef __vita__
+  // The Vita's shrub trees, in pieces (LoaderStages.cpp): piece i holds the tree's vertices
+  // starts[i] to starts[i + 1] in buffers[i] (0 when vitaGL had no memory for it).
+  struct ShrubChunks {
+    std::vector<u32> starts;
+    std::vector<GLuint> buffers;
+  };
+  std::vector<ShrubChunks> shrub_chunks;  // shrub_vertex_data is all 0 there
+#endif
   GLuint collide_vertices;
 
   GLuint merc_vertices;

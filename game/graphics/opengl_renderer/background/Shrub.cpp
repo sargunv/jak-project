@@ -68,6 +68,115 @@ void Shrub::render(DmaFollower& dma, SharedRenderState* render_state, ScopedProf
   render_all_trees(settings, render_state, prof);
 }
 
+namespace {
+//! The shrub shader's inputs, from the ShrubGpuVertex buffer bound to GL_ARRAY_BUFFER, in the bound
+//! vertex array.
+void set_up_shrub_attribs() {
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glEnableVertexAttribArray(2);
+  glEnableVertexAttribArray(3);
+
+  glVertexAttribPointer(0,                                          // location 0 in the shader
+                        3,                                          // 3 values per vert
+                        GL_FLOAT,                                   // floats
+                        GL_FALSE,                                   // normalized
+                        sizeof(tfrag3::ShrubGpuVertex),             // stride
+                        (void*)offsetof(tfrag3::ShrubGpuVertex, x)  // offset (0)
+  );
+
+  glVertexAttribPointer(1,                                          // location 1 in the shader
+                        2,                                          // 3 values per vert
+                        GL_FLOAT,                                   // floats
+                        GL_FALSE,                                   // normalized
+                        sizeof(tfrag3::ShrubGpuVertex),             // stride
+                        (void*)offsetof(tfrag3::ShrubGpuVertex, s)  // offset (0)
+  );
+
+  glVertexAttribPointer(2,                               // location 1 in the shader
+                        3,                               // 4 color components
+                        GL_UNSIGNED_BYTE,                // u8
+                        GL_TRUE,                         // normalized (255 becomes 1)
+                        sizeof(tfrag3::ShrubGpuVertex),  //
+                        (void*)offsetof(tfrag3::ShrubGpuVertex, rgba_base)  //
+  );
+
+  glVertexAttribIPointer(3,                               // location 2 in the shader
+                         1,                               // 1 values per vert
+                         GL_UNSIGNED_SHORT,               // u16
+                         sizeof(tfrag3::ShrubGpuVertex),  // stride
+                         (void*)offsetof(tfrag3::ShrubGpuVertex, color_index)  // offset (0)
+  );
+}
+}  // namespace
+
+#ifdef __vita__
+/*!
+ * The Vita draws a tree from its pieces (LevelData::ShrubChunks): a vertex array per piece, and
+ * each draw's strips sorted by piece, their indices made the piece's own, in
+ * single_draw_index_buffer (kept in main memory by vitagl_compat as a GL_DYNAMIC_DRAW index buffer,
+ * which it lowers at each draw).
+ */
+void Shrub::set_up_vita_chunks(Tree& out,
+                               const tfrag3::ShrubTree& tree,
+                               const LevelData::ShrubChunks& chunks) {
+  out.chunk_buffers = chunks.buffers;
+  out.chunk_vaos.assign(chunks.buffers.size(), 0);
+  for (size_t c = 0; c < chunks.buffers.size(); c++) {
+    glGenVertexArrays(1, &out.chunk_vaos[c]);
+    glBindVertexArray(out.chunk_vaos[c]);
+    glBindBuffer(GL_ARRAY_BUFFER, chunks.buffers[c]);
+    if (chunks.buffers[c]) {
+      set_up_shrub_attribs();
+    }
+  }
+  glBindVertexArray(0);
+
+  std::vector<u32> indices;
+  std::vector<std::vector<u32>> per_chunk(chunks.buffers.size());
+  out.segments.clear();
+  out.draw_segments.clear();
+  for (const auto& draw : tree.static_draws) {
+    for (auto& v : per_chunk) {
+      v.clear();
+    }
+    const u32* idx = tree.indices.data() + draw.first_index_index;
+    u32 i = 0;
+    while (i < draw.num_indices) {
+      const u32 strip = i;
+      u32 lo = UINT32_MAX;
+      for (; i < draw.num_indices && idx[i] != UINT32_MAX; i++) {
+        lo = std::min(lo, idx[i]);
+      }
+      if (lo != UINT32_MAX && !per_chunk.empty()) {
+        const size_t c =
+            std::upper_bound(chunks.starts.begin(), chunks.starts.end(), lo) - chunks.starts.begin() - 1;
+        const u32 base = chunks.starts[c];
+        auto& dst = per_chunk[std::min(c, per_chunk.size() - 1)];
+        for (u32 k = strip; k < i; k++) {
+          dst.push_back(idx[k] - base);
+        }
+        dst.push_back(UINT32_MAX);
+      }
+      i++;  // the restart
+    }
+    out.draw_segments.emplace_back(out.segments.size(), 0);
+    for (u32 c = 0; c < per_chunk.size(); c++) {
+      if (!per_chunk[c].empty()) {
+        out.segments.push_back({c, (u32)indices.size(), (u32)per_chunk[c].size()});
+        indices.insert(indices.end(), per_chunk[c].begin(), per_chunk[c].end());
+        out.draw_segments.back().second++;
+      }
+    }
+  }
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out.single_draw_index_buffer);
+  if (!indices.empty()) {
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(u32), indices.data(),
+                 GL_DYNAMIC_DRAW);
+  }
+}
+#endif
+
 void Shrub::update_load(const LevelData* loader_data) {
   const tfrag3::Level* lev_data = loader_data->level.get();
   // We changed level!
@@ -109,46 +218,16 @@ void Shrub::update_load(const LevelData* loader_data) {
     m_trees[l_tree].colors = &tree.time_of_day_colors;
     m_trees[l_tree].index_data = tree.indices.data();
     glBindBuffer(GL_ARRAY_BUFFER, m_trees[l_tree].vertex_buffer);
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glEnableVertexAttribArray(2);
-    glEnableVertexAttribArray(3);
-
-    glVertexAttribPointer(0,                                          // location 0 in the shader
-                          3,                                          // 3 values per vert
-                          GL_FLOAT,                                   // floats
-                          GL_FALSE,                                   // normalized
-                          sizeof(tfrag3::ShrubGpuVertex),             // stride
-                          (void*)offsetof(tfrag3::ShrubGpuVertex, x)  // offset (0)
-    );
-
-    glVertexAttribPointer(1,                                          // location 1 in the shader
-                          2,                                          // 3 values per vert
-                          GL_FLOAT,                                   // floats
-                          GL_FALSE,                                   // normalized
-                          sizeof(tfrag3::ShrubGpuVertex),             // stride
-                          (void*)offsetof(tfrag3::ShrubGpuVertex, s)  // offset (0)
-    );
-
-    glVertexAttribPointer(2,                               // location 1 in the shader
-                          3,                               // 4 color components
-                          GL_UNSIGNED_BYTE,                // u8
-                          GL_TRUE,                         // normalized (255 becomes 1)
-                          sizeof(tfrag3::ShrubGpuVertex),  //
-                          (void*)offsetof(tfrag3::ShrubGpuVertex, rgba_base)  //
-    );
-
-    glVertexAttribIPointer(3,                               // location 2 in the shader
-                           1,                               // 1 values per vert
-                           GL_UNSIGNED_SHORT,               // u16
-                           sizeof(tfrag3::ShrubGpuVertex),  // stride
-                           (void*)offsetof(tfrag3::ShrubGpuVertex, color_index)  // offset (0)
-    );
+    set_up_shrub_attribs();
 
     glGenBuffers(1, &m_trees[l_tree].single_draw_index_buffer);
     glGenBuffers(1, &m_trees[l_tree].index_buffer);
+#ifdef __vita__
+    set_up_vita_chunks(m_trees[l_tree], tree, loader_data->shrub_chunks.at(l_tree));
+#endif
+    glBindVertexArray(m_trees[l_tree].vao);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_trees[l_tree].index_buffer);
-#ifndef __vita__  // the Vita draws from the index list made each frame (no_multidraw), not this
+#ifndef __vita__  // the Vita draws from its own index list (set_up_vita_chunks)
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, tree.indices.size() * sizeof(u32), tree.indices.data(),
                  GL_STATIC_DRAW);
 #endif
@@ -222,6 +301,11 @@ void Shrub::discard_tree_cache() {
     glDeleteBuffers(1, &tree.index_buffer);
     glDeleteBuffers(1, &tree.single_draw_index_buffer);
     glDeleteVertexArrays(1, &tree.vao);
+#ifdef __vita__
+    for (auto& vao : tree.chunk_vaos) {
+      glDeleteVertexArrays(1, &vao);
+    }
+#endif
   }
 
   m_trees.clear();
@@ -285,11 +369,6 @@ void Shrub::render_tree(int idx,
   if (!m_has_level) {
     return;
   }
-#ifdef __vita__
-  if (!tree.vertex_buffer) {
-    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
-  }
-#endif
 
   if (m_color_result.size() < tree.colors->color_count) {
     m_color_result.resize(tree.colors->color_count);
@@ -321,10 +400,18 @@ void Shrub::render_tree(int idx,
   tree.perf.tod_time.add(setup_timer.getSeconds());
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
 
   tree.perf.cull_time.add(0);
   Timer index_timer;
+#ifdef __vita__
+  // the index list was made at load (set_up_vita_chunks): every draw is visible
+  if (false) {
+#else
   if (render_state->no_multidraw) {
+#endif
     u32 idx_buffer_size = make_all_visible_index_list(
         m_cache.draw_idx_temp.data(), m_cache.index_temp.data(), *tree.draws, tree.index_data);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx_buffer_size * sizeof(u32), m_cache.index_temp.data(),
@@ -347,6 +434,28 @@ void Shrub::render_tree(int idx,
     const auto& multidraw_indices = m_cache.multidraw_offset_per_stripdraw[draw_idx];
     const auto& singledraw_indices = m_cache.draw_idx_temp[draw_idx];
 
+#ifdef __vita__
+    if (tree.draw_segments.at(draw_idx).second == 0) {
+      continue;
+    }
+    // each piece of the tree this draw uses (set_up_vita_chunks)
+    auto draw_vita = [&]() {
+      const auto [first, count] = tree.draw_segments[draw_idx];
+      for (u32 s = first; s < first + count; s++) {
+        const auto& seg = tree.segments[s];
+        if (!tree.chunk_buffers[seg.chunk]) {
+          continue;  // vitaGL had no memory for it
+        }
+        if ((int)seg.chunk != bound_chunk) {
+          glBindVertexArray(tree.chunk_vaos[seg.chunk]);
+          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.single_draw_index_buffer);
+          bound_chunk = seg.chunk;
+        }
+        glDrawElements(GL_TRIANGLE_STRIP, seg.count, GL_UNSIGNED_INT,
+                       (void*)(seg.first * sizeof(u32)));
+      }
+    };
+#else
     if (render_state->no_multidraw) {
       if (singledraw_indices.second == 0) {
         continue;
@@ -356,6 +465,7 @@ void Shrub::render_tree(int idx,
         continue;
       }
     }
+#endif
 
     if ((int)draw.tree_tex_id != last_texture) {
       glBindTexture(GL_TEXTURE_2D, m_textures->at(draw.tree_tex_id));
@@ -371,7 +481,12 @@ void Shrub::render_tree(int idx,
 
     tree.perf.draws++;
 
+#ifdef __vita__
+    draw_vita();
+    if (false) {
+#else
     if (render_state->no_multidraw) {
+#endif
       glDrawElements(GL_TRIANGLE_STRIP, singledraw_indices.second, GL_UNSIGNED_INT,
                      (void*)(singledraw_indices.first * sizeof(u32)));
     } else {
@@ -392,7 +507,12 @@ void Shrub::render_tree(int idx,
         glUniform1f(glGetUniformLocation(render_state->shaders[ShaderId::SHRUB].id(), "alpha_max"),
                     double_draw.aref_second);
         glDepthMask(GL_FALSE);
+#ifdef __vita__
+        draw_vita();
+        if (false) {
+#else
         if (render_state->no_multidraw) {
+#endif
           glDrawElements(GL_TRIANGLE_STRIP, singledraw_indices.second, GL_UNSIGNED_INT,
                          (void*)(singledraw_indices.first * sizeof(u32)));
         } else {
