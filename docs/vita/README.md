@@ -683,6 +683,14 @@ ruins). `OG_VITA_BATCH_SPAN=<n>` splits draws into batches spanning at most n +
 which reads vertices where they are, keeps 65535 (500 batches a frame at Rolling
 Hills instead of 3000).
 
+`OG_VITA_COPY_STATS=1` (in `env.txt`, e.g. `vita:frame --env`) logs, every 60
+frames, what each bucket renderer makes Vita3K copy into that ring (vitaGL gives
+each vertex attribute a stream of its own, and Vita3K copies each from the
+draw's lowest vertex to its highest), how much of it is vertices the draws name,
+and the renderers' `glBufferData` calls of 128 KB or more. `vita:frame` and
+`vita:walk` report the draws Vita3K skipped (`vita3k_skipped_draws`, the walk's
+"Skipped draws").
+
 The glow sprites' depth probes need depth textures, which the Vita doesn't have,
 and their draws ended up over the scene's far pixels (the lime green and orange
 skies). The Vita skips them and draws glows as if every probe passed, so glows
@@ -828,27 +836,27 @@ not in deterministic mode. From an empty memory card it waits for the title's
 "press start", presses start, New Game and the first slot (the game saves there
 and starts the intro), waits through the intro until Jak stands at Geyser Rock,
 runs him forward, jumps, punches and spins him, plays the training course for
-two of its four power cells, then takes him through the warp gate to Sandover,
+three of its four power cells, then takes him through the warp gate to Sandover,
 runs him there and saves to the first slot (`auto-save-command 'save`, as a
 checkpoint does). A second boot then loads the save from the title (start, Load
 Game, the first slot) and checks that Jak stands in Sandover.
 
 Geyser Rock's warp gate opens only once its four power cells are collected.
-`vita:play` plays the training course for two of them
-(`vita/scripts/training_course.py`): the cell on the path, and the seven scout
-fly crates, which are iron, so Jak breaks each with an uppercut (r1 + square) or
-a dive when he lands on top; the seventh fly brings the second cell. Then he
-walks back to the gate's switch. The other two cells, behind the precursor door
-(blue eco from the vent on the ridge) and on top of the cliff, are given as
-their pickups do: the route there stopped Jak where the mesh shows a way (past
-the thorn trench on the way north, and at the climb's first ledge on the beach;
-`level-nav.py training --door-and-cliff` writes that route, and
-`training_course.py` has the vent and door steps). Jak follows a route of
-waypoints (`training-route.json`) with `walk`, and jumps where the route jumps
-(x held while `walk` steers, then higher, then double jumps). The game holds him
-during hints and a cell's moment (`target-grab`); the course waits those out. If
-he dies he comes back at a checkpoint and walks the course's own route back from
-its waypoint nearest to him.
+`vita:play` plays the training course for three of them
+(`vita/scripts/training_course.py`): the cell on the path; the seven scout fly
+crates, which are iron, so Jak breaks each with an uppercut (r1 + square) or a
+dive when he lands on top (the seventh fly brings the second cell); and the cell
+behind the precursor door. For that one he climbs from the meadow past the
+thorns and up the rock steps to the training ground, crosses the plank bridge to
+the blue eco vent, runs back with the eco through the door, which opens for him,
+takes the cell and walks back the way he came to the gate's switch. The cell on
+top of the cliff is given as its pickup does: the route there stopped Jak at the
+climb's first ledge on the beach (`level-nav.py training --cliff` adds it). Jak
+follows a route of waypoints (`training-route.json`) with `walk`, and jumps
+where the route jumps (x held while `walk` steers, then higher, then double
+jumps). The game holds him during hints and a cell's moment (`target-grab`); the
+course waits those out. If he dies he comes back at a checkpoint and walks the
+course's own route back from its waypoint nearest to him.
 
 The route comes from `vita/scripts/level-nav.py training` over Geyser Rock's
 collision mesh (the decompiler's `rip_collision`, whose obj now groups faces by
@@ -856,7 +864,11 @@ surface): a 0.5 m grid of floors with walls and headroom, A* with steps, drops
 and jumps of up to 2.5 m, away from edges, crates and training dummies, and away
 from the deadly surfaces. Those (a `deadlyup` pat event: thorns that throw Jak
 up) killed him on the meadow until the planner knew them. The route holds
-positions only, no game data.
+positions only, no game data. The door's way is set by hand in `level-nav.py`
+(`DOOR_IN`, `DOOR_CELL`, `DOOR_OUT`) from where Jak stood in Vita3K, found by
+teleporting him above a point and reading where he landed: the ripped mesh lacks
+the vent's plank bridge, its ways past the rocks are under overhangs, and the
+pit past the door drops into a pond Jak can't climb out of.
 
 `--give-cells` gives all four cells through the command channel instead, as
 their pickups do (`(adjust *game-info* 'fuel-cell <task>)`,

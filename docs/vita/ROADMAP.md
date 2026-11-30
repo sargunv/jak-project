@@ -67,15 +67,15 @@ come after Jak 1; Jak 2's work has started (its own section below).
   and attacking under pad input, the warp gate to Sandover, a save there, and a
   second boot that loads it from the title's menu. Pad input comes through the
   command channel, not deterministic mode. Geyser Rock's training course is
-  played by pad for two of the four power cells that open the warp gate (the
+  played by pad for three of the four power cells that open the warp gate (the
   cell on the path and the seven scout flies, along a route planned over the
-  level's collision mesh, `training_course.py`); the precursor door's and the
-  cliff's cells are still given through the command channel. Jak rides the flut
-  flut (`vita:mechanics`), Klaww starts his fight, the dark eco plant lowers its
-  head once Jak has killed its aphids by pad, and Gol and Maia's robot goes
-  through its blue stage to the dark eco bomb; desktop pad scripts replay frame
-  for frame at Klaww's, the dark eco plant's and Gol and Maia's continue points
-  too. No boss is beaten yet.
+  level's collision mesh, `training_course.py`) and the precursor door's with
+  blue eco from the vent (a way set by hand); the cliff's cell is still given
+  through the command channel. Jak rides the flut flut (`vita:mechanics`), Klaww
+  starts his fight, the dark eco plant lowers its head once Jak has killed its
+  aphids by pad, and Gol and Maia's robot goes through its blue stage to the
+  dark eco bomb; desktop pad scripts replay frame for frame at Klaww's, the dark
+  eco plant's and Gol and Maia's continue points too. No boss is beaten yet.
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the renderer and platform merges): the desktop
   `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
@@ -163,7 +163,18 @@ Jak 1:
    to a `vita:play` or a driven session, and every run went to its end. Not
    shown to be what stopped those two earlier runs. Not the DECI2 listener: the
    Vita never opens it (it waits for the REPL's protocol, which no code
-   registers), so nothing on the host can reach it.
+   registers), so nothing on the host can reach it. A lead (session 4): a driven
+   session at Geyser Rock, about 70 minutes of teleports, falls and deaths,
+   ended in an abort (`udf` after `_kill_r`, so `abort()`, likely an uncaught
+   `std::bad_alloc`). Before it, newlib's heap had grown to its 279 MB with 136
+   MB in use and no free block over 512 KB; the arena had grown from 148 MB over
+   the hour while the bytes in use stayed near 140 MB. With
+   `OG_VITA_BIG_ALLOCS=128`, vitaGL allocated 512 KB blocks for the CPU about
+   1500 times in a few minutes, and `OG_VITA_COPY_STATS=1` shows `sprite`
+   handing vitaGL about 300 KB with `glBufferData` every frame (new storage each
+   time, freed frames later). A 200 s run of teleports didn't grow the arena, so
+   what grows it isn't pinned down yet. Next: log the arena's growth with the
+   allocation that grew it, and give stream buffers storage in fixed sizes.
 6. The bosses' fights are started, not won (`vita:mechanics`): Klaww starts
    stage 1 (boulders) once Jak is put on his side of the lava (`poke`), but Jak
    then goes back to the continue point and Klaww to waiting (stage 2, after the
@@ -197,25 +208,15 @@ Jak 1:
 11. Renderer: run `replay.vpk` on a Vita (README's
     [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame
     time.
-12. The rest of the training course by pad: the precursor door (blue eco from
-    the vent on the ridge, `training_course.py` has the step) and the cliff.
-    `level-nav.py training --door-and-cliff` plans them, but in Vita3K Jak
-    stopped where the mesh shows a way: by the thorn trench on the way north
-    (logs along it; going around over the rocks east of it, a 2.3 m jump up
-    didn't land), and at the climb's first ledge on the beach (that grid has no
-    walls: its ledges are narrower than the walls' cells). Next: walls as thin
-    lines between cells instead of whole cells, and a look at each stop with a
-    screenshot. The route is fixed (`training-route.json`): after a death Jak
-    walks it back from its waypoint nearest to him, which works where the route
-    passes near the checkpoint (the beach).
-
-13. Vita3K after `vita/port`'s shrub pieces (session 3's walk): the vertex ring
-    fills again at `ogre-start` and `swamp-start` (698 and 858 skipped draws a
-    run; Klaww and a plant missing), though no single kind of renderer fills it
-    alone. Next: count what each kind copies a frame (Vita3K's
-    `bind_vertex_streams`) and lower the shrub segments' batches together, or a
-    smaller span for shrubs. And `snow-start`'s black frame where its own
-    capture draws a rock on the desktop (2 of 2 runs).
+12. The last of the training course by pad: the cliff's cell
+    (`level-nav.py training --cliff` plans it; in Vita3K Jak stopped at the
+    climb's first ledge on the beach, where the grid without walls shows a way).
+    The precursor door's cell is played since session 4, on a way set by hand
+    from where Jak stood in Vita3K: the ripped mesh lacks the plank bridge to
+    the blue eco vent, its ways past the rocks north of the meadow are under
+    overhangs, and the pit past the door drops into a pond Jak can't climb out
+    of. The same probing (teleport Jak above a point, drop him, read where he
+    lands) would map the cliff's ledges.
 
 ## How the plan changed
 
@@ -566,8 +567,15 @@ Vita runtime (phase 3):
 - [x] `vita:play --start training-start` reaches Sandover (the intro's task is
       closed as the intro's last scene does).
 - [x] The flut flut, ridden by pad input (`vita:mechanics`).
-- [x] Geyser Rock's training course by pad, the path's cell and the scout flies
-      (`vita:play`); the door and the cliff are still given.
+- [x] Geyser Rock's training course by pad, the path's cell, the scout flies and
+      the precursor door's cell with blue eco from the vent (`vita:play`); the
+      cliff's is still given.
+- [x] Shrubs drawn once: since `vita/port`'s shrub pieces, each shrub draw on
+      the Vita also ran the desktop's `glMultiDrawElements` with the unsorted
+      list's offsets (twice the vertex copies in Vita3K, stray triangles).
+      Shrubs are culled by instance group on the Vita (the desktop draws every
+      shrub of the level each frame). `ogre-start` 0 skipped draws (was 623),
+      `snow-start` draws again.
 - [x] The dark eco plant's fight up to its lowered head (`vita:mechanics`).
 - [ ] On a Vita.
 
@@ -935,6 +943,50 @@ piece (each piece's segments lowered into batches of their own). At `snow-start`
 the Vita's camera at frame 1600 is against a rock (the game with the display
 isn't the same frame as the desktop's, as above), and the Vita drew black where
 the desktop draws that rock (Next, item 13).
+
+Session 4, after the shrub fix (shrubs drawn once and culled by instance group)
+and `vita/port`'s trees in 1 MB pieces, same method; "skipped" is the draws
+Vita3K skipped because its vertex ring was full, now in `walk.md`. All 23 drew
+their frame with no OpenGL errors and no skipped draws:
+
+| Place              |  Mean |     PSNR | Renderers alone | Session 3 | Skipped |
+| ------------------ | ----: | -------: | --------------: | --------: | ------: |
+| `training-start`   |   6.3 | 26.64 dB |        28.32 dB |     28.32 |       0 |
+| `village1-hut`     |   5.7 | 23.81 dB |        27.67 dB |     27.66 |       0 |
+| `beach-start`      |   6.0 | 27.33 dB |        32.72 dB |     32.75 |       0 |
+| `jungle-start`     |   6.0 | 24.18 dB |        26.46 dB |     26.46 |       0 |
+| `jungle-tower`     |   2.7 | 30.87 dB |        36.48 dB |     36.47 |       0 |
+| `misty-start`      |   3.3 | 29.91 dB |        35.18 dB |     35.20 |       0 |
+| `firecanyon-start` |   4.5 | 27.86 dB |        30.71 dB |     31.42 |       0 |
+| `village2-start`   |   3.4 | 29.93 dB |        32.92 dB |     32.56 |       0 |
+| `sunken-start`     |   2.0 | 33.98 dB |        39.88 dB |     39.89 |       0 |
+| `sunkenb-start`    |   6.4 | 22.35 dB |        39.27 dB |     39.05 |       0 |
+| `swamp-start`      |   2.4 | 31.85 dB |        36.85 dB |     29.48 |       0 |
+| `rolling-start`    |   4.4 | 28.66 dB |        30.30 dB |     29.90 |       0 |
+| `ogre-start`       |   5.6 | 24.68 dB |        34.14 dB |     24.60 |       0 |
+| `village3-start`   |   7.0 | 23.98 dB |        36.99 dB |     36.78 |       0 |
+| `snow-start`       | 113.0 |  5.60 dB |        38.17 dB |      2.37 |       0 |
+| `maincave-start`   |   2.1 | 31.74 dB |        39.02 dB |     38.99 |       0 |
+| `darkcave-start`   |   1.7 | 34.55 dB |        40.93 dB |     40.94 |       0 |
+| `robocave-start`   |   2.3 | 29.68 dB |        36.65 dB |     36.11 |       0 |
+| `lavatube-start`   |   8.9 | 24.13 dB |        32.96 dB |     32.98 |       0 |
+| `citadel-start`    |  28.7 | 13.46 dB |        38.23 dB |     38.39 |       0 |
+| `finalboss-start`  |   1.8 | 35.37 dB |        43.95 dB |     43.97 |       0 |
+| `demo-start`       |  84.7 |  7.80 dB |         7.80 dB |      7.80 |       0 |
+| `title-start`      |   1.6 | 23.56 dB |        36.05 dB |     37.05 |       0 |
+
+The regression came from `vita/port`'s shrub pieces: after `draw_vita()` the
+desktop's `glMultiDrawElements` still ran, with offsets into the tree's original
+index list, against the Vita's sorted, piece-local one. With
+`OG_VITA_COPY_STATS=1` (what each renderer makes Vita3K copy a frame) Klaww's
+frame copied 370 MB against Vita3K's ring of at most 256 MB, shrubs 228 MB of
+it. Drawing them once and culling instance groups out of view: 200 MB (tie 116
+MB, of which 51 MB are vertices its draws name; shrubs 61 MB). `snow-start` no
+longer draws black; its frame N still isn't the desktop's (the Vita's camera
+looks down at Jak from high up; its log loads the sage's village3 introduction
+scene just before), so only the renderers-alone number judges it.
+`title-start`'s game frame differs more from the desktop's than before (23.6 dB)
+while its renderers alone stay at 36 dB.
 
 What the first walk found, and why:
 
