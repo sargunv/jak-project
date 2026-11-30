@@ -18,6 +18,7 @@
 #include "game/sound/989snd/output_dump.h"
 
 #ifdef __vita__
+#include "game/vita/vita_perf.h"
 #include <psp2/audioout.h>
 #include <psp2/kernel/threadmgr.h>
 #endif
@@ -58,7 +59,10 @@ int Player::VitaAudioThread(SceSize, void* argp) {
       sceKernelDelayThread(10000);
       continue;
     }
-    self->Tick(buffers[which], kVitaGrain);
+    {
+      vita_perf::Scope perf(vita_perf::AUDIO);
+      self->Tick(buffers[which], kVitaGrain);
+    }
     // blocks until the port can take the buffer, which paces the mixer
     sceAudioOutOutput(port, buffers[which]);
     which ^= 1;

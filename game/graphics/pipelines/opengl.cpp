@@ -59,6 +59,7 @@
 #endif
 #ifdef __vita__
 #include "game/vita/vita_display.h"
+#include "game/vita/vita_perf.h"
 #endif
 
 // The OpenGL version the renderer needs, for error messages
@@ -936,6 +937,9 @@ void GLDisplay::render() {
       draw_splash(fbuf_w, fbuf_h);
     }
 
+#ifdef __vita__
+    vita_perf::Scope perf_render(vita_perf::RENDER);
+#endif
     render_game_frame(
         game_res_w, game_res_h, fbuf_w, fbuf_h, Gfx::g_global_settings.lbox_w,
         Gfx::g_global_settings.lbox_h, Gfx::g_global_settings.msaa_samples,
@@ -984,7 +988,9 @@ void GLDisplay::render() {
   {
     auto p = scoped_prof("swap-buffers");
 #ifdef __vita__
+    vita_perf::Scope perf_swap(vita_perf::SWAP);
     vita::swap_buffers();
+    vita_perf::drawn_frame();
 #else
     SDL_GL_SwapWindow(m_window);
 #endif
