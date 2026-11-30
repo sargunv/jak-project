@@ -124,6 +124,8 @@ def vita(args, until: int, out: pathlib.Path) -> str:
         env_txt["GOAL2C_FLUSH_DENORMALS"] = "1"
     env_txt.update(kv.split("=", 1) for kv in args.env)
     (data / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in env_txt.items()))
+    # without a display, as the desktop's check runs (its DMA chains are compared)
+    (data / "args.txt").write_text("+ --no-display\n")
     # a copy of the VPK, so stopping this Vita3K (by its VPK's path) leaves others running
     vpk = out / "opengoal.vpk"
     shutil.copy(args.vpk, vpk)

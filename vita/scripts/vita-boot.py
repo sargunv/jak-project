@@ -52,7 +52,8 @@ def main() -> int:
     ap.add_argument(
         "--no-display",
         action="store_true",
-        help="boot without a display (writes args.txt; without it, args.txt is left as it is)",
+        help="boot without a display (writes args.txt; without it, an args.txt without the display "
+        "is removed, any other left as it is)",
     )
     ap.add_argument(
         "--vita3k-config",
@@ -97,10 +98,9 @@ def main() -> int:
     for f in (data / "cmd/in.txt", data / "cmd/out.txt", data / "cmd/shot.txt"):
         f.unlink(missing_ok=True)
     if args.no_display:
-        (data / "args.txt").write_text(
-            "--no-display --disable-ansi -g jak1 --proj-path ux0:data/opengoal "
-            "--config-path ux0:data/opengoal/user -- -boot -fakeiso\n"
-        )
+        (data / "args.txt").write_text("+ --no-display\n")
+    elif (data / "args.txt").exists() and "--no-display" in (data / "args.txt").read_text().split():
+        (data / "args.txt").unlink()  # with the display (another script's args.txt said without)
     if args.env:
         (data / "env.txt").write_text("".join(e + "\n" for e in args.env))
     else:

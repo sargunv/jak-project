@@ -1,7 +1,7 @@
 """Start play at every Jak 1 continue point on the Vita runtime in Vita3K; check each level loads.
 
 Runs out/build/Release-vita/game/opengoal.vpk (mise run vita:runtime) with the data bundle
-(mise run vita:data) in Vita3K without a display, like vita-boot.py, but in one Vita3K session for
+(mise run vita:data) in Vita3K without a display (--display: with it), in one Vita3K session for
 all places: once the title screen is up, it sends `start <place>` through the command channel
 (game/vita/vita_commands.cpp) for each continue point of goal_src/jak1/engine/level/level-info.gc
 in turn, asks for the level's status (`method *level* 25 '<level>`, level-status) and the player's
@@ -175,6 +175,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=60, help="seconds for a level to load")
     ap.add_argument("--settle", type=float, default=10, help="seconds to run once it's active")
     ap.add_argument("--boot-timeout", type=float, default=120, help="seconds to the title")
+    ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     args = ap.parse_args()
     home = os.environ.get("VITA3K_HOME")
     if not home:
@@ -190,6 +191,8 @@ def main() -> int:
         if missing:
             sys.exit(f"error: not continue points: {' '.join(missing)}")
         todo = [known[p] for p in args.places]
+    # args.txt: the default command line, without the display unless --display
+    (data / "args.txt").write_text("+\n" if args.display else "+ --no-display\n")
     OUT.mkdir(parents=True, exist_ok=True)
     vpk = pathlib.Path(args.vpk).resolve()
     start = time.monotonic()
