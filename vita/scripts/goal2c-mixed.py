@@ -587,7 +587,13 @@ SUITE_PLACES = [
     "lavatube-start",
     "citadel-start",
     "finalboss-start",
+    "demo-start",  # the demo level (DEM.DGO: demo-obs)
+    "title-start",
 ]
+# without the pad script (the player doesn't touch the pad), for --seconds * 2, with -debug:
+# intro-start plays the opening cutscene, which loads the intro level (INT.DGO: evilbro, whose
+# inspect methods are in the debug segment) about 86 s in; any input skips it
+SUITE_STILL = ["intro-start"]
 SUITE_MECHANICS = {
     "misty-bike": ZOOMER,
     "firecanyon-start": ZOOMER,
@@ -610,6 +616,10 @@ def suite(args) -> int:
     base += ["--goalc-kernel"] if args.goalc_kernel else []
     for place in SUITE_PLACES:
         jobs.append((place, [*base, "--jump", place], {}))
+    for place in SUITE_STILL:
+        cmd = [*base, "--jump", place, "--replay", "", "--debug", "--tag", place + "-still"]
+        cmd += ["--seconds", str(2 * args.seconds)]
+        jobs.append((place + "+still+debug", cmd, {}))
     for place, progress in SUITE_MECHANICS.items():
         name = place + "+progress"
         jobs.append((name, [*base, "--jump", place, "--tag", name], progress))
