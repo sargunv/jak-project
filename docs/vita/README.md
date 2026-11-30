@@ -51,7 +51,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to LLVM IR (or C) for the Vita runtime                                           |
 | `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                                     |
 | `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                       |
-| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)           |
+| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point (Jak 2: its suite's) in one Vita3K run, checks each level        |
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
@@ -587,6 +587,13 @@ runtime stopping (Vita3K is started again for the next place). Logs per place go
 to `out/vita/suite/`. Like `vita:data` and `vita:boot`, it uses the state folder
 `$VITA3K_HOME/home-runtime` unless `OG_VITA3K_STATE` names another (one per
 checkout or task, so that runs at the same time don't share a memory card).
+`--game jak2` does the same over the places of Jak 2's desktop suite (53), with
+the levels each continue point wants, level-group's `level-status` (method 28)
+and logs in `out/vita/suite-jak2/`. Jak 2's kernel logs "dkernel: ... (this is
+okay)" when a level defines a type the game already has; that doesn't fail a
+place. The script reads only the result of the command it sent: under load, the
+first command after boot can wait more than its 15 s for the title's loads, and
+its late answer used to be taken for the next command's.
 
 `vita:replay-check` (`vita/scripts/vita-replay.py --place training-start`)
 compares the Vita with the desktop frame by frame. Both runs are deterministic,
@@ -802,6 +809,7 @@ export OG_VITA3K_STATE=$VITA3K_HOME/home-jak2     # a Vita3K state of its own (a
 mise run vita:data --game jak2                    # out/jak2's bundle, 5 GB, beside Jak 1's
 mise run vita:boot --game jak2                    # to the title, with the display
 mise run vita:boot --game jak2 --place ctysluma-start --audio --walk   # Haven City
+mise run vita:suite --game jak2 [--display]       # every suite place in one Vita3K run
 python3 vita/scripts/vita-jumps.py                # every suite place, one boot each, no display
 ```
 
