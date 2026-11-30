@@ -94,14 +94,17 @@ constexpr int OG_VITA_TEXTURE20_UNIT = 15;
 #endif
 inline void og_glPrimitiveRestartIndex(GLuint) {}
 #define glPrimitiveRestartIndex og_glPrimitiveRestartIndex
-// and turning it on or off is a no-op (vitaGL would set GL_INVALID_ENUM)
+// and turning it on or off is a no-op (vitaGL would set GL_INVALID_ENUM), as is debug output.
+#ifndef GL_DEBUG_OUTPUT
+#define GL_DEBUG_OUTPUT 0x92E0
+#endif
 inline void og_glEnable(GLenum cap) {
-  if (cap != GL_PRIMITIVE_RESTART) {
+  if (cap != GL_PRIMITIVE_RESTART && cap != GL_DEBUG_OUTPUT) {
     glEnable(cap);
   }
 }
 inline void og_glDisable(GLenum cap) {
-  if (cap != GL_PRIMITIVE_RESTART) {
+  if (cap != GL_PRIMITIVE_RESTART && cap != GL_DEBUG_OUTPUT) {
     glDisable(cap);
   }
 }
@@ -197,7 +200,6 @@ inline void og_glGetTexImage(GLenum, GLint, GLenum, GLenum, void*) {
 #ifndef GLAPIENTRY
 #define GLAPIENTRY
 #endif
-#define GL_DEBUG_OUTPUT 0x92E0
 #define GL_DEBUG_SOURCE_API 0x8246
 #define GL_DEBUG_TYPE_OTHER 0x8251
 #define GL_DEBUG_TYPE_PERFORMANCE 0x8250
@@ -235,6 +237,39 @@ inline void og_glDebugMessageControl(GLenum, GLenum, GLenum, GLsizei, const GLui
 #define GL_READ_BUFFER 0x0C02
 #define GL_TEXTURE_MAX_LEVEL 0x813D
 #define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
+
+// What vitaGL can't do, as no-ops instead of GL errors:
+// - GL_TEXTURE_MAX_LEVEL (a texture's mip count follows what's uploaded),
+// - depth textures (GlowRenderer's probes of the depth buffer; TODO: glow sprites aren't tested
+//   against depth on the Vita),
+// - 10-bit normals (etie's, TODO: decode them from bytes in the shader).
+inline void og_glTexParameteri(GLenum target, GLenum pname, GLint param) {
+  if (pname != GL_TEXTURE_MAX_LEVEL) {
+    glTexParameteri(target, pname, param);
+  }
+}
+#define glTexParameteri og_glTexParameteri
+inline void og_glFramebufferTexture2D(GLenum target,
+                                      GLenum attachment,
+                                      GLenum textarget,
+                                      GLuint texture,
+                                      GLint level) {
+  if (attachment != GL_DEPTH_ATTACHMENT && attachment != GL_DEPTH_STENCIL_ATTACHMENT) {
+    glFramebufferTexture2D(target, attachment, textarget, texture, level);
+  }
+}
+#define glFramebufferTexture2D og_glFramebufferTexture2D
+inline void og_glVertexAttribPointer(GLuint index,
+                                     GLint size,
+                                     GLenum type,
+                                     GLboolean normalized,
+                                     GLsizei stride,
+                                     const void* pointer) {
+  if (type != GL_INT_2_10_10_10_REV) {
+    glVertexAttribPointer(index, size, type, normalized, stride, pointer);
+  }
+}
+#define glVertexAttribPointer og_glVertexAttribPointer
 
 // Queries vitaGL doesn't answer, which would leave the renderer's variables uninitialized.
 // Uniform buffer views (merc's bones) can start at any 16-byte vector.
@@ -289,6 +324,9 @@ inline void og_glTexImage2D(GLenum target,
   if (!pixels && format == GL_RGB) {
     internal_format = GL_RGBA;
     format = GL_RGBA;
+  }
+  if (format == GL_DEPTH_STENCIL) {
+    return;  // no depth textures (above)
   }
   if (level == 0) {
     const size_t texels = (size_t)width * height;

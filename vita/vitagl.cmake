@@ -13,6 +13,13 @@ foreach(line ${og_vitagl_pins})
   endif()
 endforeach()
 string(REPLACE "$VITAGL_COMMIT" "${VITAGL_COMMIT}" VITAGL_SRC_URL "${VITAGL_SRC_URL}")
+# OG_VITAGL_LOG_ERRORS: vitaGL logs its errors (failed allocations among them) with sceClibPrintf,
+# which Vita3K puts in its log
+option(OG_VITAGL_LOG_ERRORS "vitaGL: log errors with sceClibPrintf (LOG_ERRORS=1)" OFF)
+set(og_vitagl_log "")
+if(OG_VITAGL_LOG_ERRORS)
+  set(og_vitagl_log LOG_ERRORS=1)
+endif()
 include(ExternalProject)
 ExternalProject_Add(og_vitagl_build
   URL "${VITAGL_SRC_URL}"
@@ -27,7 +34,7 @@ ExternalProject_Add(og_vitagl_build
   BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}" make clean
   COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}"
                 make -j6 NO_DEBUG=1 HAVE_GLSL_UBOS=1 HAVE_GLSL_TEXTURE_SIZE=1 HAVE_SHARK_LOG=1
-                HAVE_SHADER_CACHE=1
+                HAVE_SHADER_CACHE=1 ${og_vitagl_log}
   INSTALL_COMMAND ""
   BUILD_BYPRODUCTS "<SOURCE_DIR>/libvitaGL.a")
 ExternalProject_Get_Property(og_vitagl_build SOURCE_DIR)

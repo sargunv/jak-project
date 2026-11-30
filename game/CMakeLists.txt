@@ -486,6 +486,11 @@ if(VITA)
         SceIofilemgr_stub SceLibKernel_stub SceKernelThreadMgr_stub SceSysmodule_stub
         SceAppMgr_stub SceAppUtil_stub ScePower_stub SceCtrl_stub SceNet_stub SceNetCtl_stub
         m z)
+    # Drop unused code (with the renderer it's ~18 MB). Besides the size: vita-elf-create needs a few
+    # KB free after the code segment, before the data segment's 64 KB boundary, and fails when the
+    # code ends just short of it (as the replay app found, vita/CMakeLists.txt).
+    target_compile_options(runtime PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(gk PRIVATE -Wl,--gc-sections)
     # Extended memory mode (ATTRIBUTE2 = 12): GOAL memory and two levels need more than the 256 MB
     # of a normal app (docs/vita/ROADMAP.md)
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")

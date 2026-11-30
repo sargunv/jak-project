@@ -24,6 +24,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,6 +57,11 @@ using index_lowering::Batch;
 struct BufferInfo {
   uint32_t generation = 0;
   bool dynamic = false;
+  // Element buffers uploaded each frame (stream, dynamic) stay here, in main memory, and are
+  // drawn as client indices: vitaGL would allocate them anew at each upload and free them frames
+  // later, and its pools and newlib's heap ran out of room in a block (a failed allocation crashed
+  // Vita3K). Their draws are lowered on the CPU or copied by vitaGL anyway.
+  std::vector<uint8_t> cpu;
 };
 
 struct RangeKey {
@@ -376,9 +382,18 @@ void og_vita_count_texture(size_t bytes) {
 
 void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
-    auto& info = g_buffers[bound_element_buffer()];
+    const GLuint name = bound_element_buffer();
+    auto& info = g_buffers[name];
     info.generation++;
     info.dynamic = usage != GL_STATIC_DRAW;
+    if (info.dynamic && name) {
+      info.cpu.resize(size > 0 ? (size_t)size : 0);
+      if (data && size > 0) {
+        memcpy(info.cpu.data(), data, (size_t)size);
+      }
+      return;
+    }
+    std::vector<uint8_t>().swap(info.cpu);
   }
   // vitaGL hands empty buffers to sce_gxm as they are
   if (size > 0) {
@@ -408,7 +423,14 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
 void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
     // the loader fills static buffers in pieces: that's still one upload
-    g_buffers[bound_element_buffer()].generation++;
+    auto& info = g_buffers[bound_element_buffer()];
+    info.generation++;
+    if (info.dynamic) {
+      if ((size_t)(offset + size) <= info.cpu.size()) {
+        memcpy(info.cpu.data() + offset, data, (size_t)size);
+      }
+      return;
+    }
   }
   glBufferSubData(target, offset, size, data);
 }
@@ -417,12 +439,15 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   if (count <= 0) {
     return;
   }
+  const GLuint buffer = bound_element_buffer();
   if (type != GL_UNSIGNED_INT || !index_lowering::can_lower((int)mode)) {
-    glDrawElements(mode, count, type, indices);
-    return;
+    auto it = buffer ? g_buffers.find(buffer) : g_buffers.end();
+    if (it == g_buffers.end() || !it->second.dynamic) {
+      glDrawElements(mode, count, type, indices);
+      return;
+    }
   }
 
-  const GLuint buffer = bound_element_buffer();
   if (!buffer) {
     // client memory
     const auto* src = static_cast<const uint32_t*>(indices);
@@ -434,8 +459,29 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
     return;
   }
 
-  const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(buffer);
   const uintptr_t offset = (uintptr_t)indices;
+  {
+    auto it = g_buffers.find(buffer);
+    if (it != g_buffers.end() && it->second.dynamic) {
+      // kept in main memory (BufferInfo::cpu): drawn as client indices
+      const size_t bytes = type == GL_UNSIGNED_INT ? 4 : type == GL_UNSIGNED_SHORT ? 2 : 1;
+      if (offset + (size_t)count * bytes > it->second.cpu.size()) {
+        return;
+      }
+      const uint8_t* src = it->second.cpu.data() + offset;
+      if (type == GL_UNSIGNED_INT && index_lowering::can_lower((int)mode) &&
+          needs_lowering(reinterpret_cast<const uint32_t*>(src), count)) {
+        draw_lowered_client(mode, reinterpret_cast<const uint32_t*>(src), count);
+      } else {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        glDrawElements(mode, count, type, src);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+      }
+      return;
+    }
+  }
+
+  const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(buffer);
   if (!head->ptr || offset + (size_t)count * 4 > (size_t)head->size) {
     fprintf(stderr, "glDrawElements: indices %u..%u outside the %d-byte buffer\n", (unsigned)offset,
             (unsigned)(offset + count * 4), (int)head->size);
