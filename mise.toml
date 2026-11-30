@@ -192,6 +192,38 @@ args=(--timeout "${usage_timeout}")
 vita/tools/vita3k-run.sh "$vpk" "${args[@]}"
 """
 
+[tasks."vita:goal2c"]
+description = "Translate all of Jak 1's GOAL code to C for the Vita runtime (out/goal2c/vita/jak1)"
+run = "python3 vita/scripts/vita-goal2c.py"
+
+[tasks."vita:runtime"]
+description = "Build the Vita game runtime with Jak 1's code in C: out/build/Release-vita/game/opengoal.vpk"
+usage = 'flag "--no-goal2c" help="Keep the C from the last vita:goal2c"'
+run = """
+[[ ${usage_no_goal2c:-false} == true ]] || python3 vita/scripts/vita-goal2c.py
+cmake --preset Release-vita
+cmake --build out/build/Release-vita --target opengoal.vpk-vpk -j6
+ls -l out/build/Release-vita/game/opengoal.vpk
+"""
+
+[tasks."vita:data"]
+description = "Build the Vita data bundle for Jak 1 and copy it onto the memory card of the runtime's Vita3K runs"
+usage = '''
+flag "--dest <dir>" help="A folder for the bundle instead (to copy to ux0:data/opengoal on a Vita)"
+flag "--args <args>" help="The runtime's command line (args.txt); default: boot without a display"
+'''
+env = { OG_VITA3K_STATE = "{{ env.VITA3K_HOME }}/home-runtime" }
+run = 'python3 vita/scripts/vita-data.py ${usage_dest:+--dest "$usage_dest"} ${usage_args:+--args "$usage_args"}'
+
+[tasks."vita:boot"]
+description = "Boot Jak 1 on the Vita runtime in Vita3K without a display and check that it reaches a level"
+usage = '''
+flag "--timeout <seconds>" default="300" help="How long to let it run"
+flag "--place <point>" help="Also start play at this continue point through the command channel"
+'''
+env = { OG_VITA3K_STATE = "{{ env.VITA3K_HOME }}/home-runtime" }
+run = 'python3 vita/scripts/vita-boot.py --timeout "${usage_timeout}" ${usage_place:+--place "$usage_place"}'
+
 [tasks."secrets:push"]
 description = "Set the repository's Actions secrets (signing keys) from fnox.toml"
 run = "fnox export --format env | gh secret set --repo sargunv/jak-project --env-file -"

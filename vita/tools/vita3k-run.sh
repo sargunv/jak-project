@@ -19,7 +19,8 @@
 #
 # Vita3K keeps its state in $VITA3K_HOME/home (through CFFIXED_USER_HOME, which macOS honors for
 # the home folder), so it never touches a Vita3K you use yourself. The memory card is
-# $VITA3K_HOME/home/Library/Application Support/Vita3K/Vita3K/fs/ux0.
+# $VITA3K_HOME/home/Library/Application Support/Vita3K/Vita3K/fs/ux0. OG_VITA3K_STATE names another
+# folder instead, for two runs at once (the game runtime uses $VITA3K_HOME/home-runtime).
 #
 # Exits 0 when the app exited with code 0 by itself, wrote every --log file and every screenshot
 # asked for while it ran was saved.
@@ -62,7 +63,9 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 rm -f "$out"/*
 
-home="$VITA3K_HOME/home"
+# OG_VITA3K_STATE: another state folder, so runs of different apps at once don't share
+# Vita3K's log and memory card
+home="${OG_VITA3K_STATE:-$VITA3K_HOME/home}"
 base="$home/Library/Application Support/Vita3K/Vita3K"
 fs="$base/fs"
 mkdir -p "$base"

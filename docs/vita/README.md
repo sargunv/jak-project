@@ -3,11 +3,12 @@
 Work toward Jak 1 on the PS Vita, then Jak 2 and Jak 3, kept in this fork next
 to the Android port. The plan is
 [issue #3](https://github.com/sargunv/jak-project/issues/3): compile GOAL ahead
-of time to 32-bit ARM, port the runtime, and draw with vitaGL. Nothing of the
-game runs on the Vita yet. What's here so far is the toolchain, the emulator set
-up for unattended runs, the desktop reference on macOS, goal2c (GOAL to C and to
-LLVM IR) checked in the desktop game in mixed mode, and the phase 0 spikes and
-bench, run in Vita3K.
+of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
+Vita runtime in Vita3K without a display, all of its code native, and reaches a
+level ([the game runtime](#the-game-runtime)); it has no picture or sound yet.
+Also here: the toolchain, the emulator set up for unattended runs, the desktop
+reference on macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop
+game in mixed mode, and the phase 0 spikes and bench, run in Vita3K.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -15,7 +16,8 @@ bench, run in Vita3K.
 community port of Jak 1 to the Vita through C. Its `vita/` app and logging were
 the starting point for `vita/`, its goal2c backend (GOAL to C) and desktop mixed
 mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
-`12cf2c50`), and the files that reuse its code say so.
+`12cf2c50`), the Vita runtime's native kernel follows its design for an ARM
+kernel, and the files that reuse its code say so.
 
 ## Layout
 
@@ -34,6 +36,10 @@ mode are in `goalc/c_backend/` and `game/goal2c/` (from branch `fase1-goal2c` at
 | `vita/scripts/goal2c-mixed.py`  | Runs goal2c's C in the desktop game and compares every frame                                   |
 | `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump                                           |
 | `vita/scripts/llvm-spike.py`    | The bench's inputs, its desktop run and the code sizes                                         |
+| `vita/scripts/vita-goal2c.py`   | All of Jak 1's code to C for the Vita runtime                                                  |
+| `vita/scripts/vita-data.py`     | The Vita data bundle, onto Vita3K's memory card or into a folder                               |
+| `vita/scripts/vita-boot.py`     | Boots the Vita runtime in Vita3K and checks it reaches a level                                 |
+| `game/vita/`                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel                |
 | `goalc/c_backend/`              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools |
 | `game/goal2c/`                  | Mixed mode, frame fingerprints and level jumps in the runtime                                  |
 | `test/goal2c/`                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                         |
@@ -301,6 +307,84 @@ To compare the memory digests with another machine's: the desktop bench's `--fz`
 flushes denormals to zero, as Vita3K does. Built with `-DBENCH_TRACE`, the bench
 logs a digest after each call, to find the first call where two machines part.
 
+## The game runtime
+
+```sh
+mise run desktop:build && mise run desktop:extract jak1 ~/Games/jak1.iso  # once
+mise run vita:runtime   # out/build/Release-vita/game/opengoal.vpk (OGVT00010)
+mise run vita:data      # the data bundle, onto the runtime's Vita3K memory card
+mise run vita:boot      # boots Jak 1 in Vita3K without a display, to the title screen
+```
+
+`vita:runtime` builds `gk` with VitaSDK from the top-level CMake project (preset
+`Release-vita`): the C++ runtime, the overlord and 989snd, without the renderer
+(it runs as with `--no-display`), audio output, the tools, Discord or the
+terminal REPL. Every Vita change sits behind `__vita__`, `VITA` (set by
+VitaSDK's toolchain file) or `OG_VITA_NO_RENDERER`.
+
+The Vita runs no code from GOAL memory. `vita:goal2c`
+(`vita/scripts/vita-goal2c.py`, also the first step of `vita:runtime`)
+translates every Jak 1 object the desktop build made to C into
+`out/goal2c/vita/jak1/` (518 objects, 10076 functions and their top levels;
+`res-h` and `level-h` during `(mi)`), checks that goalc's object for each is the
+game's byte for byte, and writes `registry.c` with each file's table. The C
+builds with `G2C_SEM_ARM64` (the edge cases of goalc's arm64 backend, which
+compiled the objects), `G2C_NATIVE_PP` and `G2C_NATIVE_CHECK`. When the runtime
+links an object it puts each function's native pointer where its code would be,
+top level included, so a GOAL call reads the first word of the function object
+and calls it (`game/vita/vita_kernel.cpp`). An object without C, or a call to a
+function object without a native pointer, is logged
+(`[vita] call to #x... without native code`) and returns 0.
+
+What goal2c can't translate, the runtime has natively:
+
+- The kernel's 8 asm functions: `thread-resume` and `thread-suspend` (a
+  suspended process's stack is copied to a buffer outside GOAL memory and back
+  to the same address, as in desktop mixed mode's native suspend),
+  `reset-and-call`, `return-from-thread(-dead)`, `catch-frame`'s `new` (its
+  context saved inside the frame, in GOAL's register area), `throw-dispatch` and
+  `set-to-run-bootstrap`, on `game/vita/asm_funcs_armv7.S` (`vk_save` and
+  `vk_jump`, a setjmp of AAPCS's callee-saved registers, and two ways to run
+  code on another stack).
+- The kernel's jumps inside translated code (`enter-state`'s jump to the new
+  state's code on a reset stack, `deactivate` and `abandon-thread`'s jump to
+  `return-from-thread`): goal2c turns their `.jr` into `g2c_rt_jr`.
+- The C++ functions GOAL calls: `GOAL_C_FN(f)` at each registration
+  (`game/kernel/common/goal_c_fn.h`) makes an adapter at compile time that takes
+  GOAL's eight 64-bit arguments and converts them to `f`'s parameter types,
+  which x86-64 and arm64 do implicitly and ARMv7's calling convention doesn't.
+  Jak 2 and Jak 3's kernels don't use it yet.
+- mips2c functions: a thunk per function builds its `ExecutionContext`.
+
+GOAL code runs on stacks in GOAL memory, as on the PS2 (its stack variables are
+GOAL addresses): the kernel on the GOAL kernel stack at the top of GOAL memory,
+processes on `*dram-stack*`. C++ calls into GOAL move to the kernel stack.
+
+Memory: the app runs in extended mode (`ATTRIBUTE2=12`, 365 MB in Vita3K). GOAL
+memory is a 128 MB block of its own, newlib's heap is 160 MB, which leaves 77
+MB.
+
+Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
+`ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
+seconds with the IOP threads' states). Vita3K doesn't show what an app prints,
+so the logs are files. `ux0:data/opengoal/args.txt` holds the runtime's command
+line if present (`vita:data --args "..."`; add `-v` to flush the log on each
+line); without it,
+`--no-display -g jak1 --proj-path ux0:data/opengoal --config-path ux0:data/opengoal/user -- -boot -fakeiso`.
+
+The command channel (`game/vita/vita_commands.cpp`) takes commands instead of
+REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
+`cmd/out.txt`: `call <function> [args]`, `get <symbol>`, `set <symbol> <value>`,
+`ps`, `level`, and `start <continue point>`. `vita:boot --place <point>` uses it
+to start play at a continue point.
+
+`vita:data` (`vita/scripts/vita-data.py`) puts `out/jak1/iso` on the memory card
+of `$VITA3K_HOME/home-runtime`, a Vita3K state folder of its own
+(`OG_VITA3K_STATE`), so runs of the game don't share Vita3K's log and memory
+card with other apps' runs. `--dest DIR` writes the bundle to a folder instead,
+to copy to `ux0:data/opengoal` on a Vita. The bundle must come from the same
+build as the C: the runtime finds every function at its offset in the objects.
+
 ## Develop
 
 ```sh
@@ -338,6 +422,9 @@ missing, or a screenshot failed.
   when a trigger file appears (`OG_VK_SCREENSHOT_TRIGGER`) or at given presents
   (`OG_VK_SCREENSHOT_FRAMES`). Screenshots work with the window hidden.
 - Vita3K's timing isn't the Vita's, so it measures nothing about speed.
+- `OG_VITA3K_STATE` names another state folder instead of `$VITA3K_HOME/home`,
+  so two runs at once don't share Vita3K's log and memory card. The game
+  runtime's tasks use `$VITA3K_HOME/home-runtime`.
 
 ### Shaders in Vita3K
 
