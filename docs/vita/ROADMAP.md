@@ -437,13 +437,14 @@ Sounds match when the same bank and sound start within 1 s. Without
 Vita3K, more on the desktop) and the title's intro is cut short at a rate that
 depends on the machine: the long-term spectra then differ by 1.5 to 6.7 dB.
 
-| Input and saves                     | Result                                                |
-| ----------------------------------- | ----------------------------------------------------- |
-| Left stick forward for 120 frames   | Jak moves 19.0 m (to the same spot in every run)      |
-| x for 30 frames                     | `target-jump`, Jak rises 3.48 m, lands                |
-| Game frames a second, headless      | 200 to 270 (nothing paces the game without a display) |
-| Save at `village1-hut` (fresh card) | `bank0.bin` 71680 bytes, the PS2 game's size          |
-| Restart, `'restore` from the title  | `village1`, `target-stance` 3 s later                 |
+| Input and saves                       | Result                                                |
+| ------------------------------------- | ----------------------------------------------------- |
+| Left stick forward for 120 frames     | Jak moves 19.0 m (to the same spot in every run)      |
+| x for 30 frames                       | `target-jump`, Jak rises 3.48 m, lands                |
+| Game frames a second, headless        | 200 to 270 (nothing paces the game without a display) |
+| Save at `village1-hut` (fresh card)   | `bank0.bin` 71680 bytes, the PS2 game's size          |
+| Restart, `'restore` from the title    | `village1`, `target-stance` 3 s later                 |
+| `'restore` from the title, empty card | stays at the title (`target-title-wait`)              |
 
 ### Renderer replay (Geyser Rock, frame 1400)
 
