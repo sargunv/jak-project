@@ -6,6 +6,7 @@
 #include "vita_platform.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -31,7 +32,9 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 #else
 // and the renderer: its CPU side, the levels, and what doesn't fit in vitaGL's pools
 // (game/vita/vita_display.cpp). GOAL memory is 64 MB on the Vita (common/goal_constants.h).
-int _newlib_heap_size_user = 256 * 1024 * 1024;
+// 280 MB leaves 13 MB of main memory free: two levels and the one loading next to them, as the
+// intro has village1, misty and then beach or training, didn't fit in 256 (docs/vita/ROADMAP.md).
+int _newlib_heap_size_user = 280 * 1024 * 1024;
 #endif
 // std::thread's default stack: the EE thread runs the C++ kernel, and the IOP and sound threads
 // are deep C++ too. GOAL code itself runs on stacks in GOAL memory.
@@ -42,6 +45,58 @@ unsigned int sceUserMainThreadStackSize = 1024 * 1024;
 
 namespace iop {
 std::string vita_describe_iop();
+}
+
+// OG_VITA_BIG_ALLOCS=<KB> (env.txt): every allocation of at least that many KB is noted (the link
+// wraps malloc, memalign and operator new) and the heartbeat logs it with its caller, as an offset
+// from vita::free_main_memory for arm-vita-eabi-addr2line (docs/vita/README.md). Off by default.
+namespace {
+struct BigAlloc {
+  u32 size;
+  const void* caller;
+  const void* ptr;
+};
+constexpr u32 kBigAllocs = 2048;
+BigAlloc g_big[kBigAllocs];
+std::atomic<u32> g_big_threshold{0};
+std::atomic<u32> g_big_count{0};
+u32 g_big_logged = 0;
+
+void note_big(size_t size, const void* caller, const void* ptr) {
+  u32 t = g_big_threshold.load(std::memory_order_relaxed);
+  if (t == 0 || size < t) {
+    return;
+  }
+  u32 i = g_big_count.fetch_add(1);
+  if (i < kBigAllocs) {
+    g_big[i] = {(u32)size, caller, ptr};
+  }
+}
+}  // namespace
+
+extern "C" {
+void* __real_malloc(size_t size);
+void* __real_memalign(size_t align, size_t size);
+void* __real__Znwj(size_t size);
+void* __real__Znaj(size_t size);
+void* __wrap_malloc(size_t size) {
+  void* p = __real_malloc(size);
+  note_big(size, __builtin_return_address(0), p);
+  return p;
+}
+void* __wrap_memalign(size_t align, size_t size) {
+  void* p = __real_memalign(align, size);
+  note_big(size, __builtin_return_address(0), p);
+  return p;
+}
+void* __wrap__Znwj(size_t size) {
+  note_big(size, __builtin_return_address(0), nullptr);
+  return __real__Znwj(size);
+}
+void* __wrap__Znaj(size_t size) {
+  note_big(size, __builtin_return_address(0), nullptr);
+  return __real__Znaj(size);
+}
 }
 
 namespace vita {
@@ -148,6 +203,11 @@ void start_watchdog() {
               (unsigned)(mi.uordblks >> 20), (unsigned)(mi.arena >> 20));
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
       console("[vita]   EE: %s", vita_commands::status().c_str());
+      for (u32 n = std::min(g_big_count.load(), kBigAllocs); g_big_logged < n; g_big_logged++) {
+        const BigAlloc& b = g_big[g_big_logged];
+        console("[vita] allocation %u KB at %p from free_main_memory%+d", b.size >> 10, b.ptr,
+                (int)((intptr_t)b.caller - (intptr_t)&free_main_memory));
+      }
     }
   });
   t.detach();
@@ -185,6 +245,9 @@ std::vector<char*> runtime_args(int argc, char** argv) {
       setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 1);
       console("[vita] env %s", line.c_str());
     }
+  }
+  if (const char* big = getenv("OG_VITA_BIG_ALLOCS")) {
+    g_big_threshold = (u32)atoi(big) << 10;
   }
   static std::vector<std::string> args;
   args.clear();

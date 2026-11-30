@@ -609,6 +609,14 @@ class CollideLoaderStage : public LoaderStage {
     if (m_done) {
       return true;
     }
+#ifdef __vita__
+    // the Vita's loader drops the collision mesh (Loader.cpp): no buffer
+    if (data.lev_data->level->collision.vertices.empty()) {
+      data.lev_data->collide_vertices = 0;
+      m_done = true;
+      return true;
+    }
+#endif
     if (!m_opengl_created) {
       glGenBuffers(1, &data.lev_data->collide_vertices);
       glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->collide_vertices);

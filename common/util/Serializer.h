@@ -53,13 +53,14 @@ class Serializer {
   }
 
 #ifdef __vita__
-  struct Borrow {};
-  /*!
-   * Construct a serializer that reads from the given data in place, without a copy (the Vita's
-   * loader: a level's decompressed fr3 is ~40 MB). The data must outlive the serializer.
-   */
-  Serializer(const u8* data, size_t size, Borrow)
-      : m_data(const_cast<u8*>(data)), m_size(size), m_writing(false), m_owned(false) {}
+  //! Where a streamed load gets its bytes, in order (the Vita's loader decompresses a level's
+  //! file as it reads it, so neither the file nor its decompressed data is ever all in memory).
+  struct Source {
+    virtual ~Source() = default;
+    virtual void read(void* out, size_t size) = 0;
+  };
+  explicit Serializer(Source* source)
+      : m_size(SIZE_MAX), m_writing(false), m_source(source) {}
 #endif
 
   // don't allow copying, assigning, or move constructing.
@@ -78,7 +79,7 @@ class Serializer {
     m_offset = other.m_offset;
     m_writing = other.m_writing;
 #ifdef __vita__
-    m_owned = other.m_owned;
+    m_source = other.m_source;
 #endif
 
     other.m_data = nullptr;
@@ -87,15 +88,7 @@ class Serializer {
     return *this;
   }
 
-#ifdef __vita__
-  ~Serializer() {
-    if (m_owned) {
-      free(m_data);
-    }
-  }
-#else
   ~Serializer() { free(m_data); }
-#endif
 
   /*!
    * Save or load the thing pointed to by ptr.
@@ -240,6 +233,13 @@ class Serializer {
       }
       memcpy(m_data + m_offset, data, size);
     } else {
+#ifdef __vita__
+      if (m_source) {
+        m_source->read(data, size);
+        m_offset += size;
+        return;
+      }
+#endif
       // if we would overflow, it's an error.
       ASSERT(m_offset + size <= m_size);
       memcpy(data, m_data + m_offset, size);
@@ -252,6 +252,6 @@ class Serializer {
   size_t m_offset = 0;
   bool m_writing = false;
 #ifdef __vita__
-  bool m_owned = true;
+  Source* m_source = nullptr;
 #endif
 };

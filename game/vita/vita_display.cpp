@@ -32,7 +32,10 @@ constexpr int MB = 1024 * 1024;
 // pool went unused (allocations went to the heap anyway), and with vglUseExtraMem(GL_FALSE)
 // Vita3K crashed host side while the second level loaded (docs/vita/ROADMAP.md).
 constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the renderer doesn't use
-constexpr int kRamPool = 24 * MB;
+// Its main memory pool holds 3 MB or less with every level we've drawn (the "[vita] memory" log
+// lines): what doesn't fit in video memory goes to newlib's heap, which the 16 MB taken from this
+// pool went to (vita_platform.cpp).
+constexpr int kRamPool = 8 * MB;
 // vitaGL's pool for per-frame data (client arrays and indices), split over the display buffers.
 // Its default, 32 MB, spilled two thirds into video memory, where the levels' buffers belong.
 constexpr int kCircularPool = 15 * MB;

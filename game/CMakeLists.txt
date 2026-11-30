@@ -541,6 +541,9 @@ if(VITA)
     # code ends just short of it (as the replay app found, vita/CMakeLists.txt).
     target_compile_options(runtime PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(gk PRIVATE -Wl,--gc-sections)
+    # OG_VITA_BIG_ALLOCS's log of big allocations (game/vita/vita_platform.cpp)
+    target_link_options(gk PRIVATE -Wl,--wrap=malloc -Wl,--wrap=memalign -Wl,--wrap=_Znwj
+                        -Wl,--wrap=_Znaj)
     if(OG_VITA_RENDERER)
         # vitaGL's copies to address 0 are skipped and logged (game/vita/vita_display.cpp)
         target_link_options(gk PRIVATE -Wl,--wrap=sceClibMemcpy -Wl,--wrap=sceDmacMemcpy)

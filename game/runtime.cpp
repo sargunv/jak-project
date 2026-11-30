@@ -116,7 +116,13 @@ void deci2_runner(SystemThreadInterface& iface) {
 
   // create and register server
   // the --port option, or the default port for the game
+#ifdef __vita__
+  // No REPL code runs on the Vita (it has the command channel, game/vita/vita_commands.cpp), so
+  // not the desktop's 32 MB receive buffer: that was an eighth of newlib's heap.
+  Deci2Server server(shutdown_callback, g_server_port, 256 * 1024);
+#else
   Deci2Server server(shutdown_callback, g_server_port);
+#endif
   ee::LIBRARY_sceDeci2_register(&server);
 
   // now its ok to continue with initialization

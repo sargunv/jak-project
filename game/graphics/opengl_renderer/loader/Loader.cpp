@@ -17,6 +17,52 @@
 #include "third-party/imgui/imgui.h"
 
 #ifdef __vita__
+#include <cstdio>
+
+#include "third-party/zstd/lib/zstd.h"
+
+namespace {
+//! A level's fr3 file (compress_zstd's 8-byte size, then one zstd frame), decompressed as the
+//! Serializer reads it: only zstd's window and a buffer of the file are in memory.
+class ZstdFileSource : public Serializer::Source {
+ public:
+  explicit ZstdFileSource(const std::string& path) : m_path(path) {
+    m_file = fopen(path.c_str(), "rb");
+    ASSERT_MSG(m_file, fmt::format("can't open {}", path));
+    u64 size;
+    ASSERT_MSG(fread(&size, sizeof(size), 1, m_file) == 1, fmt::format("{} is empty", path));
+    m_stream = ZSTD_createDStream();
+    ZSTD_initDStream(m_stream);
+    m_in.resize(ZSTD_DStreamInSize());
+  }
+  ~ZstdFileSource() override {
+    ZSTD_freeDStream(m_stream);
+    fclose(m_file);
+  }
+  void read(void* out, size_t size) override {
+    ZSTD_outBuffer o = {out, size, 0};
+    while (o.pos < o.size) {
+      if (m_input.pos == m_input.size) {
+        size_t n = fread(m_in.data(), 1, m_in.size(), m_file);
+        ASSERT_MSG(n > 0, fmt::format("{} ends early", m_path));
+        m_input = {m_in.data(), n, 0};
+      }
+      size_t r = ZSTD_decompressStream(m_stream, &o, &m_input);
+      ASSERT_MSG(!ZSTD_isError(r), fmt::format("{}: {}", m_path, ZSTD_getErrorName(r)));
+    }
+  }
+
+ private:
+  std::string m_path;
+  FILE* m_file = nullptr;
+  ZSTD_DStream* m_stream = nullptr;
+  std::vector<u8> m_in;
+  ZSTD_inBuffer m_input = {nullptr, 0, 0};
+};
+}  // namespace
+#endif
+
+#ifdef __vita__
 namespace {
 /*!
  * The PS Vita has no memory for a second copy of what the GPU has: once a level is uploaded, drop
@@ -285,6 +331,38 @@ void Loader::loader_thread() {
       // simulate slower hard drive (so that the loader thread can lose to the game loads)
       // std::this_thread::sleep_for(std::chrono::milliseconds(1500));
 
+#ifdef __vita__
+      // The Vita's peak is the level itself: its file is decompressed as it's deserialized
+      // (ZstdFileSource), so neither the compressed file (11 MB for village1) nor the
+      // decompressed one (37 MB) is ever in memory. With both, Sandover next to misty, as the
+      // intro has them, ran newlib's heap out.
+      prof().begin_event("read-file");
+      Timer import_timer;
+      auto result = std::make_unique<tfrag3::Level>();
+      {
+        ZstdFileSource source((m_base_path / fmt::format("{}.fr3", lev)).string());
+        Serializer ser(&source);
+        result->serialize(ser);
+      }
+      double import_time = import_timer.getSeconds();
+      double disk_load_time = 0, decomp_time = 0;
+      prof().end_event();
+      // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
+      // others are two thirds of its vertices. Changing the setting needs the level loaded again.
+      for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
+        if (geo != Gfx::g_global_settings.lod_tie) {
+          result->tie_trees[geo].clear();
+        }
+      }
+      for (int geo = 0; geo < tfrag3::TFRAG_GEOS; geo++) {
+        if (geo != Gfx::g_global_settings.lod_tfrag) {
+          result->tfrag_trees[geo].clear();
+        }
+      }
+      // The collision mesh is only drawn by the collision debug view, whose shader libshacccg
+      // can't compile: 5 to 10 MB a level, twice (here and in a GPU buffer).
+      std::vector<tfrag3::CollisionMesh::Vertex>().swap(result->collision.vertices);
+#else
       // load the fr3 file
       prof().begin_event("read-file");
       Timer disk_timer;
@@ -298,40 +376,15 @@ void Loader::loader_thread() {
       auto decomp_data = compression::decompress_zstd(data.data(), data.size());
       double decomp_time = decomp_timer.getSeconds();
       prof().end_event();
-#ifdef __vita__
-      // The Vita's peak: the level, deserialized, next to its decompressed file (~40 MB each for
-      // beach): not also the compressed file and a copy of the decompressed one, which made the
-      // copy's allocation fail while Sandover and beach were loaded
-      std::vector<u8>().swap(data);
-#endif
 
       // Read back into the tfrag3::Level structure
       prof().begin_event("deserialize");
       Timer import_timer;
       auto result = std::make_unique<tfrag3::Level>();
-#ifdef __vita__
-      Serializer ser(decomp_data.data(), decomp_data.size(), Serializer::Borrow{});
-#else
       Serializer ser(decomp_data.data(), decomp_data.size());
-#endif
       result->serialize(ser);
       double import_time = import_timer.getSeconds();
       prof().end_event();
-#ifdef __vita__
-      // the file is read: free it before unpacking, which needs as much memory again
-      std::vector<u8>().swap(decomp_data);
-      // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
-      // others are two thirds of its vertices. Changing the setting needs the level loaded again.
-      for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
-        if (geo != Gfx::g_global_settings.lod_tie) {
-          result->tie_trees[geo].clear();
-        }
-      }
-      for (int geo = 0; geo < tfrag3::TFRAG_GEOS; geo++) {
-        if (geo != Gfx::g_global_settings.lod_tfrag) {
-          result->tfrag_trees[geo].clear();
-        }
-      }
 #endif
 
       // and finally "unpack", which creates the vertex data we'll upload to the GPU
