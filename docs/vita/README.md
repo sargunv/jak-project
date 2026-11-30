@@ -33,7 +33,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/CMakeLists.txt`                                           | The Vita test apps, a CMake project of their own on VitaSDK                                          |
 | `vita/hello/`                                                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                        |
 | `vita/spike/`                                                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                       |
-| `vita/bench/`                                                   | Phase 0 bench: goal2c's C against its LLVM IR (`OGVT00004`)                                          |
+| `vita/bench/`                                                   | The bench: goal2c's C against its LLVM IR, and narrowing (`OGVT00004`)                               |
 | `vita/replay/`                                                  | Draws a desktop frame capture with the renderer on vitaGL (`OGVT00005`)                              |
 | `vita/common/`                                                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                                  |
 | `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                          |
@@ -49,6 +49,9 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/mechanics/`                                       | Pad scripts that play a mechanic after a jump (the zoomer)                                           |
 | `vita/scripts/llvm-spike.py`                                    | The bench's inputs, its desktop run and the code sizes                                               |
 | `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to LLVM IR (or C) for the Vita runtime                                           |
+| `vita/scripts/narrow-measure.py`                                | `.text` and instruction counts of the runtime's code, with and without narrowing                     |
+| `vita/scripts/narrow-hot.txt`                                   | The per-frame GOAL functions that `narrow-measure.py --hot` counts                                   |
+| `vita/scripts/vita-perf.py`                                     | Runs runtime builds through the same deterministic play and compares their `[perf]` lines            |
 | `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                                     |
 | `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                       |
 | `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)           |
@@ -69,7 +72,8 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `game/graphics/opengl_renderer/FrameCapture.*`, `FrameReplay.*` | Frame captures and their replay                                                                      |
 | `game/graphics/opengl_renderer/vita_glsl.cpp`                   | The shaders' declarations rewritten for vitaGL                                                       |
 | `game/tools/render_replay/`                                     | `render-replay`: draws a capture on the desktop                                                      |
-| `goalc/c_backend/`                                              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools       |
+| `goalc/c_backend/`                                              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`, `LLVMNarrow`), runtime header    |
+| `game/vita/vita_perf.*`                                         | Per-frame CPU time of the game thread, the renderer and the audio mixer (`[perf]` lines)             |
 | `game/goal2c/`                                                  | Mixed mode, frame fingerprints and level jumps in the runtime                                        |
 | `test/goal2c/`                                                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                               |
 
@@ -422,6 +426,65 @@ For the Vita, clang 23.1.6 (mise's `conda:clang`, only on `PATH` in
 and VitaSDK links it with the rest. `-mthumb` matters:
 `--target=thumbv7a-none-eabihf` alone still gives ARM code for IR input.
 
+## Narrowing and typed calls
+
+Phase 2 of the plan, in goal2c's LLVM IR: GOAL registers in 32 bits where that
+doesn't change a result, and 32-bit arguments and returns by GOAL type. Both are
+off unless asked for in goalc's environment, and `vita:runtime` turns them on:
+
+```sh
+mise run vita:runtime                       # --narrow 1 --typed 1, the default
+mise run vita:runtime --narrow 0 --typed 0  # 64-bit GPRs and calls, as before
+GOAL2C_NARROW=1 GOAL2C_TYPED_CALLS=1 build/Release/bin/goalc/goalc ...  # by hand
+```
+
+- **Narrowing** (`GOAL2C_NARROW`, `goalc/c_backend/LLVMNarrow.h`) looks at each
+  translated function's IR and turns an `i64` register into an `i32` one when
+  every value written to it is a sign- or zero-extended 32-bit value (loads of
+  32 bits and less, products, quotients, float bits, symbols and statics), or
+  when nothing that reads it needs its upper half (32-bit stores, the low bits
+  of `+ - * and or xor <<`, shift counts, and on the Vita GOAL addresses, which
+  wrap at 32 bits anyway). Both are exact. Level 2 also assumes that registers
+  of structure types (basics, symbols, processes) hold GOAL addresses, and level
+  3 pointers too: neither holds in all of Jak 1 (below), so they're off. goalc's
+  `+` on two `int32`s is a 64-bit add typed `int32`, so integer types aren't
+  trusted at all.
+- **The typed calling convention** (`GOAL2C_TYPED_CALLS=1`, native files only)
+  gives every function whose GOAL type has pointer-like or float arguments, or a
+  pointer-like return, a second entry, `<name>__t`, that takes and returns those
+  as `i32`. The function object keeps the 64-bit entry in its first word, for
+  the runtime and for callers that don't know the type, and the runtime puts the
+  typed entry in the second word and its signature's code in the third. A caller
+  that knows the callee's type (a method's declared type, a function symbol's)
+  loads the code, and calls the typed entry if it matches, or else an adapter
+  that calls the 64-bit entry. Mixed mode calls through the runtime, so only the
+  Vita uses it. `OG_VITA_NO_TYPED=1` in the runtime's `env.txt` leaves the typed
+  entries out, so every typed call goes through its adapter.
+
+`mise run desktop:goal2c-suite --narrow 1` checks narrowing on the desktop (the
+desktop can't take level 2 or the typed convention: goal2c's stack addresses
+there are 64-bit, and mixed mode calls through the runtime). The Vita's checks
+are `vita:replay-check` and `vita:suite` on a `vita:runtime` build.
+`goalc-test`'s `Goal2LLNarrow` tests check the pass on small IR.
+
+To measure, translate the game once per configuration and compare the ARMv7 code
+(Cortex-A9, Thumb-2, `-O2`, as the runtime build):
+
+```sh
+for n in 0 1; do for t in 0 1; do
+  GOAL2C_TYPED_CALLS=$t python3 vita/scripts/vita-goal2c.py --narrow $n --out out/goal2c/vita-n$n$( ((t)) && echo t)/jak1
+done; done
+mise exec conda:clang@23.1.6 -- python3 vita/scripts/narrow-measure.py \
+  --variants n0 n1 n0t n1t --hot vita/scripts/narrow-hot.txt
+```
+
+`vita-perf.py` runs runtime builds through the same deterministic play (the jump
+and pad script of `vita:replay-check`) and averages their `[perf]` lines:
+
+```sh
+python3 vita/scripts/vita-perf.py a.vpk b.vpk [--place village1-hut] [--display]
+```
+
 ## The phase 0 bench
 
 ```sh
@@ -435,18 +498,22 @@ vector.gc (128-bit vector math) and res.gc (method calls through type objects,
 each file's bytes of code for ARMv7 with gcc and clang (`sizes.txt`). Then it
 builds `out/build/vita/bench.vpk` (`OGVT00004`) and runs it in Vita3K.
 
-The bench (`vita/bench/bench.c`) links four variants of the three files: C and
-LLVM IR, with 64-bit GPRs and again with 32-bit ones. Each gets its own fake
-GOAL memory with the same layout: symbols with their name strings, the segments
-of goalc's objects (so statics hold their constants), type objects with method
-tables, a res-lump with 30 tags. It runs 599 calls, one at a time in every
-variant, and checks that C and LLVM return the same and leave the same memory
-after each call, and math.gc's calls against goalc's results from goalc-test
-(`out/goal2c/jak1-test/math_reference.txt`). Then it times 23 functions (ns per
-call, the median of 7 runs of at least 20 ms, the variants alternated) and
-prints the code sizes. The log is `ux0:data/opengoal/bench.log`; the last line
-is `RESULT: OK` or `RESULT: FAIL`. It also prints whether float math flushes
-denormals, which differs between NEON and VFP.
+The bench (`vita/bench/bench.c`) links four variants of the three files: C, LLVM
+IR, the IR narrowed where exact, and the narrowed IR with the typed calling
+convention ([Narrowing and typed calls](#narrowing-and-typed-calls)). The
+narrowed IR is translated for 32-bit pointers for the Vita, and without them for
+the desktop run. Each gets its own fake GOAL memory with the same layout:
+symbols with their name strings, the segments of goalc's objects (so statics
+hold their constants), type objects with method tables, a res-lump with 30 tags.
+It runs 599 calls, one at a time in every variant, and checks that C and LLVM
+return the same and leave the same memory after each call, that each narrowed
+variant agrees with the 64-bit IR the same way, and math.gc's calls against
+goalc's results from goalc-test (`out/goal2c/jak1-test/math_reference.txt`).
+Then it times 23 functions (ns per call, the median of 7 runs of at least 20 ms,
+the variants alternated) and prints the code sizes. The log is
+`ux0:data/opengoal/bench.log`; the last line is `RESULT: OK` or `RESULT: FAIL`.
+It also prints whether float math flushes denormals, which differs between NEON
+and VFP.
 
 To check that the checks catch wrong code, the `mutate` step swaps one operation
 at a time in the 64-bit IR (`fmul` for `fadd`, `slt` for `sge`...), up to three
@@ -992,8 +1059,10 @@ memory calls.
 
 The bench (`bench.vpk`, "OpenGOAL bench") sets the CPU to 444 MHz, shows nothing
 on screen and exits by itself after a minute or less; its results are in
-`ux0:data/opengoal/bench.log`. `spike.vpk` and `spike_ext.vpk` also exit by
-themselves and write `spike.log` and `spike_ext.log` there.
+`ux0:data/opengoal/bench.log`. Its timing table has a column for each variant:
+C, LLVM, LLVM narrowed and LLVM with typed calls, the last two against LLVM.
+`spike.vpk` and `spike_ext.vpk` also exit by themselves and write `spike.log`
+and `spike_ext.log` there.
 
 The replay app (`replay.vpk`, "OpenGOAL replay") needs `libshacccg.suprx` in
 `ur0:data/` (ShaRKF00D puts it there) and what `vita:replay` stages, from
@@ -1013,3 +1082,21 @@ a slot start the game, and the Vita's controls play it
 ([Audio, input and saves](#audio-input-and-saves)). Commands go to
 `ux0:data/opengoal/cmd/in.txt` (the runtime deletes it once read), answers to
 `cmd/out.txt`. Its logs are `ux0:data/opengoal/log/jak1.log` and `boot.log`.
+
+Every 300 game frames the runtime logs a `[perf]` line to `jak1.log`: the game
+thread's time per frame outside its waits for the display (`goal`: GOAL code and
+the C kernel it calls), those waits, the render thread's time per drawn frame
+(`render`, and `swap`), and the audio mixer's time per 10.7 ms buffer and its
+share of a core. `OG_VITA_PERF=<frames>` in `env.txt` changes the interval (0
+turns it off). To compare two builds on the same work, give both this `env.txt`
+and `vita/scripts/goal2c-route.txt` as `ux0:data/opengoal/replay.txt`: the game
+plays deterministically, jumps to Sandover 10 s after Jak appears, and plays the
+pad script:
+
+```text
+GOAL2C_FINGERPRINT=1
+GOAL2C_REPLAY=ux0:data/opengoal/replay.txt
+GOAL2C_FLUSH_DENORMALS=1
+GOAL2C_JUMP=village1-hut
+OG_VITA_PERF=300
+```
