@@ -426,6 +426,13 @@ void DecodeTime(u32 ptr) {
 
 void vif_interrupt_callback(int bucket_id) {
   // added for the PC port for faking VIF interrupts from the graphics system.
+#ifdef __vita__
+  // The renderer's thread calls this. Native GOAL code on the Vita runs on GOAL stacks, and only
+  // the game's thread may use them. Without the debug segment (the Vita has none) the handler
+  // Jak 2 installs, vif1-handler, does nothing on the PC port; Jak 1 installs one only in debug.
+  (void)bucket_id;
+  return;
+#endif
   if (vif1_interrupt_handler && MasterExit == RuntimeExitStatus::RUNNING) {
     call_goal(Ptr<Function>(vif1_interrupt_handler), bucket_id, 0, 0, s7.offset, g_ee_main_mem);
   }

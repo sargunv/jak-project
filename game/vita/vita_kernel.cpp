@@ -23,9 +23,11 @@
 #include "vita_kernel.h"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -382,6 +384,24 @@ u8* goal_kernel_stack() {
   return g_ee_main_mem + EE_MAIN_MEM_SIZE - GOAL_STACK_TOP_OFFSET;
 }
 
+// GOAL code runs on GOAL stacks, in GOAL memory, and there's one kernel stack: only the game's
+// thread may start GOAL code on it. Another thread doing so (the renderer once called Jak 2's VIF
+// interrupt handler) writes its frames over the frames the game's thread has there.
+std::atomic<std::thread::id> g_goal_thread{};
+
+bool may_use_kernel_stack(u32 fn) {
+  auto me = std::this_thread::get_id();
+  std::thread::id none{};
+  if (g_goal_thread.compare_exchange_strong(none, me) || none == me) {
+    return true;
+  }
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    lg::error("[vita] GOAL function #x{:x} called from another thread than the game's: not run", fn);
+  }
+  return false;
+}
+
 }  // namespace
 
 void set_native(u32 fn, void* native) {
@@ -529,10 +549,14 @@ void link_object(const char* name_in, ObjectFileHeader* ofh, u32 entry) {
 }
 
 u64 call_goal(u32 fn, u64 a, u64 b, u64 c, u64 pp) {
+  bool nested = on_goal_stack();
+  if (!nested && !may_use_kernel_stack(fn)) {
+    return 0;
+  }
   u64 old_pp = g2c_pp;
   g2c_pp = pp;
   u64 r;
-  if (on_goal_stack()) {
+  if (nested) {
     r = ((Fn3)native_of(fn))(a, b, c);
   } else {
     r = vk_call_on_stack(goal_kernel_stack(), native_of(fn), a, b, c);
@@ -563,6 +587,9 @@ u64 call8_trampoline(u64 req, u64, u64) {
 u64 call_goal8_on_goal_stack(u32 fn, const u64* args, u64 pp) {
   if (on_goal_stack()) {
     return call_goal8(fn, args, pp);
+  }
+  if (!may_use_kernel_stack(fn)) {
+    return 0;
   }
   u64 old_pp = g2c_pp;
   g2c_pp = pp;
