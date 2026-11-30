@@ -48,6 +48,9 @@ TRAINING_CELLS = {
     "training-climb": 94,
     "training-buzzer": 95,
 }
+# game-task intro and task-status need-resolution (game-task-h.gc, task-control-h.gc)
+TASK_INTRO = 109
+TASK_NEED_RESOLUTION = 7
 IN_PLAY = re.compile(r"target-(stance|walk|run|duck|jump|double-jump|falling|attack|hit-ground)")
 
 
@@ -344,6 +347,11 @@ def play(p: Play, args):
         while s.alive() and p.cmd(f"start {args.start}").startswith("busy"):
             time.sleep(2)
         p.say(f"started {args.start} through the command channel")
+        # what the intro's last scene does (sage.gc, play-anim!): without it the sage in Sandover
+        # still needs the intro's introduction, and its scene (sage-intro-sequence-d1, whose art
+        # the intro loads) stalls the arrival ("loader stall on art")
+        r = p.cmd(f"call close-specific-task! {TASK_INTRO} {TASK_NEED_RESOLUTION}")
+        p.say(f"intro task closed: {r}")
     else:
         # 2. start, New Game, slot 1
         p.mark("menu")
