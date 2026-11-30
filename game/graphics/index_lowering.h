@@ -90,17 +90,19 @@ struct Batch {
   size_t first;   // first index in the 16-bit list
   size_t count;   // indices
   uint32_t base;  // the vertex that index 0 names
+  uint32_t span;  // the highest index in it (so it names span + 1 vertices from base)
 };
 
 /*!
  * Splits a triangle list into batches in order, each with its indices less its base in 16 bits,
- * and appends them to `out` and `batches`. A batch names at most 65536 vertices; a triangle whose
- * own indices span more is dropped.
+ * and appends them to `out` and `batches`. A batch names at most max_span + 1 vertices (65536 by
+ * default); a triangle whose own indices span more is dropped.
  */
 inline void to_u16_batches(const uint32_t* tris,
                            size_t count,
                            std::vector<uint16_t>* out,
-                           std::vector<Batch>* batches) {
+                           std::vector<Batch>* batches,
+                           uint32_t max_span = 0xFFFF) {
   size_t i = 0;
   while (i + 2 < count) {
     const size_t start = i;
@@ -111,7 +113,7 @@ inline void to_u16_batches(const uint32_t* tris,
         tlo = tris[i + k] < tlo ? tris[i + k] : tlo;
         thi = tris[i + k] > thi ? tris[i + k] : thi;
       }
-      if (thi - tlo > 0xFFFF) {
+      if (thi - tlo > max_span) {
         break;
       }
       lo = tlo;
@@ -123,7 +125,7 @@ inline void to_u16_batches(const uint32_t* tris,
       i += 3;
       continue;
     }
-    batches->push_back({out->size(), i - start, lo});
+    batches->push_back({out->size(), i - start, lo, hi - lo});
     for (size_t k = start; k < i; k++) {
       out->push_back((uint16_t)(tris[k] - lo));
     }

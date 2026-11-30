@@ -238,8 +238,12 @@ std::string read_file(const std::string& path, bool* found) {
 }  // namespace
 
 std::vector<char*> runtime_args(int argc, char** argv) {
-  bool have_env;
-  std::string env = read_file(std::string(data_dir()) + "/env.txt", &have_env);
+  bool have_env, have_emulator_env;
+  // emulator-env.txt: settings for Vita3K that vita-data.py writes into its memory card only (a
+  // Vita's bundle has none), then env.txt, a run's own, which can override them
+  std::string env =
+      read_file(std::string(data_dir()) + "/emulator-env.txt", &have_emulator_env) + "\n" +
+      read_file(std::string(data_dir()) + "/env.txt", &have_env);
   for (size_t pos = 0; pos < env.size();) {
     size_t end = env.find('\n', pos);
     std::string line = env.substr(pos, end == std::string::npos ? std::string::npos : end - pos);

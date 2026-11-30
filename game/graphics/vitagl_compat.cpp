@@ -86,8 +86,9 @@ struct RangeKeyHash {
 
 struct LoweredRange {
   uint32_t generation = 0;
-  bool as_is = false;  // no restart and no index past 65535: draw the original
+  bool as_is = false;  // no restart and no index past the batch span: draw the original
   GLuint buffer = 0;   // the 16-bit triangle list
+  size_t indices = 0;  // in it
   std::vector<Batch> batches;
 };
 
@@ -99,6 +100,14 @@ constexpr size_t kMaxLoweredIndices = 4 * 1024 * 1024;
 std::vector<uint32_t> g_tris;
 std::vector<uint16_t> g_u16;
 std::vector<Batch> g_batches;
+
+// Uploads are numbered across all buffers: vitaGL's names are pointers to its buffer objects, so a
+// buffer made after another was deleted can have the same name. Its uploads must not look like the
+// deleted buffer's, or its draws would reuse the deleted buffer's lowered indices (g_lowered).
+uint32_t g_last_generation = 0;
+uint32_t next_generation() {
+  return ++g_last_generation;
+}
 
 GLuint bound_element_buffer() {
   GLint name = 0;
@@ -116,10 +125,28 @@ void clear_lowered() {
   g_lowered_indices = 0;
 }
 
-// Whether the indices need lowering: a restart, or an index past 65535.
+// The most vertices a draw may span. Without memory mapping (MoltenVK on macOS), Vita3K copies each
+// draw's vertices, from the stream's start to its highest index, into a ring of 64 MB per scene,
+// and skips the scene's later draws once the ring is full ("The vertex ring is full of work not
+// submitted yet"): actors, shrubs and shadows went missing where levels have big vertex buffers.
+// So with OG_VITA_BATCH_SPAN=<n> (vita-data.py writes 1023 in Vita3K's emulator-env.txt), a draw
+// whose highest index is past n is lowered into batches spanning at most n + 1 vertices, each
+// starting at its lowest one. A Vita reads the vertices where they are, so it keeps the 16-bit
+// limit alone (65535), which needs fewer draws (rolling hills: 500 batches a frame against 3000).
+uint32_t batch_span() {
+  static const uint32_t span = [] {
+    const char* env = std::getenv("OG_VITA_BATCH_SPAN");
+    const int v = env ? std::atoi(env) : 0;
+    return v > 0 && v <= 0xFFFF ? (uint32_t)v : 0xFFFFu;
+  }();
+  return span;
+}
+
+// Whether the indices need lowering: a restart, or an index past the batch span.
 bool needs_lowering(const uint32_t* indices, GLsizei count) {
+  const uint32_t span = batch_span();
   for (GLsizei i = 0; i < count; i++) {
-    if (indices[i] > 0xFFFF) {
+    if (indices[i] > span) {
       return true;  // includes the restart index
     }
   }
@@ -132,7 +159,7 @@ void lower(GLenum mode, const uint32_t* indices, GLsizei count) {
   g_u16.clear();
   g_batches.clear();
   index_lowering::to_triangles((int)mode, indices, (size_t)count, &g_tris);
-  index_lowering::to_u16_batches(g_tris.data(), g_tris.size(), &g_u16, &g_batches);
+  index_lowering::to_u16_batches(g_tris.data(), g_tris.size(), &g_u16, &g_batches, batch_span());
 }
 
 // The enabled vertex attributes of the bound vertex array, to point them at a batch's base vertex.
@@ -357,6 +384,18 @@ void og_vita_delete_buffers(GLsizei n, const GLuint* buffers) {
       g_buffer_bytes.erase(it);
     }
     g_buffers.erase(buffers[i]);
+    // and the indices lowered from it, which a later buffer with the same name must not find
+    for (auto it = g_lowered.begin(); it != g_lowered.end();) {
+      if (it->first.buffer == buffers[i]) {
+        if (it->second.buffer) {
+          glDeleteBuffers(1, &it->second.buffer);
+        }
+        g_lowered_indices -= it->second.indices;
+        it = g_lowered.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
 }
 
@@ -400,7 +439,7 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
     const GLuint name = bound_element_buffer();
     auto& info = g_buffers[name];
-    info.generation++;
+    info.generation = next_generation();
     info.dynamic = usage != GL_STATIC_DRAW;
     if (info.dynamic && name) {
       info.cpu.resize(size > 0 ? (size_t)size : 0);
@@ -446,7 +485,7 @@ void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, co
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
     // the loader fills static buffers in pieces: that's still one upload
     auto& info = g_buffers[bound_element_buffer()];
-    info.generation++;
+    info.generation = next_generation();
     if (info.dynamic) {
       if ((size_t)(offset + size) <= info.cpu.size()) {
         memcpy(info.cpu.data() + offset, data, (size_t)size);
@@ -494,6 +533,12 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
       // kept in main memory (BufferInfo::cpu): drawn as client indices
       const size_t bytes = type == GL_UNSIGNED_INT ? 4 : type == GL_UNSIGNED_SHORT ? 2 : 1;
       if (offset + (size_t)count * bytes > it->second.cpu.size()) {
+        static int n = 0;
+        if (n++ < 20) {
+          lg::error("[vita] glDrawElements: indices {}..{} outside the {}-byte client copy in {}",
+                    (unsigned)offset, (unsigned)(offset + count * bytes),
+                    it->second.cpu.size(), g_current_renderer);
+        }
         return;
       }
       const uint8_t* src = it->second.cpu.data() + offset;
@@ -511,8 +556,12 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
 
   const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(buffer);
   if (!head->ptr || offset + (size_t)count * 4 > (size_t)head->size) {
-    fprintf(stderr, "glDrawElements: indices %u..%u outside the %d-byte buffer\n", (unsigned)offset,
-            (unsigned)(offset + count * 4), (int)head->size);
+    static int n = 0;
+    if (n++ < 20) {
+      lg::error("[vita] glDrawElements: indices {}..{} outside the {}-byte buffer (ptr {}) in {}",
+                (unsigned)offset, (unsigned)(offset + count * 4), (int)head->size, head->ptr,
+                g_current_renderer);
+    }
     return;
   }
   const auto* src =
@@ -538,6 +587,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
       if (it->second.buffer) {
         glDeleteBuffers(1, &it->second.buffer);
       }
+      g_lowered_indices -= it->second.indices;
       g_lowered.erase(it);
     }
     LoweredRange range;
@@ -547,6 +597,11 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
       range.batches = g_batches;
       if (!g_u16.empty()) {
         if (g_lowered_indices + g_u16.size() > kMaxLoweredIndices) {
+          static int logged = 0;
+          if (logged++ < 5) {
+            lg::info("[vita] lowered indices past {} in {}: starting over", kMaxLoweredIndices,
+                     g_current_renderer);
+          }
           clear_lowered();
         }
         glGenBuffers(1, &range.buffer);
@@ -554,6 +609,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, g_u16.size() * 2, g_u16.data(), GL_STATIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
         g_lowered_indices += g_u16.size();
+        range.indices = g_u16.size();
       }
     } else {
       range.as_is = true;

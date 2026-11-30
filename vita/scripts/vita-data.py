@@ -74,6 +74,9 @@ def copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
             t.unlink()
 
 
+EMULATOR_ENV = "OG_VITA_BATCH_SPAN=1023\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
@@ -106,6 +109,11 @@ def main() -> int:
             shutil.copy2(default, shacccg)
         if not shacccg.exists():
             print("warning: no libshacccg.suprx in Vita3K: the renderer can't compile shaders")
+        # Vita3K only (the runtime reads it before env.txt): draws span at most 1024 vertices.
+        # Without memory mapping (MoltenVK) Vita3K copies each draw's vertices into a 64 MB ring
+        # per scene and skips the draws that don't fit (vitagl_compat.cpp, batch_span); a Vita
+        # reads them in place and keeps 16-bit batches' 65536.
+        (dest / "emulator-env.txt").write_text(EMULATOR_ENV)
     # The disc's save icon, which the runtime copies into the save folder on the memory card
     # (game/kernel/common/kmemcard.cpp), as Android's installer keeps it with the disc files
     icon = ROOT / f"iso_data/{game}/DRIVERS/SAVEGAME.ICO"
