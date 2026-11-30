@@ -58,6 +58,13 @@ void setup_logging(const std::string& game_name, bool verbose, bool disable_ansi
   if (disable_ansi_colors) {
     lg::disable_ansi_colors();
   }
+#ifdef __vita__
+  // the log file is how a Vita run is followed (Vita3K doesn't show stdout), and a crash loses
+  // what's buffered
+  if (!verbose) {
+    lg::set_flush_level(lg::level::info);
+  }
+#endif
   lg::initialize();
 }
 

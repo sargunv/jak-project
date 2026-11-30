@@ -11,6 +11,7 @@
  */
 #include "CBackend.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -700,7 +701,13 @@ FileResult emit_file(FileEnv* env,
     out += fmt::format("  g2c_static[{}] = g2c_rt_static(\"{}\", {}, {});\n", i, obj_name,
                        it->second.first, it->second.second);
   }
-  for (auto& [fe, idx] : state.func_addr_idx) {
+  // in index order: the map is keyed by pointer, whose order changes from run to run
+  std::vector<std::pair<int, const FunctionEnv*>> fn_addrs;
+  for (auto& [f, i] : state.func_addr_idx) {
+    fn_addrs.emplace_back(i, f);
+  }
+  std::sort(fn_addrs.begin(), fn_addrs.end());
+  for (auto& [idx, fe] : fn_addrs) {
     auto it = func_locs.find(fe);
     if (it == func_locs.end() || it->second.offset < 0) {
       throw std::runtime_error(fmt::format(
