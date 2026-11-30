@@ -693,6 +693,17 @@ void render_game_frame(int game_width,
       options.screenshot_path = file_util::make_screenshot_filepath(g_game_version);
     }
     auto& shot_frames = screenshot_frames();
+#ifdef __vita__
+    // A run that screenshots frames (vita:frame) draws every frame at the screenshot's settings,
+    // the screen's: a render FBO made for the screenshot frame (from the 640x480 such a run had
+    // until then), drawn to and shown in the same frame, came out all black in about one Vita3K
+    // screenshot of ten.
+    if (!shot_frames.empty()) {
+      options.game_res_w = options.window_framebuffer_width = options.draw_region_width = 960;
+      options.game_res_h = options.window_framebuffer_height = options.draw_region_height = 544;
+      options.msaa_samples = 1;
+    }
+#endif
     if (!shot_frames.empty() && g_gfx_data->frame_idx_of_input_data >= shot_frames.back()) {
       // A fixed internal resolution, so every build's screenshot has the same size. The Vita's is
       // its screen's, without MSAA (vita/scripts/vita-frame.py compares it with render-replay's).

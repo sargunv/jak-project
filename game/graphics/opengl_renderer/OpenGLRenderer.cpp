@@ -1279,8 +1279,14 @@ void OpenGLRenderer::setup_frame(const RenderOptions& settings) {
   window_fb.multisample_count = 1;
   window_fb.multisampled = false;
 
-  // see if the render FBO is still applicable
-  if (settings.save_screenshot || window_resized || !m_fbo_state.render_fbo ||
+  // see if the render FBO is still applicable (the Vita keeps it for a screenshot, made at the
+  // settings it draws every frame at: see pipelines/opengl.cpp)
+#ifdef __vita__
+  const bool new_fbo_for_screenshot = false;
+#else
+  const bool new_fbo_for_screenshot = settings.save_screenshot;
+#endif
+  if (new_fbo_for_screenshot || window_resized || !m_fbo_state.render_fbo ||
       !m_fbo_state.render_fbo->matches(settings.game_res_w, settings.game_res_h,
                                        settings.msaa_samples)) {
     // doesn't match, set up a new one for these settings
