@@ -36,6 +36,9 @@
  *                                    starting with it): its type, position (meters, for a
  *                                    process-drawable) and state
  *   cells                            power cells and precursor orbs collected
+ *   peek <object> <offset> [n]       n words (default 4, up to 16) of an object at a field's
+ *                                    offset (all-types.gc's :offset-assert), as floats and hex;
+ *                                    the object is a process's name or type, or a value
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -527,6 +530,34 @@ std::string run(const std::string& line) {
     }
     return fmt::format("ok pos {:.3f} {:.3f} {:.3f} target-state {}", trans[0], trans[1], trans[2],
                        state);
+  }
+  if (cmd == "peek" && words.size() >= 3) {
+    // an object's field the other commands don't show: by process name or type, else by value
+    // (a bare name is also a symbol, whose value would be the type, so processes come first)
+    u32 base = find_process(sym_value(symbol("*active-pool*").offset), words[1]);
+    u64 v = 0;
+    std::string ignored;
+    if (!base && parse_value(words[1], &v, &ignored) && !type_name(v).empty()) {
+      base = (u32)v;
+    }
+    if (!base) {
+      return "error no object " + words[1];
+    }
+    u32 offset = (u32)std::stoul(words[2], nullptr, 0);
+    int n = words.size() > 3 ? std::clamp(std::stoi(words[3]), 1, 16) : 4;
+    u32 addr = base + offset - 4;  // offsets count from the basic's type word
+    if (addr < 0x100000 || addr + 4 * n > EE_MAIN_MEM_SIZE) {
+      return "error address out of GOAL memory";
+    }
+    std::string floats, hex;
+    for (int i = 0; i < n; i++) {
+      u32 w = *(u32*)host(addr + 4 * i);
+      float f;
+      std::memcpy(&f, &w, 4);
+      floats += fmt::format(" {:g}", f);
+      hex += fmt::format(" #x{:x}", w);
+    }
+    return fmt::format("ok peek #x{:x} floats{} words{}", addr, floats, hex);
   }
   if (cmd == "where" && words.size() == 2) {
     u32 proc = find_process(sym_value(symbol("*active-pool*").offset), words[1]);

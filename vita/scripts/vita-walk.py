@@ -6,8 +6,9 @@
 For each level's first continue point (level-info.gc's order, as vita:suite), runs vita-frame.py:
 both games jump there deterministically and draw the same frame (--frame), the Vita's in Vita3K
 with the display, the desktop's in render-replay at the Vita's size. Then it puts them side by
-side, desktop on the left, in out/vita/walk/sheet.png, with each pair's mean difference and PSNR,
-and writes walk.json and a Markdown table (walk.md) of the numbers.
+side, desktop on the left, in out/vita/walk/sheet.png, with each pair's mean difference and PSNR
+and the renderers' alone (the Vita's frame against its own capture drawn on the desktop), and
+writes walk.json and a Markdown table (walk.md) of the numbers.
 
 A level fails when the Vita didn't draw the frame, logged an OpenGL error, or when there's no
 desktop frame to compare. --sheet-only rebuilds the sheet from the last runs.
@@ -23,6 +24,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / "out/vita/walk"
 sys.path.insert(0, str(ROOT / "vita/scripts"))
 suite = __import__("vita-suite")
+
+
+# vita-frame.py's comparison of the Vita's frame with the same frame drawn by the desktop's
+# renderer (from the Vita's capture): the renderers alone, whatever frame the game built
+RENDERERS = "vita_vs_desktop_render_of_vita_frame"
 
 
 def default_places() -> list[str]:
@@ -74,9 +80,12 @@ def sheet(places: list[str], frame: int, reports: dict) -> None:
                 )
         r = reports.get(place, {})
         m = r.get("vita_vs_desktop", {})
+        rr = r.get(RENDERERS, {})
         text = f"{place}: desktop | Vita3K   {verdict(r)}"
         if m:
-            text += f"   mean {m['mean']}, PSNR {m['psnr']} dB, over 32 {100 * m['over32']:.1f}%"
+            text += f"   vs desktop: mean {m['mean']}, PSNR {m['psnr']} dB"
+        if rr:
+            text += f"   renderers alone: PSNR {rr['psnr']} dB"
         draw.text((6, y + 5), text, fill=(235, 235, 235))
     img.save(OUT / "sheet.png")
 
@@ -103,17 +112,18 @@ def main() -> int:
             walk_json.write_text(json.dumps(reports, indent=2) + "\n")
     sheet(places, args.frame, reports)
     lines = [
-        "| Place | Result | Mean | PSNR | > 32 | Vita3K s |",
-        "| --- | --- | --: | --: | --: | --: |",
+        "| Place | Result | Mean | PSNR | > 32 | Renderers alone | Vita3K s |",
+        "| --- | --- | --: | --: | --: | --: | --: |",
     ]
     for place in places:
         r = reports.get(place, {})
         m = r.get("vita_vs_desktop", {})
+        rr = r.get(RENDERERS, {})
         over = f"{100 * m['over32']:.1f}%" if m else "-"
         secs = r.get("vita", {}).get("vita3k_seconds", "-")
         lines.append(
             f"| `{place}` | {verdict(r)} | {m.get('mean', '-')} | {m.get('psnr', '-')} "
-            f"| {over} | {secs} |"
+            f"| {over} | {rr.get('psnr', '-')} | {secs} |"
         )
     (OUT / "walk.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
