@@ -219,7 +219,12 @@ The runtime's switches, all off by default and only for Jak 1
 
 - `GOAL2C_LIB=<library>`: mixed mode. After an object links, its functions are
   replaced with the library's C. An object that differs from the translated one
-  stays in goalc's code. The log says `[goal2c] <obj>: N functions translated`.
+  stays in goalc's code. The log says `[goal2c] <obj>: N functions translated`,
+  then how many stay in goalc's code and why: they write pp (without the native
+  suspend), jump through the kernel (without the native kernel), are in a debug
+  segment that wasn't loaded (no `-debug`), are kept by `GOAL2C_FN_GOAL`, or are
+  too short to patch. The check prints the totals and fails if any function is
+  too short to patch, since its translation would never run.
 - `GOAL2C_FINGERPRINT=1`: deterministic mode, and
   `[fingerprint] <frame> <hash> strict <hash>` in the log each frame.
 - `GOAL2C_JUMP=<place>`: with the above, start play at that continue point
@@ -293,7 +298,10 @@ How mixed mode works on arm64 (`game/goal2c/goal2c_jak1.cpp`):
   restore what they saved, and GOAL's catch only restores GOAL's saved
   registers. Before, swamp-bat's `init-from-entity!` lost `x28` that way.
 - Functions with a symbol or a method are replaced there. Lambdas (states,
-  behaviors) are patched in place with a jump to their C entry.
+  behaviors) are patched in place with a jump to their C entry:
+  `movz`/`movk x16` and `br x16` (20 bytes), or `ldr x16, #8`, `br x16` and the
+  address as a literal for the 15 lambdas of 16 bytes. Every Jak 1 lambda is at
+  least 16 bytes long.
 - Functions that write pp (`suspend`, `with-proc`) run in C too, with jak-vita's
   native suspend, ported to arm64: `thread-suspend` and `thread-resume` of
   `cpu-thread` are replaced. GOAL's copy the used process stack to a 256-byte

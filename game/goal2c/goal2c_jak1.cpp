@@ -24,7 +24,7 @@
  * - Statics: the C asks for (segment, offset); the segment base comes from the header of the
  *   object being linked. The same for the addresses of lambdas (mov-fa).
  * - Functions without a symbol or method (lambdas: states, anonymous behaviors): their goalc code
- *   is patched in place with a jump to the C entry (if it's at least 20 bytes long).
+ *   is patched in place with a jump to the C entry (20 bytes, or 16 with a literal address).
  * - suspend: cpu-thread's thread-suspend and thread-resume are replaced with native ones that save
  *   the whole stack and register context outside the process, so C frames survive a suspension
  *   (see install_native_suspend). GOAL2C_SUSPEND_GOAL keeps GOAL's, and then the functions that
@@ -580,6 +580,7 @@ void put_u32(u8* code, int* off, u32 instr) {
 
 constexpr u32 kBrX9 = 0xd61f0120;
 constexpr u32 kBrX16 = 0xd61f0200;
+constexpr u32 kLdrX16Lit8 = 0x58000050;  // ldr x16, #8 (64-bit literal 8 bytes ahead)
 
 enum class Entry { ARGS, Q };
 
@@ -758,11 +759,13 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
 
   static const char* keep_goal = std::getenv("GOAL2C_FN_GOAL");  // diagnosis: name,name
   const u32 function_type = *(s7 + FIX_SYM_FUNCTION_TYPE);
-  int replaced = 0, skipped = 0, patched = 0, kept_pp = 0;
+  // why functions stay in goalc's code (the check script reads these counts from the log)
+  int replaced = 0, patched = 0, kept_pp = 0, kept_kernel = 0, kept_debug = 0, kept_env = 0,
+      kept_short = 0;
   for (auto* e = info->funcs; e->name; e++) {
     std::string name = e->name;
     if (in_list(keep_goal, name)) {
-      skipped++;
+      kept_env++;
       continue;
     }
     if ((e->flags & G2C_FN_WRITES_PP) && !g_suspend_native) {
@@ -770,11 +773,11 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       continue;
     }
     if ((e->flags & G2C_FN_KERNEL_JUMP) && !g_kernel_native) {
-      skipped++;  // deactivate, enter-state...: their jumps need the native kernel
+      kept_kernel++;  // deactivate, enter-state...: their jumps need the native kernel
       continue;
     }
     if (e->seg == DEBUG_SEGMENT && ofh->code_infos[DEBUG_SEGMENT].size == 0) {
-      skipped++;  // the debug segment isn't loaded (no -debug): the function doesn't exist
+      kept_debug++;  // the debug segment isn't loaded (no -debug): the function doesn't exist
       continue;
     }
     // AAPCS64 passes the 8 GOAL argument registers like GOAL does, so fn_arr isn't needed here
@@ -809,27 +812,40 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       continue;
     }
     // Without a symbol or method (lambdas: states, behaviors...): patch goalc's code in place
-    // with  movz/movk x16, entry ; br x16  (20 bytes). Whoever has the function's address (states,
-    // other functions, C code through mov-fa) then enters the C.
-    if (e->seg >= 0 && e->seg < N_SEG && e->length >= 20 && ofh->code_infos[e->seg].size != 0) {
+    // with  movz/movk x16, entry ; br x16  (20 bytes), or for a function of 16 to 19 bytes
+    // ldr x16, #8 ; br x16 ; .quad entry  (16 bytes; the literal may be 4-byte aligned only,
+    // which arm64 user space allows). Whoever has the function's address (states, other
+    // functions, C code through mov-fa) then enters the C.
+    if (e->seg >= 0 && e->seg < N_SEG && e->length >= 16 && ofh->code_infos[e->seg].size != 0) {
       u32 entry = make_c_entry(fn, kind);
       u32 at = ofh->code_infos[e->seg].offset + (u32)e->offset;
       u8* code = Ptr<u8>(at).c();
-      int off = emit_arm64_mov64(code, 16, (u64)(g_ee_main_mem_exec + entry));
-      put_u32(code, &off, kBrX16);
+      u64 target = (u64)(g_ee_main_mem_exec + entry);
+      int off = 0;
+      if (e->length >= 20) {
+        off = emit_arm64_mov64(code, 16, target);
+        put_u32(code, &off, kBrX16);
+      } else {
+        put_u32(code, &off, kLdrX16Lit8);
+        put_u32(code, &off, kBrX16);
+        memcpy(code + off, &target, 8);
+        off += 8;
+      }
       flush_icache_goal(at, off);
       replaced++;
       patched++;
       continue;
     }
-    lg::debug("[goal2c] {}: {} has no symbol or method and can't be patched", obj, name);
-    skipped++;
+    lg::warn("[goal2c] {}: {} has no symbol or method and is too short to patch ({} bytes)", obj,
+             name, e->length);
+    kept_short++;
   }
   g_replaced[obj] = replaced;
   lg::info(
       "[goal2c] {}: {} functions translated ({} patched in place), {} stay in goalc code ({} write "
-      "pp)",
-      obj, replaced, patched, skipped + kept_pp, kept_pp);
+      "pp, {} kernel jump, {} debug segment not loaded, {} GOAL2C_FN_GOAL, {} too short to patch)",
+      obj, replaced, patched, kept_pp + kept_kernel + kept_debug + kept_env + kept_short, kept_pp,
+      kept_kernel, kept_debug, kept_env, kept_short);
 }
 
 /*!

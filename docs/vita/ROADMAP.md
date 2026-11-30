@@ -183,12 +183,15 @@ Ahead-of-time backend (goal2c, from jak-vita):
       512 objects (kernel, engine, levels and the PC port's `goal_src/jak1/pc`),
       10025 functions, 4600 to 5200 of them loaded at each place (the levels
       loaded there, no debug segment). Every check of the suite passes (below).
-      Getting there took, beyond jak-vita's batches: jak-vita's `bones.gc`
-      change (zeroed blerc weights), masks in the DMA hash for padding that
-      pc-port merc packets and shadow constants leave uninitialized, zeroed DMA
-      buffers and a scrubbed process stack in deterministic runs, `x19`-`x28`
-      saved across C to GOAL calls (a throw past C frames), and `(break)`
-      translated.
+      Every translated function is installed: 15 lambdas of 16 bytes, too short
+      for the 20-byte jump patch, used to stay in goalc's code without a word;
+      they get a 16-byte patch with a literal address now, and a check fails if
+      any function is too short to patch. Getting there took, beyond jak-vita's
+      batches: jak-vita's `bones.gc` change (zeroed blerc weights), masks in the
+      DMA hash for padding that pc-port merc packets and shadow constants leave
+      uninitialized, zeroed DMA buffers and a scrubbed process stack in
+      deterministic runs, `x19`-`x28` saved across C to GOAL calls (a throw past
+      C frames), and `(break)` translated.
 - [x] The 11 kernel functions jak-vita leaves in goalc's code, natively: the 8
       asm-funcs (`return-from-thread`, `return-from-thread-dead`,
       `reset-and-call`, `thread-suspend`, `thread-resume`, `new` of
@@ -330,46 +333,50 @@ every frame's two hashes match.
 
 | Check                       | Functions translated | Frames compared | Game time compared | Result | Took |
 | --------------------------- | -------------------: | --------------: | -----------------: | ------ | ---: |
-| `training-start`            |                 4623 |            4579 |             66.3 s | same   | 14 s |
-| `village1-hut`              |                 4896 |            4300 |             61.6 s | same   | 14 s |
-| `beach-start`               |                 4896 |            4501 |             65.0 s | same   | 14 s |
-| `jungle-start`              |                 4807 |            4240 |             60.6 s | same   | 14 s |
-| `jungle-tower`              |                 4888 |            4554 |             65.9 s | same   | 12 s |
-| `misty-start`               |                 4991 |            4223 |             60.4 s | same   | 13 s |
-| `firecanyon-start`          |                 4724 |            4413 |             63.5 s | same   | 11 s |
-| `village2-start`            |                 4932 |            4463 |             64.3 s | same   | 18 s |
-| `sunken-start`              |                 5158 |            4378 |             62.9 s | same   | 16 s |
-| `sunkenb-start`             |                 4950 |            4306 |             61.7 s | same   | 21 s |
-| `swamp-start`               |                 5128 |            4446 |             64.1 s | same   | 16 s |
-| `rolling-start`             |                 5065 |            4339 |             62.3 s | same   | 13 s |
-| `ogre-start`                |                 5080 |            4411 |             63.5 s | same   | 20 s |
-| `village3-start`            |                 4958 |            4272 |             61.2 s | same   | 19 s |
-| `snow-start`                |                 5117 |            4667 |             67.8 s | same   | 13 s |
-| `maincave-start`            |                 4946 |            4511 |             65.2 s | same   | 16 s |
-| `darkcave-start`            |                 4872 |            4208 |             60.1 s | same   | 13 s |
-| `robocave-start`            |                 4881 |            4353 |             62.5 s | same   | 17 s |
-| `lavatube-start`            |                 4885 |            4332 |             62.2 s | same   | 12 s |
-| `citadel-start`             |                 5120 |            4523 |             65.3 s | same   | 13 s |
-| `finalboss-start`           |                 5187 |            4662 |             67.7 s | same   | 12 s |
-| `misty-bike+progress`       |                 4991 |            4283 |             61.4 s | same   | 14 s |
-| `firecanyon-start+progress` |                 4724 |            4393 |             63.2 s | same   | 11 s |
-| `lavatube-start+progress`   |                 4885 |            4372 |             62.8 s | same   | 12 s |
-| `ogre-race+progress`        |                 5080 |            4224 |             60.4 s | same   | 13 s |
-| `snow-flut-flut+progress`   |                 5117 |            4310 |             61.8 s | same   | 13 s |
-| `finalboss-fight+progress`  |                 5187 |            4284 |             61.4 s | same   | 12 s |
-| `village1-hut+debug`        |                 6521 |            4562 |             66.0 s | same   | 13 s |
-| `misty-start+debug`         |                 6960 |            4369 |             62.8 s | same   | 12 s |
-| `citadel-start+debug`       |                 7122 |            4422 |             63.7 s | same   | 12 s |
-| `boot+jak-vita-route`       |                 5013 |           10942 |            182.4 s | same   | 30 s |
+| `training-start`            |                 4624 |            4579 |             66.3 s | same   | 14 s |
+| `village1-hut`              |                 4899 |            4300 |             61.6 s | same   | 14 s |
+| `beach-start`               |                 4899 |            4461 |             64.3 s | same   | 14 s |
+| `jungle-start`              |                 4808 |            4560 |             66.0 s | same   | 15 s |
+| `jungle-tower`              |                 4889 |            4737 |             68.9 s | same   | 12 s |
+| `misty-start`               |                 4993 |            4364 |             62.7 s | same   | 13 s |
+| `firecanyon-start`          |                 4725 |            4454 |             64.2 s | same   | 11 s |
+| `village2-start`            |                 4933 |            4242 |             60.7 s | same   | 17 s |
+| `sunken-start`              |                 5161 |            4478 |             64.6 s | same   | 16 s |
+| `sunkenb-start`             |                 4953 |            4286 |             61.4 s | same   | 21 s |
+| `swamp-start`               |                 5130 |            4507 |             65.1 s | same   | 16 s |
+| `rolling-start`             |                 5066 |            4543 |             65.7 s | same   | 13 s |
+| `ogre-start`                |                 5082 |            4211 |             60.1 s | same   | 19 s |
+| `village3-start`            |                 4960 |            4312 |             61.8 s | same   | 19 s |
+| `snow-start`                |                 5123 |            4265 |             61.0 s | same   | 12 s |
+| `maincave-start`            |                 4948 |            4371 |             62.8 s | same   | 15 s |
+| `darkcave-start`            |                 4874 |            4228 |             60.4 s | same   | 13 s |
+| `robocave-start`            |                 4883 |            4333 |             62.2 s | same   | 17 s |
+| `lavatube-start`            |                 4886 |            4413 |             63.5 s | same   | 12 s |
+| `citadel-start`             |                 5123 |            4543 |             65.7 s | same   | 13 s |
+| `finalboss-start`           |                 5192 |            4642 |             67.3 s | same   | 11 s |
+| `misty-bike+progress`       |                 4993 |            4604 |             66.7 s | same   | 14 s |
+| `firecanyon-start+progress` |                 4725 |            4413 |             63.5 s | same   | 11 s |
+| `lavatube-start+progress`   |                 4886 |            4413 |             63.5 s | same   | 12 s |
+| `ogre-race+progress`        |                 5082 |            4265 |             61.0 s | same   | 13 s |
+| `snow-flut-flut+progress`   |                 5123 |            4270 |             61.1 s | same   | 13 s |
+| `finalboss-fight+progress`  |                 5192 |            4222 |             60.3 s | same   | 12 s |
+| `village1-hut+debug`        |                 6524 |            4542 |             65.7 s | same   | 13 s |
+| `misty-start+debug`         |                 6964 |            4349 |             62.5 s | same   | 12 s |
+| `citadel-start+debug`       |                 7127 |            4422 |             63.7 s | same   | 12 s |
+| `boot+jak-vita-route`       |                 5015 |           11037 |            183.9 s | same   | 30 s |
 
-All 31 of 31 checks pass from the LLVM IR with the native kernel: 142842 frames
-compared in 238 s (two checks at a time, load average about 25), 4 min 23 s for
-the task, translating and building the IR included. In each check the native
-kernel resumes threads about 4400 times a second of game time; at `misty-start`,
-by 262144 resumes it had started 645 threads, run 265076 `reset-and-call`s, 535
+All 31 of 31 checks pass from the LLVM IR with the native kernel: 143366 frames
+compared in 237 s (two checks at a time, load average under 5), 4 min 20 s for
+the task, translating and building the IR included. No translated function stays
+in goalc's code in any check, except debug-segment ones in the checks without
+`-debug` (the `+debug` checks have none left). In each check the native kernel
+resumes threads about 4400 times a second of game time; at `misty-start`, by
+262144 resumes it had started 645 threads, run 265076 `reset-and-call`s, 535
 catches and as many throws, 753 state jumps and 310 jumps to
 `return-from-thread`. From the C (`--c`), `misty-start` also matches for 20 s
-(not the whole suite: the C isn't validated each time any more).
+(not the whole suite: the C isn't validated each time any more). The 16-byte
+lambda patch was checked by forcing it on every lambda (a temporary build):
+`misty-start` matched for 30 s with all 1510 patched lambdas entered that way.
 
 Functions translated count the ones loaded: functions in the debug segment
 (inspect methods, `defun-debug`) only load with `-debug`, which only the
