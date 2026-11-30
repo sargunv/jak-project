@@ -40,7 +40,10 @@ come after Jak 1.
   goal2c's C for 518 objects, 10076 functions and their top levels, and the
   kernel's 8 asm functions written for ARMv7. The kernel's jumps and `(break)`
   are translated the same way as in desktop mixed mode, so the suite checks that
-  C on the desktop first. No sound, no picture, no input yet.
+  C on the desktop first. Its sound plays through `sceAudioOut` (the title's
+  music and effects match the desktop's), pad input moves Jak, and a save made
+  in the game survives a restart and loads (`mise run vita:platform`, below). No
+  picture yet.
 - The renderer builds for the Vita on vitaGL (`replay.vpk`). The desktop game
   saves frame captures, and `render-replay` draws them identically to the game.
   In Vita3K, with a `libshacccg.suprx` from a Vita, every shader Jak 1 draws
@@ -80,17 +83,34 @@ come after Jak 1.
    costs; replays compared with ARM traces from the desktop.
 7. The renderer in the game runtime: build `Release-vita` with vitaGL instead of
    `OG_VITA_NO_RENDERER`, with the replay app's heap and vitaGL pool sizes and
-   memory left for two levels' fr3 data. Then sound (sceAudioOut) and input.
-8. Renderer: run `replay.vpk` on a Vita (README's
+   memory left for two levels' fr3 data. With a display, decide whether SDL3's
+   gamepad (the input manager, with its rebinding) replaces the SceCtrl reader.
+   Until then, consider `--headless-fps 60` as the Vita's default: headless,
+   nothing paces the game (200 to 500 frames a second in Vita3K) and the IOP's
+   vblank handler never runs, as on the desktop without a display.
+8. Audio and input on a Vita: the audio thread's load on its core (989snd's
+   mixer is per sample, in C++), underruns, and the controls by hand (README's
+   [Audio, input and saves](README.md#audio-input-and-saves)).
+9. Renderer: run `replay.vpk` on a Vita (README's
    [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
    More captures (beach, village, a cutscene, the HUD and text), then: the PS2's
    constant-alpha blends (no `glBlendColor`), etie's normals
    (`GL_INT_2_10_10_10_REV`, which sce_gxm lacks), 32-bit integer attributes
    (`FullScreenDraw`), vitaGL's shader cache (it drops uniform blocks), memory
    (below) and DXT textures.
-9. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+10. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
 
 ## How the plan changed
+
+- **Input reads SceCtrl, not SDL3's Vita gamepad.** SDL's gamepads live in the
+  input manager, which belongs to the display, and the runtime has none yet.
+  SceCtrl is what SDL's Vita backend reads anyway, in the PS2 pad's bit order.
+  With a display, the input manager reads the pad and only injected input comes
+  from the Vita's reader.
+- **Audio is compared paced.** Without a display the game runs unpaced, so the
+  title's intro advanced at a rate that depended on the machine and no two
+  platforms' audio lined up. `--headless-fps 60` paces both sides as a display
+  would.
 
 - **Mixed mode runs on arm64, not x86-64.** The plan had the backend target
   x86-64 for the desktop check, as jak-vita does on Linux. This Mac has no
@@ -305,7 +325,7 @@ Ahead-of-time backend (goal2c, from jak-vita):
 Vita runtime (phase 3):
 
 - [x] `Release-vita` preset: gk with VitaSDK into `opengoal.vpk` (`OGVT00010`),
-      extended memory mode, without the renderer, audio output and tools
+      extended memory mode, without the renderer and tools
       (`mise run vita:runtime`).
 - [x] All of Jak 1 to C for the Vita (`vita:goal2c`): 518 of 518 objects
       byte-identical to the game's, 10076 functions and every top level; only
@@ -326,8 +346,19 @@ Vita runtime (phase 3):
 - [ ] Native code from goal2c's LLVM IR (the backend chosen for the Vita).
 - [ ] `misty-start` from the title: a level heap overrun (about 100 KB) when its
       DGO loads, then an abort.
-- [ ] Sound output (sceAudioOut), input, the renderer (only in the replay app so
-      far).
+- [x] Sound output: 989snd mixes on its own core and plays through
+      `sceAudioOut`. The title's music and sound effects match the desktop's
+      (below). `--audio-dump` taps the mixer on any platform.
+- [x] Input: SceCtrl as the PS2 pad (shoulders as L1 and R1), the rear
+      touchpad's quarters for L2, R2, L3 and R3, and pad input from the command
+      channel. Injected input moves Jak and makes him jump at `training-start`.
+- [x] Saves: the PS2 game's folder on a PS2 folder memory card in
+      `ux0:data/opengoal/memcards`, as on Android; settings in
+      `ux0:data/opengoal/config`. A save at `village1-hut` survives a restart
+      and loads from the title.
+- [x] Streamed audio: the title's Naughty Dog and logo intros, VAG streams the
+      overlord reads from `VAGWAD.ENG`, play and match the desktop's.
+- [ ] The renderer (only in the replay app so far).
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -355,7 +386,8 @@ Phase 0 spikes:
   - [x] Every shader Jak 1 draws compiles with libshacccg (Vita3K).
   - [x] A replayed Geyser Rock frame in Vita3K matches the desktop's.
   - [ ] The same on a Vita.
-- [ ] Phase 6: audio and input.
+- [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
+      thread's load still need a Vita.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
 
@@ -378,6 +410,40 @@ a second).
 | Main memory left (extended mode)              | 77 MB after GOAL memory (128) and heap (160) |
 | VPK                                           | 10.7 MB                                      |
 | Building the C for ARMv7 (518 files, -O2 -g)  | about 3.5 min at -j6 on an idle machine      |
+
+### Audio, input and saves in Vita3K
+
+Method: `mise run vita:platform` (`vita/scripts/vita-platform.py`) on an
+M-series Mac mini, Vita3K build 4477, the runtime built from goal2c's LLVM IR.
+Audio: 45 s from boot without a display at 60 frames a second
+(`--headless-fps 60`), twice from the desktop's `gk` and once from the Vita
+runtime (`--audio-dump`), compared over 30 s from the title's music, aligned on
+its start and then by cross-correlation (`audio-compare.py`). Those 30 s hold
+the title's music, the Naughty Dog and logo intros (VAG streams from
+`VAGWAD.ENG`) and the title's sound effects. The long-term spectrum is each of
+40 bands' energy over the 30 s.
+
+| Audio, the title's first 30 s      | Desktop against desktop | Desktop against Vita   |
+| ---------------------------------- | ----------------------- | ---------------------- |
+| Level (dBFS)                       | -29.33 and -29.33       | -29.33 and -29.33      |
+| Long-term spectrum correlation     | 1.0000                  | 1.0000                 |
+| Long-term spectrum difference      | 0.04 dB                 | 0.05 dB                |
+| Spectrum correlation, 21 ms frames | 0.991                   | 0.886                  |
+| Sounds and streams started         | 100 and 114, 95 matched | 100 and 96, 89 matched |
+| Streams `NDINTRO`, `LOINTRO`       | 0.35 s, 15.74 s         | 0.27 s, 15.75 s        |
+
+Sounds match when the same bank and sound start within 1 s. Without
+`--headless-fps` the game runs as fast as it can (200 to 270 frames a second in
+Vita3K, more on the desktop) and the title's intro is cut short at a rate that
+depends on the machine: the long-term spectra then differ by 1.5 to 6.7 dB.
+
+| Input and saves                     | Result                                                |
+| ----------------------------------- | ----------------------------------------------------- |
+| Left stick forward for 120 frames   | Jak moves 19.0 m (to the same spot in every run)      |
+| x for 30 frames                     | `target-jump`, Jak rises 3.48 m, lands                |
+| Game frames a second, headless      | 200 to 270 (nothing paces the game without a display) |
+| Save at `village1-hut` (fresh card) | `bank0.bin` 71680 bytes, the PS2 game's size          |
+| Restart, `'restore` from the title  | `village1`, `target-stance` 3 s later                 |
 
 ### Renderer replay (Geyser Rock, frame 1400)
 
