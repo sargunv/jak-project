@@ -20,9 +20,7 @@ def state_dir() -> pathlib.Path:
     home = os.environ.get("VITA3K_HOME")
     if not home:
         sys.exit("error: VITA3K_HOME isn't set (mise sets it)")
-    return pathlib.Path(
-        os.environ.get("OG_VITA3K_STATE", os.path.join(home, "home-runtime"))
-    )
+    return pathlib.Path(os.environ.get("OG_VITA3K_STATE", os.path.join(home, "home-runtime")))
 
 
 def ux0() -> pathlib.Path:
@@ -80,9 +78,7 @@ class Session:
         # a file, not a pipe: vita3k-run.sh prints the logs, more than a pipe holds. Next to the
         # output folder, which vita3k-run.sh empties when it starts.
         self.run_log = open(self.out.parent / f"{self.out.name}-run.txt", "w")
-        self.proc = subprocess.Popen(
-            cmd, env=env, stdout=self.run_log, stderr=subprocess.STDOUT
-        )
+        self.proc = subprocess.Popen(cmd, env=env, stdout=self.run_log, stderr=subprocess.STDOUT)
         self.start_time = time.monotonic()
         return self
 
@@ -134,18 +130,22 @@ class Session:
         cmd_dir = self.data / "cmd"
         cmd_dir.mkdir(exist_ok=True)
         out = cmd_dir / "out.txt"
-        before = out.read_text(errors="replace") if out.exists() else ""
+        before = out.stat().st_size if out.exists() else 0
         (cmd_dir / "in.txt").write_text(line + "\n")
+        marker = f"> {line}\n"
         end = time.monotonic() + timeout
         while time.monotonic() < end and self.alive():
-            text = out.read_text(errors="replace") if out.exists() else ""
-            new = text[len(before) :]
-            marker = f"> {line}\n"
-            if marker in new and not (cmd_dir / "in.txt").exists():
+            # the runtime looks every frame for a second after a command, else six times a second
+            time.sleep(0.03)
+            if (cmd_dir / "in.txt").exists() or not out.exists():
+                continue
+            with open(out, "rb") as f:
+                f.seek(before)
+                new = f.read().decode(errors="replace")
+            if marker in new:
                 result = new.split(marker, 1)[1]
                 if result.endswith("\n") and result.strip():
                     return result.split("\n> ", 1)[0].rstrip("\n")
-            time.sleep(0.25)
         return "error no answer to " + line
 
     def wait_command(self, line: str, pattern: str, timeout: float, every: float = 2):

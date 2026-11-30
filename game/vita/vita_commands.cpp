@@ -29,6 +29,16 @@
  *   padread                          pad 0 as the game last read it (PS2 buttons and sticks)
  *   pos                              the player's position (meters) and state
  *   track <n>                        record the player's height and states for n frames
+ *   walk <x> <z> [r] [buttons n] [max f]
+ *                                    steer the player toward (x, z) (meters) with the left
+ *                                    stick, every frame, until within r meters (default 1), for
+ *                                    at most f frames (default 600); buttons are held for the
+ *                                    first n frames ("x 12": a jump on the way). The stick comes
+ *                                    from the direction to the target, turned into the camera's
+ *                                    frame as the player's code turns it back (read-pad)
+ *   walk off                         stop steering
+ *   walked                           the walk's state: walking, arrived, stuck (moved under
+ *                                    0.3 m in a second) or timeout, with the distance left
  *   tracked                          what track recorded: frames, lowest and highest y, states
  *   frames                           kernel dispatches (game frames) since boot
  *   levels                           each level slot's name, status, display? and all-visible?
@@ -53,6 +63,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -77,6 +88,7 @@ namespace {
 
 u64 g_last = 0;
 int g_poll = 0;
+int g_busy = 0;  // frames left of polling every frame
 // kernel dispatches (frames) since boot; status() reads it from the heartbeat thread
 std::atomic<u64> g_dispatches{0};
 
@@ -122,7 +134,17 @@ std::string symbol_name(u32 sym) {
   if (game().jak2) {
     return jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(sym));
   }
-  return jak1::info(Ptr<jak1::Symbol>(sym))->str->data();
+  // a word that isn't a symbol (peek of a value that only looked like a basic) has no name, where
+  // the name's Ptr would assert
+  s64 d = (s64)sym - (s64)s7.offset;
+  if (d <= -(s64)jak1::GOAL_MAX_SYMBOLS * 4 || d >= (s64)jak1::GOAL_MAX_SYMBOLS * 4 || (d & 7)) {
+    return "";
+  }
+  auto str = jak1::info(Ptr<jak1::Symbol>(sym))->str;
+  if (str.offset < 0x100000 || str.offset >= EE_MAIN_MEM_SIZE) {
+    return "";
+  }
+  return str->data();
 }
 
 //! A Jak 2 symbol isn't a basic: it's a word of the symbol table around s7.
@@ -361,6 +383,84 @@ void track_frame() {
   }
 }
 
+//! `walk`: steer toward a point with the left stick, every frame
+struct Walk {
+  bool active = false;
+  float x = 0, z = 0, radius = 1;
+  u16 buttons = 0;
+  int button_frames = 0, frames = 0, max_frames = 600;
+  float last_x = 0, last_z = 0, dist = 0;
+  int still = 0;
+  std::string result = "idle";
+};
+Walk g_walk;
+
+//! The matrix the player's code turns the stick's direction into the world with
+//! (matrix-local->world: *math-camera*'s inv-camera-rot-smooth, all-types.gc), its rows 0 and 2.
+bool camera_axes(float row0[3], float row2[3]) {
+  u32 mc = sym_value(symbol("*math-camera*").offset);
+  if (type_name(mc) != "math-camera") {
+    return false;
+  }
+  const float* m = (const float*)host(mc + 496 - 4);
+  for (int i = 0; i < 3; i++) {
+    row0[i] = m[i];
+    row2[i] = m[8 + i];
+  }
+  return true;
+}
+
+void walk_frame() {
+  float trans[3], right[3], fwd[3];
+  std::string state;
+  if (!target_pos(trans, &state) || !camera_axes(right, fwd)) {
+    return;
+  }
+  float dx = g_walk.x - trans[0], dz = g_walk.z - trans[2];
+  g_walk.dist = std::sqrt(dx * dx + dz * dz);
+  if (g_walk.dist < g_walk.radius) {
+    g_walk.active = false;
+    g_walk.result = "arrived";
+    vita_input::inject(0, 128, 128, 128, 128, 1);
+    return;
+  }
+  if (g_walk.frames >= g_walk.max_frames) {
+    g_walk.active = false;
+    g_walk.result = "timeout";
+    vita_input::inject(0, 128, 128, 128, 128, 1);
+    return;
+  }
+  // a second without 0.3 m of progress: stuck (the caller decides what to do)
+  if (g_walk.frames % 60 == 0) {
+    float mx = trans[0] - g_walk.last_x, mz = trans[2] - g_walk.last_z;
+    if (g_walk.frames > 0 && mx * mx + mz * mz < 0.09f) {
+      g_walk.active = false;
+      g_walk.result = "stuck";
+      vita_input::inject(0, 128, 128, 128, 128, 1);
+      return;
+    }
+    g_walk.last_x = trans[0];
+    g_walk.last_z = trans[2];
+  }
+  // read-pad (logic-target.gc): stick direction (sin, 0, cos) of atan(-sx, sy), times the matrix,
+  // so the world direction is -sx * row 0 + sy * row 2; solved for (sx, sy) in the ground plane
+  float a = -right[0], b = fwd[0], c = -right[2], e = fwd[2];
+  float det = a * e - b * c;
+  if (std::fabs(det) < 1e-6f) {
+    return;
+  }
+  float sx = (e * dx - b * dz) / det;
+  float sy = (a * dz - c * dx) / det;
+  float n = std::max(std::sqrt(sx * sx + sy * sy), 1e-6f);
+  // slower in the last meter, so he doesn't run past
+  float mag = g_walk.dist < 1.0f + g_walk.radius ? 0.6f : 1.0f;
+  int lx = std::clamp((int)std::lround(128 + 127 * mag * sx / n), 0, 255);
+  int ly = std::clamp((int)std::lround(127 - 127 * mag * sy / n), 0, 255);
+  u16 held = g_walk.frames < g_walk.button_frames ? g_walk.buttons : 0;
+  vita_input::inject(held, lx, ly, 128, 128, 2);
+  g_walk.frames++;
+}
+
 std::string run(const std::string& line) {
   auto words = split(line);
   if (words.empty()) {
@@ -474,6 +574,51 @@ std::string run(const std::string& line) {
   if (cmd == "pad" && words.size() == 2 && words[1] == "off") {
     vita_input::release();
     return "ok pad off";
+  }
+  if (cmd == "walk" && words.size() == 2 && words[1] == "off") {
+    g_walk.active = false;
+    g_walk.result = "off";
+    vita_input::inject(0, 128, 128, 128, 128, 1);
+    return "ok walk off";
+  }
+  if (cmd == "walk" && words.size() >= 3) {
+    Walk w;
+    w.x = std::stof(words[1]);
+    w.z = std::stof(words[2]);
+    size_t i = 3;
+    if (i < words.size() && words[i] != "max" && !vita_input::parse_buttons(words[i], &w.buttons)) {
+      w.radius = std::stof(words[i++]);
+    }
+    while (i < words.size()) {
+      if (words[i] == "max" && i + 1 < words.size()) {
+        w.max_frames = std::stoi(words[i + 1]);
+        i += 2;
+      } else if (vita_input::parse_buttons(words[i], &w.buttons) && i + 1 < words.size()) {
+        w.button_frames = std::stoi(words[i + 1]);
+        i += 2;
+      } else {
+        return "error walk <x> <z> [r] [buttons n] [max f]";
+      }
+    }
+    float trans[3];
+    std::string state;
+    if (!target_pos(trans, &state)) {
+      return "error no target";
+    }
+    w.last_x = trans[0];
+    w.last_z = trans[2];
+    w.active = true;
+    w.result = "walking";
+    g_walk = w;
+    return fmt::format("ok walk to {:.2f} {:.2f} within {:.2f}", w.x, w.z, w.radius);
+  }
+  if (cmd == "walked") {
+    float trans[3] = {0, 0, 0};
+    std::string state = "#f";
+    target_pos(trans, &state);
+    return fmt::format("ok walked {} dist {:.2f} frames {} at {:.3f} {:.3f} {:.3f} target-state {}",
+                       g_walk.active ? "walking" : g_walk.result, g_walk.dist, g_walk.frames,
+                       trans[0], trans[1], trans[2], state);
   }
   if (cmd == "pad" && words.size() >= 2) {
     u16 buttons;
@@ -714,8 +859,19 @@ void poll() {
     g_track.left--;
     track_frame();
   }
-  if (++g_poll < 10) {  // six times a second at 60 fps
+  if (g_walk.active) {
+    walk_frame();
+  }
+  // six times a second at 60 fps, or every frame for a second after a command (a script
+  // driving the game sends the next one soon)
+  if (++g_poll < (g_busy > 0 ? 1 : 10)) {
+    if (g_busy > 0) {
+      g_busy--;
+    }
     return;
+  }
+  if (g_busy > 0) {
+    g_busy--;
   }
   g_poll = 0;
   std::string dir = std::string(vita::data_dir()) + "/cmd";
@@ -732,6 +888,7 @@ void poll() {
   }
   fclose(f);
   remove(in.c_str());
+  g_busy = 60;
   FILE* out = fopen((dir + "/out.txt").c_str(), "ab");
   size_t pos = 0;
   while (pos < text.size()) {
