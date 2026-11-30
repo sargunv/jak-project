@@ -400,6 +400,12 @@ void* RPC_Loader(unsigned int /*fno*/, void* data, int size) {
             ;
           if (gMusic) {
             gMusicFadeDir = -1;
+            // goal2c deterministic mode: no fade out. VBlank_Handler fades the music, once each
+            // frame the graphics show, but there the EE waits in RpcBusy for this command, so no
+            // frame comes and the fade never ends (the game stopped at "Load music <name>").
+            if (goal2c_runtime::det_sound_on()) {
+              gMusicFade = 0;
+            }
             while (gMusicFade) {
               DelayThread(1000);
             }
@@ -418,6 +424,12 @@ void* RPC_Loader(unsigned int /*fno*/, void* data, int size) {
             ;
           if (gMusic) {
             gMusicFadeDir = -1;
+            // goal2c deterministic mode: no fade out. VBlank_Handler fades the music, once each
+            // frame the graphics show, but there the EE waits in RpcBusy for this command, so no
+            // frame comes and the fade never ends (the game stopped at "Load music <name>").
+            if (goal2c_runtime::det_sound_on()) {
+              gMusicFade = 0;
+            }
             while (gMusicFade) {
               DelayThread(1000);
             }
