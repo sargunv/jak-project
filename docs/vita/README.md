@@ -55,6 +55,8 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
+| `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and visits the bosses in Vita3K (`vita:mechanics`)                               |
+| `vita/scripts/vita-walk.py`                                     | A frame of every level in Vita3K next to the desktop's (`vita:walk`)                                 |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
 | `vita/scripts/audio-compare.py`                                 | Compares two audio dumps of the same place in the game                                               |
 | `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                                |
@@ -563,9 +565,10 @@ The command channel (`game/vita/vita_commands.cpp`) takes commands instead of
 REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 `cmd/out.txt`: `call <function> [args]`, `get <symbol>`, `set <symbol> <value>`,
 `ps`, `level`, `levels`, `start <continue point>`, `pad`, `pos`, `track`,
-`frames`, `where <process name or type>` and `cells` (the file's comment says
-what each does). It's read every 10 frames. `vita:boot --place <point>` uses it
-to start play at a continue point. `start` answers `busy` while a level loads
+`frames`, `where <process name or type>`, `cells` and `peek <object> <offset>`
+(a field by its offset in `all-types.gc`; the file's comment says what each
+does). It's read every 10 frames. `vita:boot --place <point>` uses it to start
+play at a continue point. `start` answers `busy` while a level loads
 (`loading-level` isn't the global heap): the title screen loads village1 after
 it begins, and a start in the middle of that load killed the title level and
 then overran its heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at
@@ -629,8 +632,10 @@ without OpenGL, for the display and input managers. No ImGui windows, no splash
 screen. Frames are paced by the display, whatever the vsync setting: each swap
 waits for 60 / the target frame rate vertical blanks (30 fps waits for two). The
 game sees a borderless window and would turn vsync off at 30 fps, leaving the
-CPU frame limiter and tearing, so the Vita doesn't use either. Shaders are in
-the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
+CPU frame limiter and tearing, so the Vita doesn't use either. `(fps 30)` in
+`ux0:data/opengoal/config/OpenGOAL/jak1/settings/pc-settings.gc` runs the game
+at 30 frames a second (the log says `frame pacing: every 2 vertical blanks`).
+Shaders are in the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
 `ux0:data/opengoal/shader-cache` (a minute in Vita3K the first time, seconds
 after).
 
@@ -656,28 +661,45 @@ window is captured then: the game's own PNG, read back with `glReadPixels`, is
 black in Vita3K on macOS (below, "How Vita3K runs unattended"), though it should
 work on a Vita. The Vita's capture of the frame, drawn by `render-replay`, tells
 a frame the Vita's game code built differently from one its renderer drew
-differently. Output and `report.json` in `out/vita/frame/<point>-<n>/`. Where
-the continue point's music differs from Sandover's (`beach-start`,
-`jungle-start`...), the deterministic game stops right after `Load music`, on
-the desktop with a window as on the Vita: the EE waits for the music load's RPC
-(`RpcBusy` waits for the IOP in deterministic mode) and the IOP never finishes
-it. Without deterministic mode (`vita:boot`) those places play.
+differently. Output and `report.json` in `out/vita/frame/<point>-<n>/`. With the
+display, the deterministic game's frames aren't quite the same frames on both:
+the renderer's loader reads levels on a thread of its own, at the machine's
+speed, so where the camera moves (Geyser Rock's start) the two views differ a
+little. Compare renderers with the Vita's own frame on the desktop.
+
+Where the music changes (`beach-start`, `jungle-start`...), the deterministic
+game with a display once stopped right after `Load music`: the overlord's music
+load waits for the old music to fade out, which the IOP's vblank handler does a
+step at a time, once per frame shown, while the EE waited in `RpcBusy` for that
+load. In deterministic sound mode the fade is skipped (it only sets the music's
+volume).
+
+`vita:walk` (`vita/scripts/vita-walk.py`) runs `vita:frame` at the first
+continue point of every level (level-info.gc's order, 23 places with the title
+and the demo) and puts each pair side by side, the desktop's left, in
+`out/vita/walk/sheet.png`, with `walk.json` and a table (`walk.md`) of the
+numbers. It takes about an hour in Vita3K.
 
 What the Vita does to fit, measured in the ROADMAP: level textures are DXT5 with
-their mipmaps (vitaGL compresses each level), the loader reads a level's
-decompressed file in place (the compressed one freed first: no copy of 40 MB
-next to the level being built), unloads the levels the game no longer wants
-before it loads another (the desktop keeps up to three and unloads one only when
-it hasn't been drawn for 3 s), keeps only the level of detail the renderers
-draw, unpacks tie trees one at a time as it uploads them and frees uploaded
-vertices, `Generic2` holds 150,000 vertices, and GOAL memory is 64 MB. The log's
-`[vita] memory` lines (after each level's upload, the first frame and every 1800
-frames) give newlib's heap and what vitaGL holds, by where it put it. A failed
-vitaGL allocation is logged (`vitaGL couldn't allocate`), and so is a copy to
-address 0 by `sceClibMemcpy` or `sceDmacMemcpy` (the link wraps both): the copy
-is skipped and its caller logged as an offset from `og_vitagl_alloc_failed`,
-which `arm-vita-eabi-addr2line -e game/gk` maps. Such a copy made Vita3K fault
-host side with no word on who made it.
+their mipmaps down to 4x4 (vitaGL compresses whole 4x4 blocks and wrote nothing
+for a smaller level: the pink and black lines along background polygons' edges),
+the loader reads a level's decompressed file in place (the compressed one freed
+first: no copy of 40 MB next to the level being built), unloads the levels the
+game no longer wants before it loads another (the desktop keeps up to three and
+unloads one only when it hasn't been drawn for 3 s), reads only the level of
+detail the renderers draw (the others' trees and the collision mesh are read one
+at a time and dropped), unpacks tie trees one at a time as it uploads them and
+frees uploaded vertices, `Generic2` holds 150,000 vertices, sprite batches Jak
+1's 2176 sprites, the renderers' per-frame buffers get no video memory until
+their first draw, and GOAL memory is 64 MB (goal2c's level jump writes its data
+just past the global heap there, not at 78 MB). The log's `[vita] memory` lines
+(after each level's upload, the first frame and every 1800 frames) give newlib's
+heap and what vitaGL holds, by where it put it. A failed vitaGL allocation is
+logged (`vitaGL couldn't allocate`), and so is a copy to address 0 by
+`sceClibMemcpy` or `sceDmacMemcpy` (the link wraps both): the copy is skipped
+and its caller logged as an offset from `og_vitagl_alloc_failed`, which
+`arm-vita-eabi-addr2line -e game/gk` maps. Such a copy made Vita3K fault host
+side with no word on who made it.
 
 ### Audio, input and saves
 
@@ -756,8 +778,9 @@ mise run vita:play                         # about 12 minutes in Vita3K
 mise run vita:play --start training-start  # skips the menu, the save and the intro
 ```
 
-(`--start` is for working on the later steps: without the intro, Sandover's
-arrival cutscene once stalled on its animation for minutes.)
+(`--start` is for working on the later steps. It closes the intro's task as the
+intro's last scene does; without that, Sandover's arrival cutscene stalled on
+the intro's art for minutes.)
 
 `vita:play` (`vita/scripts/vita-play.py`) plays Jak 1 as a player would, with
 the display and sound and pad input sent through the command channel (`pad`),
@@ -790,6 +813,30 @@ Rock, the warp, Sandover) is silent in the sound mixer's output
 each step (`NN-<step>.png`, `vita3k-run.sh --screenshot-trigger`), `play.wav`
 and `play.events.txt` (the sounds started), and each boot's logs in `vita3k/`
 and `vita3k-restore/`.
+
+### The flut flut and the bosses
+
+```sh
+mise run vita:mechanics                     # flutflut, klaww, gol-and-maia
+mise run vita:mechanics flutflut --display
+```
+
+`vita:mechanics` (`vita/scripts/vita-mechanics.py`) plays what the jumps of
+`vita:suite` only load, one Vita3K run each, without the display unless
+`--display`. `flutflut` starts `snow-flut-flut`, completes beach-flutflut as a
+cell pickup does and closes village3-button's first stage (the bird waits for
+both), steers Jak to the bird, presses circle as the game asks, and checks that
+he rides it (`target-flut-*`). What x and the stick do then is reported: x
+jumped in 1 of 5 runs (with the display), not checked. `klaww` (`ogre-start`,
+`ogreboss`) and `gol-and-maia` (`finalboss-fight`, `robotboss`) check that the
+boss runs in its arena for a minute while Jak stands there punching. The fights
+themselves wait for Jak: Klaww until he's within 150 m of its `far-pos` up the
+trail (read with `peek`; walking straight at it doesn't get him there), the
+robot until yellow eco hits it, so this covers their setup and waiting states
+only. The dark eco plant isn't spawned at jungleb's only continue point, the top
+of the tower. Each check fails on the game's errors as `vita:suite` does. Output
+in `out/vita/mechanics/<check>/`. `vita:replay-check` at the bosses' continue
+points compares their first minute with the desktop's frame by frame.
 
 ## Develop
 
