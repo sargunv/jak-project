@@ -49,6 +49,11 @@ class CFunctionWriter {
     std::map<const StaticObject*, int> static_idx;    // static object -> index in the file
     std::set<int> used_statics;                       // statics the C refers to
     std::map<const FunctionEnv*, int> func_addr_idx;  // function (mov-fa) -> index in g2c_fn
+    //! Is the function being translated in the debug segment? Symbols that only those functions
+    //! use are interned by goalc's linker only when that segment is loaded (with -debug), so the
+    //! all-native runtime's link mustn't intern them either (g2c_rt_symbol_debug).
+    bool in_debug_segment = false;
+    std::set<std::string> loaded_symbols;  // symbols used outside the debug segment
     //! The backend that compiled the IR: its register constraints name its registers.
     emitter::InstructionSet isa = emitter::InstructionSet::X86;
   };

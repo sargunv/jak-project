@@ -49,7 +49,8 @@ struct LLOptions {
   //! 64, or 32 to measure 32-bit GPRs (not equivalent, like G2C_GPR32).
   int gpr_bits = 64;
   //! The all-native runtime's check of each call's native pointer (G2C_NATIVE_CHECK in the C):
-  //! a function object without native code calls g2c_rt_bad_call's function instead.
+  //! a function object without native code calls g2c_rt_bad_call's function instead. Symbols
+  //! that only debug-segment functions use are linked with g2c_rt_symbol_debug then too.
   bool native_check = false;
 };
 

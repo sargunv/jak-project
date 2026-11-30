@@ -208,7 +208,9 @@ def prune_configs() -> None:
 def start_gk(log: pathlib.Path, env_extra: dict[str, str]) -> tuple[subprocess.Popen, str]:
     CONFIGS.mkdir(parents=True, exist_ok=True)
     config = tempfile.mkdtemp(prefix="gk-", dir=CONFIGS)
-    cmd = [str(BIN / "game/gk"), "--disable-ansi", "--no-display", "--game", "jak1"]
+    # OG_DESKTOP_GK: another build's gk (vita-replay.py's, without fused multiply-adds)
+    gk = os.environ.get("OG_DESKTOP_GK") or str(BIN / "game/gk")
+    cmd = [gk, "--disable-ansi", "--no-display", "--game", "jak1"]
     cmd += [f"--port={free_port()}", "--proj-path", str(ROOT), "--config-path", config]
     cmd += ["--", "-boot", "-fakeiso"]
     if DEBUG["on"]:
@@ -733,6 +735,11 @@ def main() -> int:
         help="boot with -debug, so the translated functions of the debug segments run too",
     )
     ap.add_argument(
+        "--flush-denormals",
+        action="store_true",
+        help="both runs flush float denormals to zero, as the Vita (GOAL2C_FLUSH_DENORMALS)",
+    )
+    ap.add_argument(
         "--goalc-kernel",
         action="store_true",
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
@@ -746,6 +753,8 @@ def main() -> int:
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})
         SCRUB["GOAL2C_SCRUB_STACK"] = "1"
+    if args.flush_denormals:
+        SCRUB["GOAL2C_FLUSH_DENORMALS"] = "1"
     if args.bisect:
         return bisect(args.jump, args.replay, args.seconds, not args.no_state, args.timeout)
     if args.state_detail is not None:

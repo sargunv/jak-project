@@ -60,6 +60,9 @@
 #include "game/kernel/jak1/klisten.h"
 #include "game/kernel/jak1/kscheme.h"
 #include "goalc/c_backend/runtime/goal2c_rt.h"
+#ifdef __vita__
+#include "game/vita/vita_kernel.h"
+#endif
 
 #if defined(__aarch64__) && !defined(_WIN32)
 #define GOAL2C_MIXED_SUPPORTED 1
@@ -1353,7 +1356,31 @@ void install_native_kernel() {
 
 }  // namespace
 
+//! GOAL2C_FLUSH_DENORMALS=1 (deterministic mode): the EE thread's float math flushes denormals to
+//! zero (arm64's FPCR.FZ, ARMv7's FPSCR.FZ), as ARMv7's NEON always does and as Vita3K does for
+//! all float math. A desktop run then computes what the Vita does (vita/scripts/vita-replay.py).
+void flush_denormals_if_asked() {
+  static const bool on = std::getenv("GOAL2C_FLUSH_DENORMALS") != nullptr && deterministic_mode();
+  if (!on) {
+    return;
+  }
+#if defined(__aarch64__)
+  u64 fpcr;
+  asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+  if (!(fpcr & (1ULL << 24))) {
+    asm volatile("msr fpcr, %0" : : "r"(fpcr | (1ULL << 24)));
+  }
+#elif defined(__arm__)
+  u32 fpscr;
+  asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
+  if (!(fpscr & (1U << 24))) {
+    asm volatile("vmsr fpscr, %0" : : "r"(fpscr | (1U << 24)));
+  }
+#endif
+}
+
 void after_link_jak1(const char* object_name, ObjectFileHeader* ofh) {
+  flush_denormals_if_asked();
   std::string obj = object_name;
   auto slash = obj.find_last_of("/\\");
   if (slash != std::string::npos) {
@@ -1776,10 +1803,14 @@ void record_pad_to(const char* path, const CPadInfo* pad, u64 t) {
   record_pad(pad, t);
 }
 
-#ifdef GOAL2C_MIXED_SUPPORTED
+#if defined(GOAL2C_MIXED_SUPPORTED) || defined(__vita__)
 u64 call_goal_fn(u32 fn, u64 a, u64 b) {
+#ifdef __vita__
+  return vita_kernel::call_goal(fn, a, b, 0, g2c_pp);
+#else
   u64 args[2] = {a, b};
   return host_call(fn, 2, args);
+#endif
 }
 
 //! Runs in the listener's process, as a REPL form would: (start 'play <continue point>).
@@ -1844,6 +1875,7 @@ bool virtual_ee_timer(unsigned long long* ticks) {
 }
 
 void before_kernel_dispatch() {
+  flush_denormals_if_asked();
   jump_config_from_env();
   if (g_jump_name.empty() || g_jump_done || !deterministic_mode()) {
     return;
@@ -1871,6 +1903,21 @@ void before_kernel_dispatch() {
   g_jump_string = slot + 20;
   // as a REPL message: the kernel runs it in the listener's process
   jak1::ListenerFunction->value = make_c_entry((void*)jump_fn, Entry::ARGS);
+#elif defined(__vita__)
+  // The same in the all-native runtime: the name in the entry zone, and a function object there
+  // whose native code (its first word) is jump_fn, run by the kernel as a REPL message.
+  size_t len = std::min<size_t>(strlen(name), 0xf0);
+  u32 slot = g_entry_next;
+  g_entry_next += 2 * kEntrySlot + 0x100;
+  memset(Ptr<u8>(slot).c(), 0, 2 * kEntrySlot + 0x100);
+  *Ptr<u32>(slot + 16).c() = *(s7 + FIX_SYM_STRING_TYPE);
+  *Ptr<u32>(slot + 20).c() = (u32)len;
+  memcpy(Ptr<u8>(slot + 24).c(), name, len);
+  g_jump_string = slot + 20;
+  u32 fn_slot = slot + kEntrySlot + 0x100;
+  *Ptr<u32>(fn_slot + 16).c() = *(s7 + FIX_SYM_FUNCTION_TYPE);
+  vita_kernel::set_native(fn_slot + 20, (void*)&jump_fn);
+  jak1::ListenerFunction->value = fn_slot + 20;
 #else
   lg::error("[jump] GOAL2C_JUMP needs the goal2c trampolines, only ported to arm64");
 #endif
@@ -2210,6 +2257,23 @@ void frame_fingerprint(u32 chain) {
     return;
   }
   g_vclock_in_frame = 0;
+  // GOAL2C_MEM_DUMP=<frame>:<start>:<size> (hex addresses): write that part of GOAL memory at
+  // that frame to mem_<frame>.bin (GOAL2C_DUMP_PREFIX changes the name), to find where two
+  // machines' heaps start to differ
+  static const char* mem_env = std::getenv("GOAL2C_MEM_DUMP");
+  if (mem_env) {
+    unsigned long long frame = 0;
+    unsigned start = 0, size = 0;
+    if (sscanf(mem_env, "%llu:%x:%x", &frame, &start, &size) == 3 && frame == g_fingerprint_frame &&
+        (u64)start + size <= EE_MAIN_MEM_SIZE) {
+      auto path = dump_path("mem", g_fingerprint_frame);
+      if (FILE* f = fopen(path.c_str(), "wb")) {
+        fwrite(g_ee_main_mem + start, 1, size, f);
+        fclose(f);
+        lg::info("[fingerprint] memory {:x}+{:x} in {}", start, size, path);
+      }
+    }
+  }
   // 64-bit FNV-1a over each transfer (VIF tag and data), following the chain. Two hashes: strict
   // (everything) and masked (without fields the hardware ignores and the original code leaves
   // uninitialized, see mask_gif_ignored / mask_unpack_stq_w).

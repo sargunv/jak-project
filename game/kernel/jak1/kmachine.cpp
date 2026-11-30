@@ -16,6 +16,7 @@
 #include "common/util/string_util.h"
 
 #include "game/external/discord_jak1.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
 #include "game/graphics/sceGraphicsInterface.h"
@@ -551,12 +552,25 @@ void InitMachine_PCPort() {
   // setup string constants
   // TODO - these may be able to be moved into `init_common_pc_port_functions` but it's trickier
   // since they are accessing the Ptr's value
+  // goal2c deterministic mode: each string takes 256 bytes of the global heap whatever its length
+  // (paths differ between machines), so the heap's layout, and the game-state hashes, compare
+  // between machines (a desktop and the Vita: vita/scripts/vita-replay.py)
+  auto pc_string = [](const std::string& s) -> u64 {
+    if (!goal2c_runtime::deterministic_mode()) {
+      return make_string_from_c(s.c_str());
+    }
+    u64 mem = make_string(255);
+    u32 n = (u32)std::min<size_t>(s.size(), 255);
+    *Ptr<u32>(mem).c() = n;
+    memcpy(Ptr<u8>(mem + 4).c(), s.data(), n);
+    *Ptr<u8>(mem + 4 + n).c() = 0;
+    return mem;
+  };
   auto user_dir_path = file_util::get_user_config_dir();
-  intern_from_c("*pc-user-dir-base-path*")->value =
-      make_string_from_c(user_dir_path.string().c_str());
+  intern_from_c("*pc-user-dir-base-path*")->value = pc_string(user_dir_path.string());
   auto settings_path = file_util::get_user_settings_dir(g_game_version);
-  intern_from_c("*pc-settings-folder*")->value = make_string_from_c(settings_path.string().c_str());
-  intern_from_c("*pc-settings-built-sha*")->value = make_string_from_c(build_revision().c_str());
+  intern_from_c("*pc-settings-folder*")->value = pc_string(settings_path.string());
+  intern_from_c("*pc-settings-built-sha*")->value = pc_string(build_revision());
 }
 
 /*!

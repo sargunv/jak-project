@@ -39,6 +39,8 @@ void start_watchdog();
 //! (arguments separated by spaces or newlines, as after "gk" on a desktop), and without that
 //! file Jak 1 boots without a display:
 //!   --no-display -g jak1 --proj-path <data> --config-path <data>/user -- -boot -fakeiso
+//! It also sets the environment variables of <data_dir>/env.txt (KEY=VALUE lines), which a Vita
+//! has no other way to set: the switches of game/goal2c/goal2c_jak1.h (GOAL2C_FINGERPRINT...).
 std::vector<char*> runtime_args(int argc, char** argv);
 
 }  // namespace vita

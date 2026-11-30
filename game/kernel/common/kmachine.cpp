@@ -1078,6 +1078,9 @@ u32 pc_get_os() {
   return g_pc_port_funcs.intern_from_c("linux").offset;
 #elif __APPLE__
   return g_pc_port_funcs.intern_from_c("darwin").offset;
+#elif defined(__vita__)
+  // (its name takes as much of the global heap as the desktops', so the heaps' layouts compare)
+  return g_pc_port_funcs.intern_from_c("vita").offset;
 #else
   return s7.offset;
 #endif

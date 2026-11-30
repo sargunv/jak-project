@@ -144,7 +144,39 @@ void start_watchdog() {
   t.detach();
 }
 
+namespace {
+std::string read_file(const std::string& path, bool* found) {
+  std::string text;
+  FILE* f = fopen(path.c_str(), "rb");
+  *found = f != nullptr;
+  if (f) {
+    char buf[512];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+      text.append(buf, n);
+    }
+    fclose(f);
+  }
+  return text;
+}
+}  // namespace
+
 std::vector<char*> runtime_args(int argc, char** argv) {
+  bool have_env;
+  std::string env = read_file(std::string(data_dir()) + "/env.txt", &have_env);
+  for (size_t pos = 0; pos < env.size();) {
+    size_t end = env.find('\n', pos);
+    std::string line = env.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+    pos = end == std::string::npos ? env.size() : end + 1;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+      line.pop_back();
+    }
+    size_t eq = line.find('=');
+    if (!line.empty() && line[0] != '#' && eq != std::string::npos && eq > 0) {
+      setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 1);
+      console("[vita] env %s", line.c_str());
+    }
+  }
   static std::vector<std::string> args;
   args.clear();
   args.push_back(argc > 0 && argv[0] ? argv[0] : "gk");

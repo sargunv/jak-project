@@ -23,6 +23,7 @@
 #include "vita_kernel.h"
 
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -33,6 +34,7 @@
 #include "common/log/log.h"
 #include "common/symbols.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/klink.h"
 #include "game/kernel/common/kscheme.h"
 #include "game/kernel/jak1/kprint.h"
@@ -239,6 +241,29 @@ u64 k_thread_suspend(u64) {
   return 0;
 }
 
+//! GOAL2C_SCRUB_STACK in deterministic mode, as the desktop's native suspend
+//! (g2c_resume_restore in game/goal2c/goal2c_jak1.cpp): zeroes the dead part of the two stacks
+//! processes share, below sp, so code that reads uninitialized stack reads zeros there too, not
+//! what other frames left (C frames on ARMv7 aren't the desktop's).
+void scrub_stack(u32 top, u32 sp) {
+  static const bool scrub =
+      std::getenv("GOAL2C_SCRUB_STACK") != nullptr && goal2c_runtime::deterministic_mode();
+  if (!scrub) {
+    return;
+  }
+  u32 lo = top;
+  u32 dram = *(u32*)host(sym("*dram-stack*"));  // *kernel-dram-stack* is it + 0x8000
+  u32 spad = *(u32*)host(sym("*fake-scratchpad-stack*"));
+  if (dram >= 0x1000 && dram != (u32)s7.offset && top == dram + 0x8000) {
+    lo = top - 0x6000 + 0x200;
+  } else if (spad && top == spad + 0x8000) {
+    lo = spad + 0x4000;
+  }
+  if (lo < sp && sp <= top) {
+    memset(host(lo), 0, sp - lo);
+  }
+}
+
 //! thread-resume (method 11 of cpu-thread), from the kernel.
 u64 k_thread_resume(u64 thread_) {
   u32 thread = (u32)thread_;
@@ -270,6 +295,7 @@ u64 k_thread_resume(u64 thread_) {
     to_kernel(0);
   }
   SuspendBuf* buf = &g_susp[id];
+  scrub_stack(f32(thread, kThreadStackTop), (u32)(buf->sp - g_ee_main_mem));
   // the kernel runs on its own stack, so the thread's stack can be written back now
   memcpy(buf->sp, buf->data.data(), buf->data.size());
   vk_jump(&buf->ctx, 1);
@@ -588,6 +614,17 @@ extern "C" {
 uint32_t g2c_rt_symbol(const char* name) {
   auto s = jak1::find_symbol_from_c(name);
   return s.offset ? s.offset : jak1::intern_from_c(name).offset;
+}
+
+uint32_t g2c_rt_symbol_debug(const char* name) {
+  auto s = jak1::find_symbol_from_c(name);
+  if (s.offset) {
+    return s.offset;
+  }
+  if (g_cur_ofh && g_cur_ofh->code_infos[DEBUG_SEGMENT].size) {
+    return jak1::intern_from_c(name).offset;  // the debug segment is loaded: as goalc's linker
+  }
+  return 0;  // only the debug segment's functions use it, and they aren't loaded
 }
 
 uint32_t g2c_rt_static(const char* obj_name, int seg, int offset) {

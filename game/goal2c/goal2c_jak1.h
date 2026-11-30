@@ -25,6 +25,10 @@
  * - GOAL2C_OBJ_GOAL=<obj>,... (or all) / GOAL2C_FN_GOAL=<name>,...: keep those in goalc's code.
  * - GOAL2C_SCRUB_STACK=1: with the native suspend, in deterministic mode, zero the dead part of
  *   the process stack on each resume.
+ * - GOAL2C_FLUSH_DENORMALS=1 (deterministic mode): float math on the EE thread flushes denormals
+ *   to zero, as on the Vita, so a desktop run can be compared with one there.
+ * - GOAL2C_MEM_DUMP=<frame>:<start>:<size> (hex, with GOAL2C_FINGERPRINT): GOAL memory at that
+ *   frame to a file, to see where two machines' heaps differ.
  * - GOAL2C_NATIVE_KERNEL=1 (with GOAL2C_LIB): the kernel's asm functions in C++ (thread switches,
  *   catch and throw), and the translated deactivate, enter-state and compute-alignment!, whose
  *   jumps need them. See install_native_kernel in goal2c_jak1.cpp.
