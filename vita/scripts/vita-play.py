@@ -8,9 +8,11 @@ run vita:data) as a player would, with pad input sent through the command channe
 2. start, New Game, the first save slot: the game saves to the memory card and starts the intro;
 3. the intro plays until Jak stands at Geyser Rock (training);
 4. at Geyser Rock: run forward, jump, punch, spin, checked by Jak's position, height and states;
-5. the warp gate's switch opens only with Geyser Rock's four power cells. Those are given through
-   the command channel, as each cell's pickup does ((adjust *game-info* 'fuel-cell <task>)), which
-   skips the training course;
+5. the warp gate's switch opens only with Geyser Rock's four power cells: Jak plays the training
+   course for them by pad (training_course.py: the cell on the path and the seven scout fly
+   crates; the precursor door's and the cliff's cells, which the route doesn't play yet, are
+   given as their pickups do, (adjust *game-info* 'fuel-cell <task>)). --give-cells gives all
+   four and skips the course;
 6. Jak walks onto the switch, then to the warp gate, steered by the left stick from his position
    (a closed loop: each step corrects the stick for the camera from how he moved the step before),
    and circle, circle uses the gate to Sandover (village1), where he runs;
@@ -36,6 +38,7 @@ import sys
 import time
 import wave
 
+import training_course
 import vita_session
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -421,13 +424,38 @@ def play(p: Play, args):
     if "target-attack" not in states and "target-running-attack" not in states:
         p.fail("square and circle didn't attack")
 
-    # 5. the four power cells, as their pickups would
-    for name, task in TRAINING_CELLS.items():
-        bits = struct.unpack("<I", struct.pack("<f", task))[0]  # the task, as a float's bits
-        r = p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
-        if not r.startswith("ok"):
-            p.fail(f"couldn't give {name}: {r}")
-    p.say(p.cmd("cells") + " (given through the command channel)")
+    # 5. the four power cells: the training course by pad (training_course.py), or as their
+    # pickups would (--give-cells)
+    if args.give_cells:
+        for name, task in TRAINING_CELLS.items():
+            bits = struct.unpack("<I", struct.pack("<f", task))[0]  # the task, as a float's bits
+            r = p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
+            if not r.startswith("ok"):
+                p.fail(f"couldn't give {name}: {r}")
+        p.say(p.cmd("cells") + " (given through the command channel)")
+    else:
+        p.mark("course")
+        # from where Geyser Rock starts: back the way he ran
+        for t in reversed(trail[:-1]):
+            p.steer_to(t[0], t[2], 1.5, max_steps=15)
+        t0 = time.monotonic()
+        played: set = set()
+        done = training_course.course(p, log=p.say, played=played)
+        p.say(
+            f"training course: {'done' if done else 'FAILED'} in {time.monotonic() - t0:.0f} s, "
+            f"played {', '.join(sorted(played)) or 'nothing'}; {p.cmd('cells')}"
+        )
+        p.shot("course")
+        if not done:
+            p.fail("the training course wasn't finished")
+            return
+        trail = []
+        # the cells the route doesn't play yet (the precursor door, the cliff), as their pickups
+        for name, task in TRAINING_CELLS.items():
+            if name not in played:
+                bits = struct.unpack("<I", struct.pack("<f", task))[0]
+                p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
+                p.say(f"{name}: given")
 
     # 6. the switch, then the warp gate
     sw = p.where("warp-gate-switch*")
@@ -563,7 +591,12 @@ if __name__ == "__main__":
         "later steps; the check then doesn't cover the menu, the save or the intro)",
     )
     ap.add_argument("--keep-card", action="store_true", help="keep the memory card and settings")
-    ap.add_argument("--timeout", type=int, default=1500, help="Vita3K's time limit, seconds")
+    ap.add_argument(
+        "--give-cells",
+        action="store_true",
+        help="give Geyser Rock's cells through the command channel instead of playing the course",
+    )
+    ap.add_argument("--timeout", type=int, default=2400, help="Vita3K's time limit, seconds")
     ap.add_argument(
         "--intro-timeout",
         type=int,
