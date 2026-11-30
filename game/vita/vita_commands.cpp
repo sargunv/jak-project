@@ -1,0 +1,362 @@
+/*!
+ * @file vita_commands.cpp
+ * The Vita runtime's command channel (decision 4 of the plan): the Vita can't compile REPL forms,
+ * so instead of code the listener takes commands. They come from a file on the memory card, so a
+ * test (or a person over FTP) can drive the game in Vita3K or on a Vita without a network:
+ *
+ *   ux0:data/opengoal/cmd/in.txt   commands, one per line; picked up between kernel dispatches,
+ *                                  then the file is deleted
+ *   ux0:data/opengoal/cmd/out.txt  one result line per command, appended
+ *
+ * Commands:
+ *   call <function symbol> [arg...]  call a GOAL function with up to 8 constant arguments
+ *   method <object> <id> [arg...]    call method <id> of a basic (the object is the first argument)
+ *   get <symbol>                     a global's value
+ *   set <symbol> <value>             set a global
+ *   ps                               the process tree: name, pid, status, state
+ *   level                            the level the player is in, and the player's state
+ *   start <continue point>           (start 'play (get-continue-by-name *game-info* "<point>"))
+ *
+ * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
+ * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
+ * Results: "ok <hex>" plus the value's type and, for strings and symbols, their text.
+ */
+
+#include "vita_commands.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "common/log/log.h"
+#include "common/symbols.h"
+
+#include "game/kernel/common/kscheme.h"
+#include "game/kernel/jak1/kscheme.h"
+#include "game/runtime.h"
+#include "game/vita/vita_kernel.h"
+#include "game/vita/vita_platform.h"
+
+#include "fmt/format.h"
+
+namespace vita_commands {
+namespace {
+
+u64 g_last = 0;
+int g_poll = 0;
+
+u8* host(u32 a) {
+  return g_ee_main_mem + a;
+}
+
+u32 sym_value(u32 sym) {
+  return *(u32*)host(sym);
+}
+
+//! A symbol by name (interned: find_symbol_from_c doesn't find them all on the Vita yet).
+Ptr<jak1::Symbol> symbol(const std::string& name) {
+  return jak1::intern_from_c(name.c_str());
+}
+
+std::string symbol_name(u32 sym) {
+  return jak1::info(Ptr<jak1::Symbol>(sym))->str->data();
+}
+
+//! A basic's type name, or "" if v doesn't look like a basic.
+std::string type_name(u64 v) {
+  u32 a = (u32)v;
+  if (v > 0xffffffffull || (a & 7) != 4 || a < 0x100000 || a >= EE_MAIN_MEM_SIZE) {
+    return "";
+  }
+  u32 type = *(u32*)host(a - 4);
+  if (type < 0x100000 || type >= EE_MAIN_MEM_SIZE || (type & 7) != 4) {
+    return "";
+  }
+  u32 tsym = *(u32*)host(type);  // the type's symbol (Type::symbol)
+  if (tsym < 0x100000 || tsym >= EE_MAIN_MEM_SIZE) {
+    return "";
+  }
+  return symbol_name(tsym);
+}
+
+std::string describe(u64 v) {
+  std::string out = fmt::format("#x{:x}", v);
+  if (v == (u64)s7.offset) {
+    return out + " #f";
+  }
+  if (v == (u64)(s7.offset + jak1_symbols::FIX_SYM_TRUE)) {
+    return out + " #t";
+  }
+  auto t = type_name(v);
+  if (!t.empty()) {
+    out += " " + t;
+    if (t == "string") {
+      out += fmt::format(" \"{}\"", (const char*)host((u32)v + 4));
+    } else if (t == "symbol") {
+      out += " " + symbol_name((u32)v);
+    }
+  } else {
+    out += fmt::format(" ({})", (s64)v);
+  }
+  return out;
+}
+
+std::vector<std::string> split(const std::string& line) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i < line.size()) {
+    while (i < line.size() && line[i] == ' ') {
+      i++;
+    }
+    if (i >= line.size()) {
+      break;
+    }
+    if (line[i] == '"') {
+      size_t j = line.find('"', i + 1);
+      if (j == std::string::npos) {
+        j = line.size();
+      }
+      out.push_back(line.substr(i, j - i + 1));
+      i = j + 1;
+    } else {
+      size_t j = line.find(' ', i);
+      if (j == std::string::npos) {
+        j = line.size();
+      }
+      out.push_back(line.substr(i, j - i));
+      i = j;
+    }
+  }
+  return out;
+}
+
+bool parse_value(const std::string& s, u64* out, std::string* err) {
+  if (s == "$") {
+    *out = g_last;
+  } else if (s == "#t") {
+    *out = s7.offset + jak1_symbols::FIX_SYM_TRUE;
+  } else if (s == "#f") {
+    *out = s7.offset;
+  } else if (s.size() >= 2 && s[0] == '"') {
+    std::string str = s.substr(1, s.size() - (s.back() == '"' ? 2 : 1));
+    *out = jak1::make_string_from_c(str.c_str());
+  } else if (s.size() >= 2 && s[0] == '\'') {
+    *out = jak1::intern_from_c(s.substr(1).c_str()).offset;
+  } else if (s.rfind("#x", 0) == 0) {
+    *out = std::stoull(s.substr(2), nullptr, 16);
+  } else if ((s[0] >= '0' && s[0] <= '9') || (s[0] == '-' && s.size() > 1)) {
+    *out = (u64)std::stoll(s);
+  } else {
+    auto sym = symbol(s);
+    if (!sym.offset) {
+      *err = "unknown symbol " + s;
+      return false;
+    }
+    *out = sym_value(sym.offset);
+  }
+  return true;
+}
+
+u64 call(u32 fn, const std::vector<u64>& args) {
+  u64 a[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  for (size_t i = 0; i < args.size() && i < 8; i++) {
+    a[i] = args[i];
+  }
+  return vita_kernel::call_goal8_on_goal_stack(fn, a, s7.offset);
+}
+
+//! The function of method `id` of the basic obj's type.
+u32 method_of(u64 obj, int id) {
+  u32 type = *(u32*)host((u32)obj - 4);
+  return Ptr<jak1::Type>(type)->get_method(id).offset;
+}
+
+// method ids (decompiler/config/jak1/all-types.gc)
+constexpr int kGameInfoGetContinueByName = 18;
+constexpr int kLevelGroupGetTargetInside = 17;
+
+void process_tree(u32 node, int depth, std::string* out) {
+  while (node) {
+    u32 basic = node;
+    std::string t = type_name(basic);
+    std::string name = describe(*(u32*)host(basic + 4 - 4));  // name, offset 4
+    std::string line(depth * 2, ' ');
+    line += fmt::format("{} {}", t, name);
+    if (t != "process-tree" && t != "dead-pool" && t != "dead-pool-heap") {
+      u32 pid = *(u32*)host(basic + 40 - 4);
+      u32 status = *(u32*)host(basic + 36 - 4);
+      u32 state = *(u32*)host(basic + 56 - 4);
+      line += fmt::format(" pid {} status {}", pid,
+                          type_name(status) == "symbol" ? symbol_name(status) : "?");
+      if (state && state != (u32)s7.offset) {
+        line += " state " + describe(*(u32*)host(state + 4 - 4)).substr(0);
+      }
+    }
+    *out += line + "\n";
+    u32 child = *(u32*)host(basic + 20 - 4);  // (pointer process-tree)
+    if (child) {
+      process_tree(*(u32*)host(child), depth + 1, out);
+    }
+    u32 brother = *(u32*)host(basic + 16 - 4);
+    node = brother ? *(u32*)host(brother) : 0;
+  }
+}
+
+std::string run(const std::string& line) {
+  auto words = split(line);
+  if (words.empty()) {
+    return "";
+  }
+  std::string err;
+  const auto& cmd = words[0];
+  if (cmd == "call" && words.size() >= 2) {
+    auto sym = symbol(words[1]);
+    if (!sym_value(sym.offset)) {
+      return "error " + words[1] + " isn't defined";
+    }
+    std::vector<u64> args;
+    for (size_t i = 2; i < words.size(); i++) {
+      u64 v;
+      if (!parse_value(words[i], &v, &err)) {
+        return "error " + err;
+      }
+      args.push_back(v);
+    }
+    g_last = call(sym_value(sym.offset), args);
+    return "ok " + describe(g_last);
+  }
+  if (cmd == "method" && words.size() >= 3) {
+    u64 obj;
+    if (!parse_value(words[1], &obj, &err)) {
+      return "error " + err;
+    }
+    if (type_name(obj).empty()) {
+      return "error " + words[1] + " isn't a basic";
+    }
+    std::vector<u64> args = {obj};
+    for (size_t i = 3; i < words.size(); i++) {
+      u64 v;
+      if (!parse_value(words[i], &v, &err)) {
+        return "error " + err;
+      }
+      args.push_back(v);
+    }
+    g_last = call(method_of(obj, std::stoi(words[2])), args);
+    return "ok " + describe(g_last);
+  }
+  if (cmd == "get" && words.size() == 2) {
+    auto sym = symbol(words[1]);
+    if (!sym.offset) {
+      return "error unknown symbol " + words[1];
+    }
+    g_last = sym_value(sym.offset);
+    return "ok " + describe(g_last);
+  }
+  if (cmd == "set" && words.size() == 3) {
+    u64 v;
+    if (!parse_value(words[2], &v, &err)) {
+      return "error " + err;
+    }
+    auto sym = jak1::intern_from_c(words[1].c_str());
+    *(u32*)host(sym.offset) = (u32)v;
+    g_last = v;
+    return "ok " + describe(v);
+  }
+  if (cmd == "ps") {
+    auto sym = symbol("*active-pool*");
+    if (!sym_value(sym.offset)) {
+      return "error no *active-pool*";
+    }
+    std::string out;
+    process_tree(sym_value(sym.offset), 0, &out);
+    return "ok\n" + out;
+  }
+  if (cmd == "level") {
+    auto target = symbol("*target*");
+    auto lev = symbol("*level*");
+    if (type_name(sym_value(lev.offset)) != "level-group") {
+      return "error the game isn't up";
+    }
+    u64 l = call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside),
+                 {sym_value(lev.offset)});
+    std::string level = "#f";
+    if (type_name(l) == "level") {
+      level = describe(*(u32*)host((u32)l + 4 - 4));  // level name, offset 4
+    }
+    u32 t = sym_value(target.offset);
+    std::string state = "#f";
+    if (type_name(t) == "target") {
+      u32 s = *(u32*)host(t + 56 - 4);  // process state
+      if (s && s != (u32)s7.offset) {
+        state = describe(*(u32*)host(s + 4 - 4));
+      }
+    }
+    return "ok level " + level + " target-state " + state;
+  }
+  if (cmd == "start" && words.size() == 2) {
+    auto start = symbol("start");
+    auto info = symbol("*game-info*");
+    if (!sym_value(start.offset) || type_name(sym_value(info.offset)) != "game-info") {
+      return "error the game isn't up";
+    }
+    u64 point = call(method_of(sym_value(info.offset), kGameInfoGetContinueByName),
+                     {sym_value(info.offset), jak1::make_string_from_c(words[1].c_str())});
+    if (point == (u64)s7.offset) {
+      return "error no continue point " + words[1];
+    }
+    g_last = call(sym_value(start.offset), {(u64)jak1::intern_from_c("play").offset, point});
+    return "ok " + describe(g_last);
+  }
+  return "error unknown command: " + line;
+}
+
+}  // namespace
+
+void poll() {
+  if (++g_poll < 30) {
+    return;
+  }
+  g_poll = 0;
+  std::string dir = std::string(vita::data_dir()) + "/cmd";
+  std::string in = dir + "/in.txt";
+  FILE* f = fopen(in.c_str(), "rb");
+  if (!f) {
+    return;
+  }
+  std::string text;
+  char buf[512];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    text.append(buf, n);
+  }
+  fclose(f);
+  remove(in.c_str());
+  FILE* out = fopen((dir + "/out.txt").c_str(), "ab");
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t end = text.find('\n', pos);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    std::string line = text.substr(pos, end - pos);
+    pos = end + 1;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+      line.pop_back();
+    }
+    if (line.empty()) {
+      continue;
+    }
+    std::string result = run(line);
+    lg::info("[cmd] {} -> {}", line, result);
+    if (out) {
+      fprintf(out, "> %s\n%s\n", line.c_str(), result.c_str());
+      fflush(out);
+    }
+  }
+  if (out) {
+    fclose(out);
+  }
+}
+
+}  // namespace vita_commands

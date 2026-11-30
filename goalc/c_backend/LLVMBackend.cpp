@@ -5,6 +5,7 @@
  */
 #include "LLVMBackend.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -1021,7 +1022,13 @@ LLFileResult emit_file_llvm(FileEnv* env,
     out += fmt::format("  store i32 %t{}, ptr %p{}\n", t, t);
     t++;
   }
-  for (auto& [fe, idx] : state.func_addr_idx) {
+  // in index order: the map is keyed by pointer, whose order changes from run to run
+  std::vector<std::pair<int, const FunctionEnv*>> fn_addrs;
+  for (auto& [f, i] : state.func_addr_idx) {
+    fn_addrs.emplace_back(i, f);
+  }
+  std::sort(fn_addrs.begin(), fn_addrs.end());
+  for (auto& [idx, fe] : fn_addrs) {
     auto it = func_locs.find(fe);
     if (it == func_locs.end() || it->second.offset < 0) {
       throw std::runtime_error(

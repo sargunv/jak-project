@@ -31,7 +31,12 @@ come after Jak 1.
   builds both routes into one VPK, links clang's objects with VitaSDK, and runs
   in Vita3K with both agreeing. LLVM's code is 43% smaller over math.gc,
   vector.gc and res.gc. Speed on a Vita is still to measure.
-- Nothing of the game runs on the Vita yet.
+- Jak 1 runs on the Vita runtime in Vita3K, without a display: it boots to the
+  title screen in about 5 s and, through the command channel, starts play at
+  `training-start` and `village1-hut` with Jak standing in the level
+  (`mise run vita:boot --place training-start`). All of its GOAL code is native:
+  goal2c's C for 518 objects, 10076 functions and their top levels, and the
+  kernel's 8 asm functions written for ARMv7. No sound, no picture yet.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
   the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
@@ -44,21 +49,22 @@ come after Jak 1.
    README's [On a Vita](README.md#on-a-vita)). Their numbers replace the Vita3K
    ones here. The backend is already chosen (LLVM IR); the bench now only says
    how fast it is.
-2. The native kernel on ARMv7: the Vita runtime (branch `vita/runtime`,
-   `game/vita/vita_kernel.cpp`) has the same design on ARMv7 primitives. It
-   should take goal2c's `g2c_rt_jr` for `deactivate`, `enter-state` and
-   `compute-alignment!` (now also in the LLVM IR, flagged `G2C_FN_KERNEL_JUMP`),
-   and a Vita3K kernel test app (processes that suspend, `go`, throw, die and
-   move) should compare its trace with the desktop's.
-3. Recorded play for the mechanics. The pad script doesn't get Jak onto the
+2. Build the Vita runtime's native code from goal2c's LLVM IR instead of its C.
+   The LLVM emitter has the kernel jumps (`g2c_rt_jr`, flagged
+   `G2C_FN_KERNEL_JUMP`) but still needs the C emitter's top levels and
+   untranslated entries. Then a Vita3K kernel test app (processes that suspend,
+   `go`, throw, die and move) should compare its trace with the desktop's.
+3. Vita runtime bugs: `misty-start` from the title overruns a level heap and
+   aborts; `name=` reads the type of values that aren't objects (Vita3K reads
+   them, a Vita would fault).
+4. Recorded play for the mechanics. The pad script doesn't get Jak onto the
    zoomer or the flut flut, and doesn't fight the bosses; the suite's progress
    places only load those levels with their tasks closed. Recording with a
    window works now (in deterministic mode the game sees no display, as in
    jak-vita, so a recording replays the same headless); it needs a player
    (README, "Recording play").
-4. Phase 2's 32-bit values, in the LLVM IR.
-5. For phase 3: a Vita preset for the runtime and a memory plan (extended mode,
-   a smaller GOAL memory, DXT textures).
+5. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
+   costs; replays compared with ARM traces from the desktop.
 6. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
 
 ## How the plan changed
@@ -113,6 +119,17 @@ come after Jak 1.
   reproduces it there.
 - **Executable memory works in Vita3K** (16 MB), so decision 4's later step,
   code compiled on the host and sent to the Vita, stays possible.
+
+- **The Vita runtime came before phase 1 and 2 finished.** goal2c already
+  translates all of Jak 1 (only the kernel's 8 asm functions are left, and the
+  runtime has them natively), so the runtime boots the whole game natively now,
+  with 64-bit values, before mixed mode has validated every file on the desktop.
+  Mixed mode stays the way to check a file's C.
+- **A function object holds a native pointer, not a table index** (decision 1):
+  on 32-bit ARM a pointer fits in the function object's first word, and calls
+  skip a lookup.
+- **The command channel is a file** on the memory card, not a socket: it works
+  in Vita3K and on a Vita without a network, and over FTP with vitacompanion.
 
 ## Done
 
@@ -226,6 +243,33 @@ Ahead-of-time backend (goal2c, from jak-vita):
       included). goalc-test: 1734 tests pass in 61 s (232 s with the Mac loaded
       by other jobs, after the suite's changes).
 
+Vita runtime (phase 3):
+
+- [x] `Release-vita` preset: gk with VitaSDK into `opengoal.vpk` (`OGVT00010`),
+      extended memory mode, without the renderer, audio output and tools
+      (`mise run vita:runtime`).
+- [x] All of Jak 1 to C for the Vita (`vita:goal2c`): 518 of 518 objects
+      byte-identical to the game's, 10076 functions and every top level; only
+      the kernel's 8 asm functions left, which the runtime has natively.
+- [x] Native code linked into objects: each function object's first word is its
+      native function (decision 1, a pointer rather than an index).
+- [x] The kernel on ARMv7: context save and jump, runs on another stack, thread
+      resume and suspend with stack copies, catch and throw.
+- [x] Adapters for the C++ functions GOAL calls (ARMv7 passes 32- and 64-bit
+      arguments differently), mips2c thunks.
+- [x] 32-bit fixes: libco's ARM switch saves d8-d15, Timer's nanoseconds with a
+      32-bit `time_t`; newlib and VitaSDK fixes: threads started by static
+      initializers, whole libpthread, no PIC.
+- [x] Logs in `ux0:data/opengoal/log/`, a command channel from
+      `ux0:data/opengoal/cmd/in.txt` (call, method, get, set, ps, level, start).
+- [x] Data bundle (`vita:data`): `out/jak1/iso` onto the memory card of a Vita3K
+      state folder of the runtime's own, or into a folder for a Vita.
+- [ ] Native code from goal2c's LLVM IR (the backend chosen for the Vita).
+- [ ] `misty-start` from the title: a level heap overrun (101808 bytes) when its
+      DGO loads, then an abort.
+- [ ] Sound output (sceAudioOut), input, the renderer.
+- [ ] On a Vita.
+
 Phase 0 spikes:
 
 - [x] Executable memory, in Vita3K. Hardware still to run.
@@ -242,7 +286,8 @@ Phase 0 spikes:
       Jak 1 runs translated and passes replays and level jumps. Done but for
       recorded play of the vehicle and boss mechanics, which needs a player.
 - [ ] Phase 2: 32-bit values by type, validated the same way.
-- [ ] Phase 3: Vita runtime. Jak 1 boots without a display and reaches a level.
+- [x] Phase 3 milestone: Jak 1 boots without a display and reaches a level, in
+      Vita3K (`vita:boot`). Replays and hardware still to do.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
 - [ ] Phase 5: renderer on vitaGL, Geyser Rock first.
 - [ ] Phase 6: audio and input.
@@ -250,6 +295,22 @@ Phase 0 spikes:
 - [ ] Phase 8: Jak 2 and Jak 3.
 
 ## Measurements
+
+### The Vita runtime in Vita3K
+
+Method: `mise run vita:boot --place <point>` on an M-series Mac mini (Vita3K
+build 4348; times from the script, Vita3K's own startup included).
+
+| Check                                         | Result                                       |
+| --------------------------------------------- | -------------------------------------------- |
+| Boot to the title (`GAMEPLAY: enter title`)   | 5 s (12 s on a heavily loaded machine)       |
+| `start training-start`, `level` answers       | `training`, `target-stance` after 11 s       |
+| `start village1-hut`                          | `village1`, `target-stance` after 11 s       |
+| `start misty-start`                           | level heap overrun, abort                    |
+| Calls to function objects without native code | 0                                            |
+| Main memory left (extended mode)              | 77 MB after GOAL memory (128) and heap (160) |
+| VPK                                           | 10.7 MB                                      |
+| Building the C for ARMv7 (518 files, -O2 -g)  | about 3.5 min at -j6 on an idle machine      |
 
 ### Executable memory (Vita3K, provisional)
 

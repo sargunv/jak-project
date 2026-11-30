@@ -382,6 +382,9 @@ void Compiler::goal2c_object_file(FileEnv* env,
     for (auto& s : res.skipped) {
       lg::print("[goal2c]   not translated: {}\n", s);
     }
+    if (!res.top_level_skipped.empty()) {
+      lg::print("[goal2c]   top level not translated: {}\n", res.top_level_skipped);
+    }
   }
   if (!ll_path.empty()) {
     // LLVM IR: native calls (<x>.ll), desktop mixed mode (<x>-mixed.ll) and 32-bit GPRs, for

@@ -19,7 +19,12 @@
 #include "common/versions/versions.h"
 
 #include "game/common/game_common_types.h"
+#ifndef OG_VITA_NO_RENDERER
 #include "graphics/gfx_test.h"
+#endif
+#ifdef __vita__
+#include "game/vita/vita_platform.h"
+#endif
 
 #include "third-party/CLI11.hpp"
 
@@ -35,7 +40,12 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
  * @param verbose : should we print debug-level messages to stdout?
  */
 void setup_logging(const std::string& game_name, bool verbose, bool disable_ansi_colors) {
+#ifdef __vita__
+  // one file, replaced each run, that a test can fetch: ux0:data/opengoal/log/jak1.log
+  lg::set_file(game_name + ".log", false);
+#else
   lg::set_file(game_name);
+#endif
   if (verbose) {
     lg::set_file_level(lg::level::debug);
     lg::set_stdout_level(lg::level::debug);
@@ -48,6 +58,13 @@ void setup_logging(const std::string& game_name, bool verbose, bool disable_ansi
   if (disable_ansi_colors) {
     lg::disable_ansi_colors();
   }
+#ifdef __vita__
+  // the log file is how a Vita run is followed (Vita3K doesn't show stdout), and a crash loses
+  // what's buffered
+  if (!verbose) {
+    lg::set_flush_level(lg::level::info);
+  }
+#endif
   lg::initialize();
 }
 
@@ -86,6 +103,15 @@ std::string game_arg_documentation() {
  * Entry point for the game.
  */
 int main(int argc, char** argv) {
+#ifdef __vita__
+  vita::init_console();
+  vita::start_watchdog();
+  // A Vita app gets no command line: the runtime's arguments come from the data folder
+  // (vita/README: ux0:data/opengoal/args.txt), or boot Jak 1 without a display.
+  auto vita_args = vita::runtime_args(argc, argv);
+  argc = (int)vita_args.size();
+  argv = vita_args.data();
+#endif
   ArgumentGuard u8_guard(argc, argv);
 
   // CLI flags
@@ -171,6 +197,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+#ifndef OG_VITA_NO_RENDERER
   if (!gpu_test.empty() && !gpu_test_out_path.empty()) {
     const auto output = tests::run_gpu_test(gpu_test);
     json data = output;
@@ -181,6 +208,7 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+#endif
 
   prof().set_enable(enable_profiling);
   prof().set_waiting_for_event(profile_until_event);
@@ -194,8 +222,8 @@ int main(int argc, char** argv) {
 
   // Figure out if the CPU has AVX2 to enable higher performance AVX2 versions of functions.
   setup_cpu_info();
-#if defined(__aarch64__)
-  // ARM64 GOAL code needs NEON instead of AVX.
+#if defined(__aarch64__) || defined(__vita__)
+  // ARM64 GOAL code needs NEON instead of AVX (and the Vita runs no GOAL code from memory).
   if (!get_cpu_info().has_neon) {
     lg::info("Your CPU does not support NEON, which is required for OpenGOAL.");
     dialogs::create_error_message_dialog(

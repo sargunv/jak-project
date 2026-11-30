@@ -8,6 +8,7 @@
  */
 #include "CBackend.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -175,7 +176,7 @@ std::string CFunctionWriter::var(const RegVal* rv) {
       return "((g2c_gpr)0)";
     }
     if (emitter::reg_info(m_file->isa).get_info(reg).name == "x30") {
-      // arm64's lr: only the kernel's jump code writes it, right before a .jr (see mark_written)
+      // arm64's lr, only written by the kernel's jump code before a .jr (see mark_written)
       if (!m_lr_written) {
         unsupported("read of the link register");
       }
@@ -562,6 +563,11 @@ FileResult emit_file(FileEnv* env,
     bool writes_pp;
     bool kernel_jump;
     FunctionLocation loc;
+    // only in the all-native runtime (the Vita): the top level, and untranslated functions (fn 0,
+    // so the runtime can put its own there, as for the kernel's asm functions)
+    bool native_only = false;
+    bool top_level = false;
+    bool untranslated = false;
   };
   std::vector<TableEntry> table;
   std::set<std::string> used_c_names;
@@ -569,10 +575,10 @@ FileResult emit_file(FileEnv* env,
   const FunctionEnv* top = &env->top_level_function();
   for (auto& fe_ptr : env->functions()) {
     FunctionEnv* fe = fe_ptr.get();
-    if (fe == top) {
-      continue;  // the file's top level stays in goalc's code for now
-    }
-    auto goal_name = function_goal_name(fe);
+    // The top level runs in goalc's code in desktop mixed mode (functions are replaced after it
+    // runs); the all-native runtime runs its C, flagged G2C_FN_TOP_LEVEL.
+    const bool is_top = fe == top;
+    auto goal_name = is_top ? std::string("(top-level)") : function_goal_name(fe);
     auto c_name = mangle(goal_name);
     while (used_c_names.count(c_name)) {
       c_name += "_";
@@ -583,7 +589,11 @@ FileResult emit_file(FileEnv* env,
     try {
       auto tf = translate_function(fe, c_name, &state);
       int nargs = tf.nargs;
+      const bool native_only = is_top;
       functions += fmt::format("/* {} */\n", escape_c_comment(goal_name));
+      if (native_only) {
+        functions += "#ifndef G2C_PC_MIXED\n";
+      }
       functions += tf.text + "\n";
       if (tf.has_q) {
         functions += q_wrapper(c_name, tf);
@@ -597,18 +607,41 @@ FileResult emit_file(FileEnv* env,
         }
         functions += ");\n}\n\n";
       }
+      if (native_only) {
+        functions += "#endif\n\n";
+      }
       FunctionLocation loc;
       auto lit = func_locs.find(fe);
       if (lit != func_locs.end()) {
         loc = lit->second;
       }
-      table.push_back({goal_name, c_name, nargs, tf.has_q, tf.writes_pp, tf.kernel_jump, loc});
-      result.translated.push_back(goal_name);
+      TableEntry e{goal_name, c_name, nargs, tf.has_q, tf.writes_pp, tf.kernel_jump, loc};
+      e.native_only = native_only;
+      e.top_level = is_top;
+      table.push_back(e);
+      if (!is_top) {
+        result.translated.push_back(goal_name);
+      }
     } catch (Unsupported& e) {
       state = state_backup;
-      result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
+      if (!is_top) {
+        result.skipped.push_back(fmt::format("{}: {}", goal_name, e.what()));
+      } else {
+        result.top_level_skipped = e.what();
+      }
       functions += fmt::format("/* NOT TRANSLATED: {} -- {} */\n\n", escape_c_comment(goal_name),
                                escape_c_comment(e.what()));
+      // the all-native runtime still gets its name and place (fn 0)
+      FunctionLocation loc;
+      auto lit = func_locs.find(fe);
+      if (lit != func_locs.end()) {
+        loc = lit->second;
+      }
+      TableEntry entry{goal_name, c_name, 0, false, false, false, loc};
+      entry.native_only = true;
+      entry.top_level = is_top;
+      entry.untranslated = true;
+      table.push_back(entry);
     }
   }
 
@@ -657,7 +690,13 @@ FileResult emit_file(FileEnv* env,
     out += fmt::format("  g2c_static[{}] = g2c_rt_static(\"{}\", {}, {});\n", i, obj_name,
                        it->second.first, it->second.second);
   }
-  for (auto& [fe, idx] : state.func_addr_idx) {
+  // in index order: the map is keyed by pointer, whose order changes from run to run
+  std::vector<std::pair<int, const FunctionEnv*>> fn_addrs;
+  for (auto& [f, i] : state.func_addr_idx) {
+    fn_addrs.emplace_back(i, f);
+  }
+  std::sort(fn_addrs.begin(), fn_addrs.end());
+  for (auto& [idx, fe] : fn_addrs) {
     auto it = func_locs.find(fe);
     if (it == func_locs.end() || it->second.offset < 0) {
       throw std::runtime_error(
@@ -671,14 +710,34 @@ FileResult emit_file(FileEnv* env,
   out += fmt::format("const g2c_func_entry {}_funcs[] = {{\n", file_c);
   for (auto& e : table) {
     // {name, fn, nargs, fn_arr, fn_q, flags, seg, offset, length}
-    out += fmt::format(
-        "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
-        (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
-        e.has_q ? "(void*)" + e.c_name + "__q" : std::string("0"),
-        e.kernel_jump
-            ? (e.writes_pp ? "G2C_FN_WRITES_PP | G2C_FN_KERNEL_JUMP" : "G2C_FN_KERNEL_JUMP")
-            : (e.writes_pp ? "G2C_FN_WRITES_PP" : "0"),
-        e.loc.seg, e.loc.offset, e.loc.length);
+    std::string flags;
+    for (auto [on, name] :
+         {std::pair{e.writes_pp, "G2C_FN_WRITES_PP"}, std::pair{e.top_level, "G2C_FN_TOP_LEVEL"},
+          std::pair{e.untranslated, "G2C_FN_UNTRANSLATED"},
+          std::pair{e.kernel_jump, "G2C_FN_KERNEL_JUMP"}}) {
+      if (on) {
+        flags += (flags.empty() ? "" : " | ") + std::string(name);
+      }
+    }
+    if (flags.empty()) {
+      flags = "0";
+    }
+    if (e.native_only) {
+      out += "#ifndef G2C_PC_MIXED\n";
+    }
+    if (e.untranslated) {
+      out += fmt::format("  {{\"{}\", 0, 0, 0, 0, {}, {}, {}, {}}},\n", e.goal_name, flags,
+                         e.loc.seg, e.loc.offset, e.loc.length);
+    } else {
+      out += fmt::format(
+          "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
+          (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
+          e.has_q ? "(void*)" + e.c_name + "__q" : std::string("0"), flags, e.loc.seg, e.loc.offset,
+          e.loc.length);
+    }
+    if (e.native_only) {
+      out += "#endif\n";
+    }
   }
   out += "  {0, 0, 0, 0, 0, 0, 0, 0, 0}\n};\n\n";
   out +=
@@ -1192,7 +1251,8 @@ void IR_JumpReg::do_codegen_c(CFunctionWriter& w) {
 }
 
 // (break): the exception GOAL raises for the debugger. goalc emits a breakpoint instruction; the
-// C calls the runtime's g2c_break (goal2c_rt.h), which does the same.
+// C calls g2c_break (goal2c_rt.h), which does the same on the desktop. The all-native runtime
+// (the Vita) logs it and carries on instead (g2c_rt_break).
 void IR_AsmBreak::do_codegen_c(CFunctionWriter& w) {
   w.line("g2c_break();");
 }

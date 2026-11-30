@@ -12,6 +12,9 @@
 #include "game/kernel/common/memory_layout.h"
 #include "game/kernel/jak1/kscheme.h"
 #include "game/mips2c/mips2c_table.h"
+#ifdef __vita__
+#include "game/vita/vita_kernel.h"
+#endif
 
 #include "fmt/format.h"
 
@@ -551,6 +554,11 @@ void link_control::jak1_finish(bool jump_from_c_to_goal) {
 
     // flush the executable view after relocation
     flush_icache_for_linked_object(ofh);
+
+#ifdef __vita__
+    // native code: put each function's C in its function object, top level included
+    vita_kernel::link_object(m_object_name, ofh, m_entry.offset);
+#endif
 
     // setup mips2c functions
     const auto& it = Mips2C::gMips2CLinkCallbacks[GameVersion::Jak1].find(m_object_name);

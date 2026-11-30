@@ -24,4 +24,11 @@ uint32_t FS_GetLength(FileRecord* fr);
 void LoadMusicTweaks();
 extern u32 fake_iso_entry_count;
 
+#ifdef __vita__
+// Threads started by a static initializer never run on the Vita (VitaSDK's pthreads aren't set up
+// yet), so the pool starts on first use.
+BS::thread_pool& fake_iso_thread_pool();
+#define thpool fake_iso_thread_pool()
+#else
 extern BS::thread_pool thpool;
+#endif

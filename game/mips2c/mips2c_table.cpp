@@ -27,6 +27,10 @@ void _mips2c_call_systemv() asm("_mips2c_call_systemv");
 void _mips2c_call_windows();
 }
 
+#ifdef __vita__
+#include "game/vita/vita_kernel.h"
+#endif
+
 // clang-format off
 namespace Mips2C {
 
@@ -899,6 +903,12 @@ void LinkedFunctionTable::reg(const std::string& name, u64 (*exec)(void*), u32 s
   }
 
   it.first->second.goal_trampoline = jump_to_asm;
+
+#ifdef __vita__
+  // native code: the function object's first word is a thunk that builds the ExecutionContext
+  vita_kernel::set_native(jump_to_asm.offset, vita_kernel::mips2c_native(exec, stack_size));
+  return;
+#endif
 
   u8* ptr = jump_to_asm.c();
   int written;

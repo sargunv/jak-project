@@ -149,6 +149,7 @@ struct FileResult {
   std::string c_source;
   std::vector<std::string> translated;  // translated functions
   std::vector<std::string> skipped;     // "name: reason"
+  std::string top_level_skipped;        // why the top level wasn't translated ("" = it was)
 };
 
 //! Translates every function (not the top level) of a FileEnv to a C file.
