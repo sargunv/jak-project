@@ -592,7 +592,9 @@ Phase 0 spikes:
         desktop's frame (`vita:frame`), in Vita3K.
   - [x] Every level and renderer Jak 1 uses, checked the same way: every level
         draws in `vita:walk` with the renderers alone at 26 to 44 dB, except the
-        distort sprites (off on the Vita) and glow occlusion.
+        distort sprites (off on the Vita) and glow occlusion. After the merge of
+        `vita/port`'s shrub pieces, `ogre-start`, `swamp-start` and `snow-start`
+        got worse in Vita3K (Next, item 13).
 - [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
       thread's load still need a Vita.
 - [x] Jak 1 playable in Vita3K from boot through Geyser Rock into Sandover, with
