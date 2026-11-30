@@ -56,6 +56,10 @@ class CFunctionWriter {
     std::set<std::string> loaded_symbols;  // symbols used outside the debug segment
     //! The backend that compiled the IR: its register constraints name its registers.
     emitter::InstructionSet isa = emitter::InstructionSet::X86;
+    //! Where a symbol's value is, from the symbol's address: 0 in Jak 1, -1 from Jak 2 on (a
+    //! symbol's address is odd there and its value is the word before it; see klink's
+    //! LINK_SYM_NO_OFFSET_FLAG).
+    int sym_value_offset = 0;
   };
 
   CFunctionWriter(const FunctionEnv* env, FileState* file);
@@ -75,6 +79,8 @@ class CFunctionWriter {
   std::string label(int ir_idx);
   //! Index of the symbol in the file's table: g2c_sym[i] is its GOAL address.
   std::string symbol(const std::string& name);
+  //! GOAL address of a symbol's value (symbol() plus the game's sym_value_offset).
+  std::string symbol_value_addr(const std::string& name);
   //! GOAL address of a static object of the file (string, structure...).
   std::string static_addr(const StaticObject* obj);
   //! GOAL address of the function object of a function of the file (lambdas: mov-fa).
@@ -162,12 +168,14 @@ struct FileResult {
 //! functions: where each function is in that object (lambdas, and patching in mixed mode).
 //! object_data: that object (its segment sizes are kept as a fingerprint).
 //! isa: the backend that generated it.
+//! sym_value_offset: where a symbol's value is from its address (FileState::sym_value_offset).
 FileResult emit_file(FileEnv* env,
                      const std::string& obj_name,
                      const StaticLocations& statics,
                      const FunctionLocations& functions,
                      const std::vector<u8>& object_data,
-                     emitter::InstructionSet isa);
+                     emitter::InstructionSet isa,
+                     int sym_value_offset = 0);
 
 //! Turns a GOAL name into a valid C identifier.
 std::string mangle(const std::string& goal_name);

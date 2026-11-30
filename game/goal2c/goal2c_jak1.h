@@ -2,7 +2,8 @@
 
 /*!
  * @file goal2c_jak1.h
- * goal2c mixed mode for Jak 1 in the desktop runtime, and the deterministic runs that check it.
+ * goal2c mixed mode for Jak 1 and Jak 2 in the desktop runtime, and the deterministic runs that
+ * check it (the file kept its name from when it was Jak 1's only).
  * From jak-vita (https://github.com/Diegoio68/jak-vita, ISC), by Diego and contributors; ported
  * to arm64 in this fork.
  *
@@ -37,11 +38,19 @@
  * ported yet; there GOAL2C_LIB is ignored with a warning.
  */
 
+#include "common/versions/versions.h"
+
 struct ObjectFileHeader;
 
 namespace goal2c_runtime {
 
-//! Call right after running the top level of a Jak 1 v3 object.
+//! The games the switches work in: Jak 1, and Jak 2 (mixed mode, deterministic runs, level jumps
+//! and pad scripts; not GOAL2C_PROGRESS or the deterministic sound info yet).
+inline bool game_supported(GameVersion v) {
+  return v == GameVersion::Jak1 || v == GameVersion::Jak2;
+}
+
+//! Call right after running the top level of a v3 object (Jak 1 or Jak 2).
 void after_link_jak1(const char* object_name, ObjectFileHeader* ofh);
 
 //! Functions of that object replaced with C in its last link (for tests).

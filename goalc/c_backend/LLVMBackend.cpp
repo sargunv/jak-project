@@ -34,13 +34,20 @@ class Unsupported : public std::runtime_error {
 constexpr const char* kQ = "<4 x float>";  // 128-bit arguments and returns
 constexpr const char* kI128 = "i128";
 
-std::string one_line(std::string s) {
-  for (auto& c : s) {
+std::string one_line(const std::string& s) {
+  // newlines as spaces, and other control bytes and bytes outside ASCII (Jak 2's strings have the
+  // game's own encoding) as \xNN, so the file is valid UTF-8
+  std::string out;
+  for (unsigned char c : s) {
     if (c == '\n' || c == '\r') {
-      c = ' ';
+      out += ' ';
+    } else if (c >= 0x80 || (c < 0x20 && c != '\t')) {
+      out += fmt::format("\\x{:02x}", c);
+    } else {
+      out += (char)c;
     }
   }
-  return s;
+  return out;
 }
 
 //! An LLVM string constant body: c"...\00".
@@ -378,6 +385,14 @@ std::string LLFunctionWriter::symbol(const std::string& name) {
   }
   auto p = emit(fmt::format("getelementptr i32, ptr @g2c_sym, i32 {}", idx));
   return emit(fmt::format("load i32, ptr {} ; {}", p, one_line(name)));
+}
+
+std::string LLFunctionWriter::symbol_value_addr(const std::string& name) {
+  auto sym = symbol(name);
+  if (m_file->sym_value_offset == 0) {
+    return sym;
+  }
+  return emit(fmt::format("add i32 {}, {}", sym, m_file->sym_value_offset));
 }
 
 std::string LLFunctionWriter::static_addr(const StaticObject* obj) {
@@ -902,6 +917,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
   LLFileResult result;
   LLFunctionWriter::FileState state;
   state.isa = isa;
+  state.sym_value_offset = opt.sym_value_offset;
   for (size_t i = 0; i < env->statics().size(); i++) {
     state.static_idx[env->statics()[i].get()] = (int)i;
   }
@@ -1249,7 +1265,7 @@ void IR_GetSymbolValue::do_codegen_llvm(LLFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
     unsupported("symbol value to a register that isn't a GPR");
   }
-  auto sym = w.symbol(m_src->name());
+  auto sym = w.symbol_value_addr(m_src->name());
   auto v = w.emit(fmt::format("load i32, ptr {}, align 1", w.mem_ptr(w.to_gpr(sym, "i32", false))));
   w.write(m_dest, w.to_gpr(v, "i32", m_sext));
 }
@@ -1259,7 +1275,7 @@ void IR_SetSymbolValue::do_codegen_llvm(LLFunctionWriter& w) {
     unsupported("set! of a symbol from a register that isn't a GPR");
   }
   auto v = w.from_gpr(w.read(m_src), "i32");
-  auto sym = w.symbol(m_dest->name());
+  auto sym = w.symbol_value_addr(m_dest->name());
   w.line(fmt::format("store i32 {}, ptr {}, align 1", v, w.mem_ptr(w.to_gpr(sym, "i32", false))));
 }
 
@@ -1660,7 +1676,7 @@ void IR_GetSymbolValueAsm::do_codegen_llvm(LLFunctionWriter& w) {
   if (!w.is_gpr(m_dest)) {
     unsupported("symbol value (asm) to a register that isn't a GPR");
   }
-  auto sym = w.symbol(m_sym_name);
+  auto sym = w.symbol_value_addr(m_sym_name);
   auto v = w.emit(fmt::format("load i32, ptr {}, align 1", w.mem_ptr(w.to_gpr(sym, "i32", false))));
   w.write(m_dest, w.to_gpr(v, "i32", m_sext));
 }

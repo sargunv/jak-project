@@ -11,7 +11,11 @@
 (defconstant *kernel-minor-version* 0)
 
 (defconstant DPROCESS_STACK_SIZE (#if PC_PORT #x8000 #x3800))
-(defconstant PROCESS_STACK_SIZE (#if PC_PORT #x4000 #x1c00))
+;; Vita port: #x6000 as Jak 1's PC port (was #x4000). Temporary threads (trans, post) are made at
+;; this distance below the top of the stack they run on, and goal2c's translated code (the Vita's,
+;; and the desktop's mixed mode) uses more stack than goalc's: at #x4000 a trans function's frames
+;; overwrote its own cpu-thread.
+(defconstant PROCESS_STACK_SIZE (#if PC_PORT #x6000 #x1c00))
 
 ;; the size of the shared heap used by dynamically sized processes
 (#if PC_BIG_MEMORY

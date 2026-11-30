@@ -159,6 +159,10 @@ def main() -> int:
     if failed:
         return 1
     cmd = [args.cc, *common, "-shared", "-o", args.out, *[str(o) for _, o in jobs]]
+    if platform.system() == "Darwin":
+        # which object each function is in (static names like g2c_anon_function_5 repeat), to
+        # find the file of an address in a crash report
+        cmd.append(f"-Wl,-map,{args.out}.map")
     print(f"[goal2c] linking {len(jobs)} objects")
     r = subprocess.run(cmd)
     if r.returncode == 0:

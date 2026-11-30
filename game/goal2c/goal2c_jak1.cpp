@@ -1,6 +1,7 @@
 /*!
  * @file goal2c_jak1.cpp
- * goal2c mixed mode for Jak 1, and the deterministic runs that check it. See goal2c_jak1.h.
+ * goal2c mixed mode for Jak 1 and Jak 2, and the deterministic runs that check it. See
+ * goal2c_jak1.h. What differs between the games is in Layout and the helpers after it.
  * From jak-vita (https://github.com/Diegoio68/jak-vita, ISC), by Diego and contributors. jak-vita
  * runs mixed mode on x86-64 Linux; this fork's trampolines are for arm64, the desktop this fork
  * builds natively on Apple Silicon.
@@ -59,6 +60,9 @@
 #include "game/kernel/common/memory_layout.h"
 #include "game/kernel/jak1/klisten.h"
 #include "game/kernel/jak1/kscheme.h"
+#include "game/kernel/jak2/klisten.h"
+#include "game/kernel/jak2/kscheme.h"
+#include "game/runtime.h"
 #include "goalc/c_backend/runtime/goal2c_rt.h"
 #ifdef __vita__
 #include "game/vita/vita_kernel.h"
@@ -413,12 +417,149 @@ g2c_run_on_stack:
 namespace jak1 {
 u64 method_set(u32 type_, u32 method_id, u32 method);
 }
+namespace jak2 {
+u64 method_set(u32 type_, u32 method_id, u32 method);
+}
 
 namespace goal2c_runtime {
 
 namespace {
 
-using namespace jak1_symbols;
+// ---- the game: Jak 1 or Jak 2 ----
+// What differs between them here: symbols (a Jak 2 symbol's address is odd, and its value is the
+// word before it), the symbol table's functions and fixed symbols, and the layout of the kernel's
+// and the engine's types. Offsets are from the object (a basic's address), as goal_field reads
+// them.
+struct Layout {
+  int sym_value_off;                       // a symbol's value, from the symbol's address
+  int fix_function_type, fix_string_type;  // fixed symbols, from s7
+  // process-tree: brother, child
+  u32 tree_brother, tree_child;
+  // process: status, pid, main-thread, top-thread, entity, state, next-state, heap-base, heap-cur,
+  // stack-frame-top, and where a child type's fields start
+  u32 proc_status, proc_pid, proc_main_thread, proc_top_thread, proc_entity, proc_state,
+      proc_next_state, proc_heap_base, proc_heap_cur, proc_frame_top, proc_end;
+  // process-drawable: root, skel, state-time
+  u32 pd_root, pd_skel, pd_state_time;
+  // PROCESS_STACK_SIZE: the part of *dram-stack* (DPROCESS_STACK_SIZE, 0x8000) processes run on
+  u32 process_stack_size;
+};
+constexpr Layout kJak1Layout = {
+    .sym_value_off = 0,
+    .fix_function_type = jak1_symbols::FIX_SYM_FUNCTION_TYPE,
+    .fix_string_type = jak1_symbols::FIX_SYM_STRING_TYPE,
+    .tree_brother = 12,
+    .tree_child = 16,
+    .proc_status = 32,
+    .proc_pid = 36,
+    .proc_main_thread = 40,
+    .proc_top_thread = 44,
+    .proc_entity = 48,
+    .proc_state = 52,
+    .proc_next_state = 72,
+    .proc_heap_base = 76,
+    .proc_heap_cur = 84,
+    .proc_frame_top = 88,
+    .proc_end = 108,
+    .pd_root = 108,
+    .pd_skel = 120,
+    .pd_state_time = 164,
+    .process_stack_size = 0x6000,
+};
+constexpr Layout kJak2Layout = {
+    .sym_value_off = -1,
+    .fix_function_type = jak2_symbols::FIX_SYM_FUNCTION_TYPE,
+    .fix_string_type = jak2_symbols::FIX_SYM_STRING_TYPE,
+    .tree_brother = 16,
+    .tree_child = 20,
+    .proc_status = 36,
+    .proc_pid = 40,
+    .proc_main_thread = 44,
+    .proc_top_thread = 48,
+    .proc_entity = 52,
+    .proc_state = 60,
+    .proc_next_state = 64,
+    .proc_heap_base = 92,
+    .proc_heap_cur = 100,
+    .proc_frame_top = 104,
+    .proc_end = 124,
+    .pd_root = 124,
+    .pd_skel = 136,
+    .pd_state_time = 188,
+    .process_stack_size = 0x6000,  // gkernel-h.gc (raised from 0x4000 for goal2c)
+};
+const Layout* L = &kJak1Layout;
+bool g_jak2 = false;
+
+//! Picks the layout of the game that is starting (when its gcommon links).
+void set_game() {
+  g_jak2 = g_game_version == GameVersion::Jak2;
+  L = g_jak2 ? &kJak2Layout : &kJak1Layout;
+}
+
+//! A symbol's address, or 0 if it doesn't exist (find, not intern: nothing is allocated).
+u32 find_sym(const char* name) {
+  if (g_jak2) {
+    u32 a = jak2::find_symbol_from_c(name).offset;
+    return a > 1 ? a : 0;
+  }
+  return jak1::find_symbol_from_c(name).offset;
+}
+
+//! A symbol's value, by the symbol's address.
+u32& sym_value(u32 sym) {
+  return *Ptr<u32>(sym + L->sym_value_off).c();
+}
+
+u32 fixed_sym_value(int fix) {
+  return *Ptr<u32>(s7.offset + fix + L->sym_value_off).c();
+}
+u32 function_type() {
+  return fixed_sym_value(L->fix_function_type);
+}
+u32 string_type() {
+  return fixed_sym_value(L->fix_string_type);
+}
+
+//! A type's method (both games' types have the same layout).
+u32 method_of(u32 type, int id) {
+  return *Ptr<u32>(type + 16 + 4 * (u32)id).c();
+}
+//! Sets a type's method, and its children's that inherited it (the kernel's method-set!).
+void set_method(u32 type, int id, u32 fn) {
+  if (g_jak2) {
+    jak2::method_set(type, (u32)id, fn);
+  } else {
+    jak1::method_set(type, (u32)id, fn);
+  }
+}
+u32 type_parent(u32 type) {
+  return *Ptr<u32>(type + 4).c();
+}
+u32 type_symbol(u32 type) {
+  return *Ptr<u32>(type).c();
+}
+u32 type_size(u32 type) {
+  return *Ptr<u16>(type + 8).c();
+}
+u32 type_heap_base(u32 type) {
+  return *Ptr<u16>(type + 12).c();
+}
+//! A symbol's name, or null.
+const char* symbol_name(u32 sym) {
+  if (g_jak2) {
+    return jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(sym));
+  }
+  auto str = jak1::info(Ptr<jak1::Symbol>(sym))->str;
+  return str.offset ? str->data() : nullptr;
+}
+//! *listener-function*'s value, which the kernel runs as a REPL message.
+u32& listener_function() {
+  if (g_jak2) {
+    return jak2::ListenerFunction->value();
+  }
+  return jak1::ListenerFunction->value;
+}
 
 // ---- C entry zone ----
 // Function objects that enter C live in the unused gap between the end of the global heap and
@@ -442,8 +583,8 @@ bool valid_goal(u32 a) {
 }
 
 u32 symbol_value(const char* name) {
-  auto sym = jak1::find_symbol_from_c(name);
-  return sym.offset ? *Ptr<u32>(sym.offset).c() : 0;
+  u32 sym = find_sym(name);
+  return sym ? sym_value(sym) : 0;
 }
 
 //! The comma-separated list contains name.
@@ -512,12 +653,11 @@ u32 host_symbol(const char* name) {
   // here would allocate its string in the global heap, which then wouldn't match an all-goalc
   // run. It only happens with code from the debug segment, which isn't loaded without -debug:
   // those functions aren't installed, and get a dummy symbol (value #f).
-  auto sym = jak1::find_symbol_from_c(name);
-  if (sym.offset) {
-    return sym.offset;
+  if (u32 sym = find_sym(name)) {
+    return sym;
   }
   lg::debug("[goal2c] symbol {} doesn't exist: using the dummy", name);
-  return kDummySymbol;
+  return kDummySymbol - L->sym_value_off;
 }
 
 u32 host_static(const char* obj, int seg, int off) {
@@ -595,7 +735,7 @@ u32 make_c_entry(void* fn, Entry kind) {
   u32 slot = g_entry_next;
   g_entry_next += kEntrySlot;
   memset(Ptr<u8>(slot).c(), 0, kEntrySlot);
-  *Ptr<u32>(slot + 16).c() = *(s7 + FIX_SYM_FUNCTION_TYPE);
+  *Ptr<u32>(slot + 16).c() = function_type();
   auto mem = Ptr<u8>(slot + 20);
   u8* code = mem.c();
   int off = 0;
@@ -761,7 +901,7 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
   g_cur_ofh = nullptr;
 
   static const char* keep_goal = std::getenv("GOAL2C_FN_GOAL");  // diagnosis: name,name
-  const u32 function_type = *(s7 + FIX_SYM_FUNCTION_TYPE);
+  const u32 fn_type = function_type();
   // why functions stay in goalc's code (the check script reads these counts from the log)
   int replaced = 0, patched = 0, kept_pp = 0, kept_kernel = 0, kept_debug = 0, kept_env = 0,
       kept_short = 0;
@@ -793,17 +933,17 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       u32 type = symbol_value(type_name.c_str());
       if (type) {
         u32 entry = make_c_entry(fn, kind);
-        g_entry_orig[entry] = Ptr<jak1::Type>(type)->get_method(method_id).offset;
-        jak1::method_set(type, method_id, entry);
+        g_entry_orig[entry] = method_of(type, method_id);
+        set_method(type, method_id, entry);
         installed = true;
       } else {
         lg::warn("[goal2c] {}: type {} isn't defined, {} isn't replaced", obj, type_name, name);
       }
-    } else if (auto fsym = jak1::find_symbol_from_c(name.c_str()); fsym.offset) {
+    } else if (u32 fsym = find_sym(name.c_str())) {
       // (find, not intern: no symbols or strings are created in the heap)
-      u32* value = Ptr<u32>(fsym.offset).c();
+      u32* value = &sym_value(fsym);
       // only if the top level left a function there
-      if (*value != 0 && *Ptr<u32>(*value - 4).c() == function_type) {
+      if (*value != 0 && *Ptr<u32>(*value - 4).c() == fn_type) {
         u32 entry = make_c_entry(fn, kind);
         g_entry_orig[entry] = *value;
         *value = entry;
@@ -817,9 +957,11 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
     // Without a symbol or method (lambdas: states, behaviors...): patch goalc's code in place
     // with  movz/movk x16, entry ; br x16  (20 bytes), or for a function of 16 to 19 bytes
     // ldr x16, #8 ; br x16 ; .quad entry  (16 bytes; the literal may be 4-byte aligned only,
-    // which arm64 user space allows). Whoever has the function's address (states, other
-    // functions, C code through mov-fa) then enters the C.
-    if (e->seg >= 0 && e->seg < N_SEG && e->length >= 16 && ofh->code_infos[e->seg].size != 0) {
+    // which arm64 user space allows), or for a shorter one (Jak 2 has lambdas of 12 bytes)
+    // b entry: the entry zone and the code are both in GOAL memory's executable view, less than
+    // b's 128 MB apart. Whoever has the function's address (states, other functions, C code
+    // through mov-fa) then enters the C.
+    if (e->seg >= 0 && e->seg < N_SEG && e->length >= 4 && ofh->code_infos[e->seg].size != 0) {
       u32 entry = make_c_entry(fn, kind);
       u32 at = ofh->code_infos[e->seg].offset + (u32)e->offset;
       u8* code = Ptr<u8>(at).c();
@@ -828,6 +970,10 @@ void replace_functions(const std::string& obj, ObjectFileHeader* ofh) {
       if (e->length >= 20) {
         off = emit_arm64_mov64(code, 16, target);
         put_u32(code, &off, kBrX16);
+      } else if (e->length < 16) {
+        s64 disp = (s64)entry - (s64)at;
+        ASSERT(disp >= -(1LL << 27) && disp < (1LL << 27) && (disp & 3) == 0);
+        put_u32(code, &off, 0x14000000u | ((u32)(disp >> 2) & 0x3ffffffu));  // b entry
       } else {
         put_u32(code, &off, kLdrX16Lit8);
         put_u32(code, &off, kBrX16);
@@ -900,10 +1046,10 @@ void susp_free(u32 id) {
   g_susp_live--;
 }
 
-//! pid of the thread's process (process pid: field offset 40 -> p + 36)
+//! pid of the thread's process
 u32 thread_pid(u32 thread) {
   u32 proc = goal_field<u32>(thread, 4);
-  return proc ? goal_field<u32>(proc, 36) : 0;
+  return proc ? goal_field<u32>(proc, L->proc_pid) : 0;
 }
 
 //! The buffer of the thread's last suspension, if its area points to a live one of this process.
@@ -919,7 +1065,7 @@ int susp_lookup(u32 thread) {
 
 u64 deactivate_hook(u64 proc) {
   u32 p = (u32)proc;
-  u32 thread = p ? goal_field<u32>(p, 40) : 0;  // main-thread
+  u32 thread = p ? goal_field<u32>(p, L->proc_main_thread) : 0;
   if (thread) {
     int id = susp_lookup(thread);
     if (id >= 0) {
@@ -938,10 +1084,10 @@ void hook_deactivate() {
     return;
   }
   u32 process = symbol_value("process");
-  u32 now = Ptr<jak1::Type>(process)->get_method(10).offset;
+  u32 now = method_of(process, 10);
   if (now != g_deactivate_hook) {
     g_deactivate_orig = now;
-    jak1::method_set(process, 10, g_deactivate_hook);
+    set_method(process, 10, g_deactivate_hook);
   }
 }
 
@@ -950,7 +1096,7 @@ u32 make_jmp_entry(void* target) {
   u32 slot = g_entry_next;
   g_entry_next += kEntrySlot;
   memset(Ptr<u8>(slot).c(), 0, kEntrySlot);
-  *Ptr<u32>(slot + 16).c() = *(s7 + FIX_SYM_FUNCTION_TYPE);
+  *Ptr<u32>(slot + 16).c() = function_type();
   auto mem = Ptr<u8>(slot + 20);
   int off = emit_arm64_mov64(mem.c(), 16, (u64)target);
   put_u32(mem.c(), &off, kBrX16);
@@ -974,20 +1120,20 @@ void install_native_suspend() {
   }
   u32 cpu_thread = symbol_value("cpu-thread");
   u32 process = symbol_value("process");
-  g_sym_kernel_sp = jak1::find_symbol_from_c("*kernel-sp*").offset;
-  g_sym_suspended = jak1::find_symbol_from_c("suspended").offset;
-  g_sym_running = jak1::find_symbol_from_c("running").offset;
+  g_sym_kernel_sp = find_sym("*kernel-sp*");
+  g_sym_suspended = find_sym("suspended");
+  g_sym_running = find_sym("running");
   if (!cpu_thread || !process || !g_sym_kernel_sp || !g_sym_suspended || !g_sym_running) {
     lg::error("[goal2c] native suspend: kernel types or symbols are missing; keeping GOAL's");
     return;
   }
   auto replace_method = [](u32 type, int id, u32 entry) {
-    g_entry_orig[entry] = Ptr<jak1::Type>(type)->get_method(id).offset;
-    jak1::method_set(type, id, entry);
+    g_entry_orig[entry] = method_of(type, id);
+    set_method(type, id, entry);
   };
   replace_method(cpu_thread, 10, make_jmp_entry((void*)g2c_native_suspend));
   replace_method(cpu_thread, 11, make_jmp_entry((void*)g2c_native_resume));
-  g_deactivate_orig = Ptr<jak1::Type>(process)->get_method(10).offset;
+  g_deactivate_orig = method_of(process, 10);
   g_deactivate_hook = make_c_entry((void*)deactivate_hook, Entry::ARGS);
   replace_method(process, 10, g_deactivate_hook);
   g_suspend_native = true;
@@ -1038,10 +1184,10 @@ struct KernelCounts {
   u64 resume, start, reset_and_call, catches, throws, state_jumps, thread_jumps;
 } g_kc;
 
-// GOAL fields (offsets from the basic, as goal_field): thread process +4, pc +20, sp +24,
-// stack-top +28, stack-size +32, rreg +36; process status +32, top-thread +44, stack-frame-top
-// +88; stack-frame name +0, next +4; catch-frame rreg +60
-constexpr u32 kFrameTop = 88, kFrameNext = 4, kCatchArea = 60;
+// GOAL fields (offsets from the basic, as goal_field, the same in both games): thread process
+// +4, pc +20, sp +24, stack-top +28, stack-size +32, rreg +36; stack-frame name +0, next +4;
+// catch-frame rreg +60. The process's are in the Layout.
+constexpr u32 kFrameNext = 4, kCatchArea = 60;
 
 [[noreturn]] void to_kernel(u64 value) {
   g_kret = value;
@@ -1059,7 +1205,7 @@ u64 k_return_from_thread_dead(u64) {
   u64 r = 0;
   if (valid_goal((u32)proc)) {
     u32 type = *Ptr<u32>((u32)proc - 4).c();
-    r = host_call(Ptr<jak1::Type>(type)->get_method(10).offset, 1, &proc);
+    r = host_call(method_of(type, 10), 1, &proc);
   }
   to_kernel(r);
 }
@@ -1096,8 +1242,8 @@ u64 k_reset_and_call(u64 thread64, u64 func) {
   u32 thread = (u32)thread64;
   u32 proc = goal_field<u32>(thread, 4);
   g_pp = proc;
-  goal_field<u32>(proc, 32) = g_sym_running;
-  goal_field<u32>(proc, 44) = thread;
+  goal_field<u32>(proc, L->proc_status) = g_sym_running;
+  goal_field<u32>(proc, L->proc_top_thread) = thread;
   if (g2c_ctx_save(&g_kctx)) {
     return g_kret;
   }
@@ -1151,7 +1297,7 @@ u64 k_thread_suspend(u64) {
   g_susp_count++;
   g_susp_live_max = std::max(g_susp_live_max, g_susp_live);
   g_susp_bytes_max = std::max(g_susp_bytes_max, b.data.size());
-  goal_field<u32>(goal_field<u32>(thread, 4), 32) = g_sym_suspended;
+  goal_field<u32>(goal_field<u32>(thread, 4), L->proc_status) = g_sym_suspended;
   g_pp = 0;
   to_kernel(0);
 }
@@ -1176,7 +1322,7 @@ u64 k_thread_resume(u64 thread64) {
   if (start_fn) {
     goal_field<u32>(thread, 24) = goal_field<u32>(thread, 28);  // as set-to-run left it
   }
-  u64 restored = g2c_resume_restore(thread64, (u64)g_ee_main_mem + *Ptr<u32>(g_sym_kernel_sp).c());
+  u64 restored = g2c_resume_restore(thread64, (u64)g_ee_main_mem + sym_value(g_sym_kernel_sp));
   g_pp = proc;
   if (start_fn) {
     // set-to-run-bootstrap: call rreg 0 with rreg 1..6, and deactivate when it returns
@@ -1242,8 +1388,8 @@ u64 k_catch_frame_new(u64 allocation, u64 type, u64 name, u64 func, u64 param_bl
   goal_field<u32>(frame, kCatchArea + 4) = id;
   goal_field<u32>(frame, kCatchArea + 8) = g_catch_cookie;
   u32 pp = (u32)g_pp;
-  goal_field<u32>(frame, kFrameNext) = goal_field<u32>(pp, kFrameTop);
-  goal_field<u32>(pp, kFrameTop) = frame;
+  goal_field<u32>(frame, kFrameNext) = goal_field<u32>(pp, L->proc_frame_top);
+  goal_field<u32>(pp, L->proc_frame_top) = frame;
   if (g2c_ctx_save(&g_catch[id].ctx)) {
     return g_throw_value;  // thrown to: throw-dispatch unlinked and freed the frame
   }
@@ -1251,7 +1397,8 @@ u64 k_catch_frame_new(u64 allocation, u64 type, u64 name, u64 func, u64 param_bl
   memcpy(args, Ptr<u64>((u32)param_block).c(), sizeof(args));
   u64 ret = host_call((u32)func, 6, args);
   u32 cur = (u32)g_pp;
-  goal_field<u32>(cur, kFrameTop) = goal_field<u32>(goal_field<u32>(cur, kFrameTop), kFrameNext);
+  goal_field<u32>(cur, L->proc_frame_top) =
+      goal_field<u32>(goal_field<u32>(cur, L->proc_frame_top), kFrameNext);
   if (int at = catch_lookup(frame); at >= 0) {
     catch_free((u32)at);
   }
@@ -1268,14 +1415,14 @@ u64 k_throw_dispatch(u64 frame64, u64 value) {
     lg::die("[goal2c] native kernel: throw to 0x{:x}, which isn't a live catch frame", frame);
   }
   // the catch frames thrown past are gone too
-  for (u32 f = goal_field<u32>(pp, kFrameTop); valid_goal(f) && f != frame;
+  for (u32 f = goal_field<u32>(pp, L->proc_frame_top); valid_goal(f) && f != frame;
        f = goal_field<u32>(f, kFrameNext)) {
     if (int past = catch_lookup(f); past >= 0) {
       catch_free((u32)past);
       goal_field<u32>(f, kCatchArea) = 0;
     }
   }
-  goal_field<u32>(pp, kFrameTop) = goal_field<u32>(frame, kFrameNext);
+  goal_field<u32>(pp, L->proc_frame_top) = goal_field<u32>(frame, kFrameNext);
   g_jump_ctx = g_catch[id].ctx;
   catch_free((u32)id);
   goal_field<u32>(frame, kCatchArea) = 0;
@@ -1325,17 +1472,17 @@ void install_native_kernel() {
   }
   auto replace_method = [](u32 type, int id, void* fn) {
     u32 entry = make_c_entry(fn, Entry::ARGS);
-    g_entry_orig[entry] = Ptr<jak1::Type>(type)->get_method(id).offset;
-    jak1::method_set(type, id, entry);
+    g_entry_orig[entry] = method_of(type, id);
+    set_method(type, id, entry);
   };
   auto replace_fn = [](const char* name, void* fn) -> u32 {
-    auto sym = jak1::find_symbol_from_c(name);
-    if (!sym.offset) {
+    u32 sym = find_sym(name);
+    if (!sym) {
       lg::die("[goal2c] native kernel: {} isn't defined", name);
     }
     u32 entry = make_c_entry(fn, Entry::ARGS);
-    g_entry_orig[entry] = *Ptr<u32>(sym.offset).c();
-    *Ptr<u32>(sym.offset).c() = entry;
+    g_entry_orig[entry] = sym_value(sym);
+    sym_value(sym) = entry;
     return entry;
   };
   replace_method(cpu_thread, 10, (void*)k_thread_suspend);
@@ -1388,6 +1535,7 @@ void after_link_jak1(const char* object_name, ObjectFileHeader* ofh) {
   }
   if (obj == "gcommon") {
     // the kernel's first object: a new runtime starts (the tests start several)
+    set_game();
     g_fingerprint_frame = 0;
     g_vclock_in_frame = 0;
     g_script_start = -1;
@@ -1500,7 +1648,9 @@ void mask_unpack_stq_w(u8* data, u32 size) {
 //! first effect pointer, which must point into a merc-ctrl (checked by its type). Returns false
 //! (nothing changed) for any other packet.
 bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
-  constexpr u32 kSlots = 128 + 112 + 16, kMaxBlerc = 40, kMaxEffect = 64;
+  // Jak 2's packet (foreground.gc) has no water qword
+  const u32 kSlots = 128 + 112 + (g_jak2 ? 0 : 16);
+  constexpr u32 kMaxBlerc = 40, kMaxEffect = 64;
   if (!merc_ctrl_type || size < kSlots + 128 + 32) {
     return false;
   }
@@ -1530,10 +1680,10 @@ bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
   if (ptrs + 4 > size) {
     return false;
   }
-  // merc-ctrl: effects inline at +112 of its memory (object + 108)
+  // merc-ctrl: effects inline at +112 of its memory (object + 108), +160 in Jak 2
   u32 effect0;
   memcpy(&effect0, data + ptrs, 4);
-  u32 ctrl = effect0 - 108;
+  u32 ctrl = effect0 - (g_jak2 ? 156 : 108);
   if (effect0 < 0x1000 || effect0 >= (u32)EE_MAIN_MEM_SIZE ||
       *Ptr<u32>(ctrl - 4).c() != merc_ctrl_type) {
     return false;
@@ -1543,7 +1693,9 @@ bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
   if (nul) {
     memset(nul, 0, data + 128 - nul);
   }
-  memset(data + 128 + 112 + 8, 0, 8);  // water: a u64 in a qword
+  if (!g_jak2) {
+    memset(data + 128 + 112 + 8, 0, 8);  // water: a u64 in a qword
+  }
   for (u32 i = 0; i < n; i++) {
     memset(data + kSlots + 128 + 16 * i + 4, 0, 12);  // matrix pointers: 4 bytes each in a qword
   }
@@ -1700,7 +1852,7 @@ bool target_pos(u32 out[3]) {
   if (proc == (u32)s7.offset || proc == 0) {
     return false;
   }
-  u32 root = *Ptr<u32>(proc - 4 + 112).c();  // process-drawable root (trsqv)
+  u32 root = *Ptr<u32>(proc + L->pd_root).c();  // process-drawable root (trsqv)
   if (root == 0 || root == (u32)s7.offset) {
     return false;
   }
@@ -1819,20 +1971,26 @@ u64 jump_fn() {
   const char* name = g_jump_name.c_str();
   u32 gi = symbol_value("*game-info*");
   u32 start = symbol_value("start");
-  auto play = jak1::find_symbol_from_c("play");
-  if (!*name || !gi || !start || !play.offset) {
+  u32 play = find_sym("play");
+  if (!*name || !gi || !start || !play) {
     lg::error("[jump] *game-info*, start or 'play is missing");
     return s7.offset;
   }
   u32 gi_type = *Ptr<u32>(gi - 4).c();
-  u32 get_cont = Ptr<jak1::Type>(gi_type)->get_method(18).offset;  // get-continue-by-name
+  u32 get_cont = method_of(gi_type, g_jak2 ? 20 : 18);  // get-continue-by-name
   u64 cont = call_goal_fn(get_cont, gi, g_jump_string);
   if ((u32)cont == (u32)s7.offset || (u32)cont == 0) {
     lg::error("[jump] unknown continue point {}", name);
     return s7.offset;
   }
   lg::info("[jump] frame {}: (start 'play {})", g_fingerprint_frame, name);
-  u64 ret = call_goal_fn(start, play.offset, cont);
+  u64 ret = call_goal_fn(start, play, cont);
+  if (g_jak2) {
+    if (!g_progress_tasks.empty() || g_progress_cells >= 0) {
+      lg::warn("[jump] GOAL2C_PROGRESS and GOAL2C_CELLS are for Jak 1 only");
+    }
+    return ret;
+  }
   // progress the level's mechanics need (flut flut, zoomer...): close each stage of the task.
   // Only stages the task has: for another status, close-specific-task! prints an error with
   // task-status->string, a defun-debug, which isn't defined without -debug (format then gets the
@@ -1897,12 +2055,12 @@ void before_kernel_dispatch() {
   u32 slot = g_entry_next;
   g_entry_next += 2 * kEntrySlot + 0x100;
   memset(Ptr<u8>(slot).c(), 0, 0x110);
-  *Ptr<u32>(slot + 16).c() = *(s7 + FIX_SYM_STRING_TYPE);
+  *Ptr<u32>(slot + 16).c() = string_type();
   *Ptr<u32>(slot + 20).c() = (u32)len;
   memcpy(Ptr<u8>(slot + 24).c(), name, len);
   g_jump_string = slot + 20;
   // as a REPL message: the kernel runs it in the listener's process
-  jak1::ListenerFunction->value = make_c_entry((void*)jump_fn, Entry::ARGS);
+  listener_function() = make_c_entry((void*)jump_fn, Entry::ARGS);
 #elif defined(__vita__)
   // The same in the all-native runtime: the name in the entry zone, and a function object there
   // whose native code (its first word) is jump_fn, run by the kernel as a REPL message.
@@ -1910,14 +2068,14 @@ void before_kernel_dispatch() {
   u32 slot = g_entry_next;
   g_entry_next += 2 * kEntrySlot + 0x100;
   memset(Ptr<u8>(slot).c(), 0, 2 * kEntrySlot + 0x100);
-  *Ptr<u32>(slot + 16).c() = *(s7 + FIX_SYM_STRING_TYPE);
+  *Ptr<u32>(slot + 16).c() = string_type();
   *Ptr<u32>(slot + 20).c() = (u32)len;
   memcpy(Ptr<u8>(slot + 24).c(), name, len);
   g_jump_string = slot + 20;
   u32 fn_slot = slot + kEntrySlot + 0x100;
-  *Ptr<u32>(fn_slot + 16).c() = *(s7 + FIX_SYM_FUNCTION_TYPE);
+  *Ptr<u32>(fn_slot + 16).c() = function_type();
   vita_kernel::set_native(fn_slot + 20, (void*)&jump_fn);
-  jak1::ListenerFunction->value = fn_slot + 20;
+  listener_function() = fn_slot + 20;
 #else
   lg::error("[jump] GOAL2C_JUMP needs the goal2c trampolines, only ported to arm64");
 #endif
@@ -2098,7 +2256,7 @@ bool type_is(u32 type, u32 ancestor) {
     if (type == ancestor) {
       return true;
     }
-    u32 parent = Ptr<jak1::Type>(type)->parent.offset;
+    u32 parent = type_parent(type);
     if (parent == type) {
       break;
     }
@@ -2112,9 +2270,8 @@ std::string goal_name(u32 obj, u32 string_type) {
     return Ptr<String>(obj)->data();
   }
   if (obj >= SymbolTable2.offset && obj < LastSymbol.offset) {
-    auto str = jak1::info(Ptr<jak1::Symbol>(obj))->str;  // a symbol
-    if (str.offset) {
-      return str->data();
+    if (const char* str = symbol_name(obj)) {  // a symbol
+      return str;
     }
   }
   return fmt::format("@{:x}", obj);
@@ -2140,7 +2297,7 @@ void state_fingerprint() {
   const u32 drawable_type = symbol_value("process-drawable");
   const u32 trsqv_type = symbol_value("trsqv");
   const u32 joint_control_type = symbol_value("joint-control");
-  const u32 string_type = *(s7 + FIX_SYM_STRING_TYPE);
+  const u32 str_type = string_type();
   const u32 root = symbol_value("*active-pool*");
   u32 nodes = 0, procs = 0;
   // depth first over child / brother (both (pointer process-tree): a ppointer)
@@ -2153,28 +2310,27 @@ void state_fingerprint() {
     todo.pop_back();
     nodes++;
     u32 type = *Ptr<u32>(p - 4).c();
-    for (u32 link : {*Ptr<u32>(p + 12).c(), *Ptr<u32>(p + 16).c()}) {  // brother, child
+    for (u32 link : {*Ptr<u32>(p + L->tree_brother).c(), *Ptr<u32>(p + L->tree_child).c()}) {
       if (valid_obj(link) && valid_obj(*Ptr<u32>(link).c())) {
         todo.push_back(*Ptr<u32>(link).c());
       }
     }
-    // offsets from the object (process-tree: name +0, mask +4; process: status +32, pid +36,
-    // entity +48, state +52, next-state +72, heap-base +76, heap-cur +84)
+    // process-tree: name +0, mask +4
     st.word(type);
     st.word(*Ptr<u32>(p).c());
     st.word(*Ptr<u32>(p + 4).c());
     const bool is_proc = process_type && type_is(type, process_type);
     if (is_proc) {
       procs++;
-      for (u32 off : {32u, 36u, 48u, 52u, 72u}) {
+      for (u32 off :
+           {L->proc_status, L->proc_pid, L->proc_entity, L->proc_state, L->proc_next_state}) {
         st.word(*Ptr<u32>(p + off).c());
       }
-      st.word(*Ptr<u32>(p + 84).c() - *Ptr<u32>(p + 76).c());
+      st.word(*Ptr<u32>(p + L->proc_heap_cur).c() - *Ptr<u32>(p + L->proc_heap_base).c());
     }
     if (is_proc && drawable_type && type_is(type, drawable_type)) {
-      // process-drawable: root +108, skel +120, state-time +164
-      st.words(p + 164, 2);
-      u32 r = *Ptr<u32>(p + 108).c();
+      st.words(p + L->pd_state_time, 2);
+      u32 r = *Ptr<u32>(p + L->pd_root).c();
       if (valid_obj(r)) {
         // trs: trans, quat, scale at +12; trsqv: transv, rotv, scalev, dir-targ at +60
         u32 rtype = *Ptr<u32>(r - 4).c();
@@ -2183,30 +2339,40 @@ void state_fingerprint() {
           st.words(r + 60, 16);
         }
       }
-      u32 skel = *Ptr<u32>(p + 120).c();
+      u32 skel = *Ptr<u32>(p + L->pd_skel).c();
       if (joint_control_type && valid_obj(skel) && *Ptr<u32>(skel - 4).c() == joint_control_type) {
-        s32 active = std::clamp(*Ptr<s32>(skel + 20).c(), 0, 64);
-        st.word((u32)active);
-        for (s32 c = 0; c < active; c++) {
-          st.words(skel + 44 + 48 * (u32)c + 4, 7);  // command .. param 1
+        if (g_jak2) {
+          // active-channels (uint8) at +3; 64-byte channels at +60: frame-group .. frame-interp
+          // (9 words from +4) and command (int64 at +48)
+          s32 active = *Ptr<u8>(skel + 3).c();
+          st.word((u32)active);
+          for (s32 c = 0; c < active; c++) {
+            st.words(skel + 60 + 64 * (u32)c + 4, 9);
+            st.words(skel + 60 + 64 * (u32)c + 48, 2);
+          }
+        } else {
+          s32 active = std::clamp(*Ptr<s32>(skel + 20).c(), 0, 64);
+          st.word((u32)active);
+          for (s32 c = 0; c < active; c++) {
+            st.words(skel + 44 + 48 * (u32)c + 4, 7);  // command .. param 1
+          }
         }
       }
     }
-    if (is_proc &&
-        in_list(kStateWholeTypes, goal_name(Ptr<jak1::Type>(type)->symbol.offset, string_type))) {
+    if (is_proc && in_list(kStateWholeTypes, goal_name(type_symbol(type), str_type))) {
       // the camera's processes: all their own fields (trans, velocities, matrices, settings)
-      u32 size = Ptr<jak1::Type>(type)->allocated_size;
-      if (size > 112 && size < 0x10000) {
-        st.words(p + 108, (size - 112) / 4);
+      u32 size = type_size(type);
+      if (size > L->proc_end + 4 && size < 0x10000) {
+        st.words(p + L->proc_end, (size - L->proc_end - 4) / 4);
       }
     }
     u64 own = st.end(nodes, p);
     if (detail) {
-      u32 state = is_proc ? *Ptr<u32>(p + 52).c() : 0;  // a state's name is at +0
+      u32 state = is_proc ? *Ptr<u32>(p + L->proc_state).c() : 0;  // a state's name is at +0
       lg::info("[state-node] {} {} {} {} pid {} {:016x} {}", g_fingerprint_frame, nodes,
-               goal_name(Ptr<jak1::Type>(type)->symbol.offset, string_type),
-               goal_name(*Ptr<u32>(p).c(), string_type), is_proc ? *Ptr<s32>(p + 36).c() : -1, own,
-               valid_obj(state) ? goal_name(*Ptr<u32>(state).c(), string_type) : "-");
+               goal_name(type_symbol(type), str_type), goal_name(*Ptr<u32>(p).c(), str_type),
+               is_proc ? *Ptr<s32>(p + L->proc_pid).c() : -1, own,
+               valid_obj(state) ? goal_name(*Ptr<u32>(state).c(), str_type) : "-");
     }
   }
   auto global = [&](const char* what, u32 obj, u32 size, u32 tag) {
@@ -2219,21 +2385,21 @@ void state_fingerprint() {
       lg::info("[state-global] {} {} {:016x}", g_fingerprint_frame, what, own);
     }
   };
-  auto basic_size = [](u32 obj) {
-    return valid_obj(obj) ? (u32)Ptr<jak1::Type>(*Ptr<u32>(obj - 4).c())->allocated_size : 0;
-  };
+  auto basic_size = [](u32 obj) { return valid_obj(obj) ? type_size(*Ptr<u32>(obj - 4).c()) : 0; };
   // an inline-array-class: length at +0, and the type's heap-base is the element size
   auto inline_array_size = [](u32 obj) {
     if (!valid_obj(obj)) {
       return 0u;
     }
-    auto* t = Ptr<jak1::Type>(*Ptr<u32>(obj - 4).c()).c();
-    return t->allocated_size + std::min<u32>(*Ptr<u32>(obj).c(), 0x10000) * t->heap_base;
+    u32 t = *Ptr<u32>(obj - 4).c();
+    return type_size(t) + std::min<u32>(*Ptr<u32>(obj).c(), 0x10000) * type_heap_base(t);
   };
   u32 gi = symbol_value("*game-info*");
   global("*game-info*", gi, basic_size(gi), 0xfff00001);
   if (valid_obj(gi)) {
-    u32 perm = *Ptr<u32>(gi + 96).c(), task_perm = *Ptr<u32>(gi + 100).c();
+    // perm-list, task-perm-list: Jak 1 +96 and +100, Jak 2 +228 and +232
+    const u32 at = g_jak2 ? 228 : 96;
+    u32 perm = *Ptr<u32>(gi + at).c(), task_perm = *Ptr<u32>(gi + at + 4).c();
     global("perm-list", perm, inline_array_size(perm), 0xfff00002);
     global("task-perm-list", task_perm, inline_array_size(task_perm), 0xfff00003);
   }
@@ -2393,10 +2559,12 @@ void after_dma_chain(u32 chain) {
   if (!disp || disp == (u32)s7.offset || !frame_type || !buffer_type) {
     return;
   }
-  // *display* frames: virtual-frame 6 :inline at +568, 20 bytes each (allow-misaligned), frame at
-  // +16. A frame's buffers and its buckets (where the chain starts) are allocated together.
-  for (u32 i = 0; i < 6; i++) {
-    u32 frame = *Ptr<u32>(disp - 4 + 568 + 20 * i + 16).c();
+  // *display* frames. Jak 1: virtual-frame 6 :inline at +568, 20 bytes each (allow-misaligned),
+  // frame at +16. Jak 2: display-frame 2 at +12. A frame's buffers and its buckets (where the
+  // chain starts) are allocated together.
+  for (u32 i = 0; i < (g_jak2 ? 2u : 6u); i++) {
+    u32 frame =
+        g_jak2 ? *Ptr<u32>(disp - 4 + 12 + 4 * i).c() : *Ptr<u32>(disp - 4 + 568 + 20 * i + 16).c();
     if (!frame || frame >= (u32)EE_MAIN_MEM_SIZE || *Ptr<u32>(frame - 4).c() != frame_type) {
       continue;
     }
@@ -2472,14 +2640,14 @@ extern "C" u64 g2c_suspend_save(u64 thread64, u64 sp_host, u64 pc) {
     lg::info("[goal2c] native suspend: {} suspensions, {} live (max {}), largest stack {} bytes",
              g_susp_count, g_susp_live, g_susp_live_max, g_susp_bytes_max);
   }
-  goal_field<u32>(goal_field<u32>(thread, 4), 32) = g_sym_suspended;  // process status
-  return (u64)g_ee_main_mem + *Ptr<u32>(g_sym_kernel_sp).c();
+  goal_field<u32>(goal_field<u32>(thread, 4), L->proc_status) = g_sym_suspended;
+  return (u64)g_ee_main_mem + sym_value(g_sym_kernel_sp);
 }
 
 extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
   using namespace goal2c_runtime;
   u32 thread = (u32)thread64;
-  *Ptr<u32>(g_sym_kernel_sp).c() = (u32)(kernel_sp - (u64)g_ee_main_mem);
+  sym_value(g_sym_kernel_sp) = (u32)(kernel_sp - (u64)g_ee_main_mem);
   u32 sp = goal_field<u32>(thread, 24);
   u32 top = goal_field<u32>(thread, 28);
   u64 restored = 0;
@@ -2496,7 +2664,7 @@ extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
     u32 dram = symbol_value("*dram-stack*");  // *kernel-dram-stack* is it + 0x8000
     u32 spad = symbol_value("*fake-scratchpad-stack*");
     if (valid_goal(dram) && top == dram + 0x8000) {
-      lo = top - 0x6000 + 0x200;
+      lo = top - L->process_stack_size + 0x200;
     } else if (spad && top == spad + 0x8000) {
       lo = spad + 0x4000;
     }
@@ -2521,8 +2689,8 @@ extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
     }
   }
   u32 proc = goal_field<u32>(thread, 4);
-  goal_field<u32>(proc, 44) = thread;         // top-thread
-  goal_field<u32>(proc, 32) = g_sym_running;  // status
+  goal_field<u32>(proc, L->proc_top_thread) = thread;
+  goal_field<u32>(proc, L->proc_status) = g_sym_running;
   return restored;
 }
 #endif
