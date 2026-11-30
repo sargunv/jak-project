@@ -54,7 +54,7 @@ come after Jak 1.
   runs. `vita:boot` reaches play with the display at `training-start` (Geyser
   Rock) and `village1-hut` (Sandover, with beach loaded next to it), with no
   OpenGL errors. `vita:frame` draws the same frame as the desktop at a continue
-  point and compares the two: PSNR 24.7 dB at Geyser Rock and 24.4 dB at
+  point and compares the two: PSNR 24.9 dB at Geyser Rock and 24.5 dB at
   Sandover (below). Without the display (`--no-display`) both places are reached
   as before.
 - The Android build still compiles with the goal2c hooks: `android:native`
@@ -584,15 +584,16 @@ far the Vita's game code built a different frame.
 
 | Place            | Vita vs. its frame on desktop | Vita vs. desktop game's frame | the two frames |
 | ---------------- | ----------------------------- | ----------------------------- | -------------- |
-| `training-start` | mean 6.26, PSNR 25.9 dB       | mean 6.79, PSNR 24.7 dB       | 30.5 dB        |
-| `village1-hut`   | mean 4.45, PSNR 25.9 dB       | mean 5.34, PSNR 24.4 dB       | 29.5 dB        |
+| `training-start` | mean 6.16, PSNR 26.3 dB       | mean 6.68, PSNR 24.9 dB       | 30.5 dB        |
+| `village1-hut`   | mean 4.44, PSNR 25.9 dB       | mean 5.35, PSNR 24.5 dB       | 29.3 dB        |
 
-The views match (side by side in `out/vita/frame/<place>-1400/`). The rest is
-DXT textures (2.4 dB in the replay app), texture filtering, fine cracks between
-background polygons that the desktop doesn't have (pink and black lines on the
-ground, clearest at Geyser Rock), and small details: a patch of sky through the
-trees, grass. The treasure chests' metal is purple in `vita:boot` screenshots,
-grey in these frames and on the desktop (not explained).
+Two runs of each differed by up to 0.4 dB. The views match (`vita.png` and
+`desktop.png` in `out/vita/frame/<place>-1400/`). The rest is DXT textures (2.4
+dB in the replay app), texture filtering, fine cracks between background
+polygons that the desktop doesn't have (pink and black lines on the ground,
+clearest at Geyser Rock), and small details: a patch of sky through the trees,
+grass. The treasure chests' metal is purple in `vita:boot` screenshots, grey in
+these frames and on the desktop (not explained).
 
 ### Executable memory (Vita3K, provisional)
 
