@@ -544,7 +544,11 @@ collision meshes (only the collision debug view draws them, and its shader
 doesn't compile), and the DECI2 server's receive buffer is 256 KB, not 32 MB.
 `OG_VITA_BIG_ALLOCS=<KB>` in `env.txt` logs every allocation that big in
 `boot.log` with its caller, as an offset from `vita::free_main_memory` (the link
-wraps `malloc`, `memalign` and `operator new`) for `arm-vita-eabi-addr2line`.
+wraps `malloc`, `memalign` and `operator new`) for `arm-vita-eabi-addr2line`. An
+`operator new` that fails is always logged that way first ("new of N KB failed,
+from free_main_memory+OFFSET"), and each "memory (...)" line in the game's log
+gives the largest block newlib's heap has left: its free memory comes apart into
+pieces as levels come and go.
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
@@ -932,6 +936,17 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   the level plays without it instead of the GPU reading address 0. On the Vita
   the renderers draw from index lists made on the CPU (no multi-draw), so the
   trees' static index buffers aren't uploaded there.
+- Many levels in one run. After a dozen level loads newlib's heap had 60 MB free
+  but no block over 10 to 27 MB, and the next big vector failed
+  (`std::bad_alloc`). On the Vita the loader now makes no big block for a tree:
+  shrub and tie vertices are unpacked 1 MB at a time into their GPU buffers
+  (`ShrubTree::unpack_range`, `TieTree::unpack_range`, checked against
+  `unpack()` in `test/test_tfrag3_unpack.cpp`), and the levels of detail and
+  collision mesh it drops are read past without being stored
+  (`Serializer::set_skipping`). `vita:suite --game jak2 --display`, every place
+  in one Vita3K run, went from 47 of 53 (7 runtime deaths) to 50 or 51 of 53 (2
+  or 3): smaller vectors still fail with the heap at 150 to 180 MB of 216
+  ([ROADMAP](ROADMAP.md) Next).
 
 ## Develop
 

@@ -24,6 +24,10 @@ void free_goal_memory(u8* mem);
 //! Free main memory now, in bytes, for the log.
 size_t free_main_memory();
 
+//! The largest block newlib's heap could allocate now (to 64 KB), for the log: its free memory
+//! can be in pieces.
+size_t largest_free_block();
+
 //! A line on the console (stdout) and in <data_dir>/log/boot.log, for what happens before the
 //! game's log opens, and crashes.
 void console(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

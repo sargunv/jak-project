@@ -133,6 +133,9 @@ void Shrub::set_up_vita_chunks(Tree& out,
   glBindVertexArray(0);
 
   std::vector<u32> indices;
+  // its size at most (each strip and its restart, plus a restart a draw may lack at its end): grown
+  // by doubling, it needed a block 1.5 times its size, which newlib's heap may not have by then
+  indices.reserve(tree.indices.size() + tree.static_draws.size());
   std::vector<std::vector<u32>> per_chunk(chunks.buffers.size());
   out.segments.clear();
   out.draw_segments.clear();

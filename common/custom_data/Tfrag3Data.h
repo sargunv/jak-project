@@ -440,6 +440,11 @@ struct TieTree {
   void serialize(Serializer& ser);
   void memory_usage(MemoryUsageTracker* tracker) const;
   void unpack();
+  // the PS Vita unpacks a tree's vertices a range at a time (into a small buffer, uploaded as it
+  // goes) instead of all at once: unpack_indices() is unpack()'s indices alone, and
+  // unpack_range() its vertices [first, end) into out.
+  void unpack_indices();
+  void unpack_range(u32 first, u32 end, PreloadedVertex* out) const;
 };
 
 struct ShrubTree {
@@ -461,6 +466,9 @@ struct ShrubTree {
   void serialize(Serializer& ser);
   void memory_usage(MemoryUsageTracker* tracker) const;
   void unpack();
+  // unpacked vertices [first, end) of the tree, as unpack() makes them, into out (the PS Vita
+  // unpacks a big tree a piece at a time instead of all of it)
+  void unpack_range(u32 first, u32 end, ShrubGpuVertex* out) const;
 };
 
 struct HfragmentVertex {

@@ -319,6 +319,86 @@ void TieTree::unpack() {
   }
 }
 
+void TieTree::unpack_indices() {
+  unpacked.indices.clear();
+  for (auto& draw : static_draws) {
+    draw.unpacked.idx_of_first_idx_in_full_buffer = unpacked.indices.size();
+    for (auto& run : draw.runs) {
+      for (u32 ri = 0; ri < run.length; ri++) {
+        unpacked.indices.push_back(run.vertex0 + ri);
+      }
+      unpacked.indices.push_back(UINT32_MAX);
+    }
+    unpacked.indices.insert(unpacked.indices.end(), draw.plain_indices.begin(),
+                            draw.plain_indices.end());
+  }
+}
+
+void TieTree::unpack_range(u32 first, u32 end, PreloadedVertex* out) const {
+  u32 i = 0;  // the unpacked index of the group's first vertex
+  for (const auto& grp : packed_vertices.matrix_groups) {
+    const u32 count = grp.end_vert - grp.start_vert;
+    if (i + count <= first || i >= end) {
+      i += count;
+      if (i >= end) {
+        break;
+      }
+      continue;
+    }
+    const u32 v0 = std::max(i, first), v1 = std::min(i + count, end);
+    // the same arithmetic as unpack()'s, vertex for vertex
+    if (grp.matrix_idx == -1) {
+      for (u32 v = v0; v < v1; v++) {
+        auto& vtx = out[v - first];
+        vtx.color_index = packed_vertices.color_indices[v];
+        const auto& proto_vtx = packed_vertices.vertices[grp.start_vert + (v - i)];
+        vtx.x = proto_vtx.x;
+        vtx.y = proto_vtx.y;
+        vtx.z = proto_vtx.z;
+        vtx.s = proto_vtx.s;
+        vtx.t = proto_vtx.t;
+        vtx.nor = pack_to_gl_normal(proto_vtx.nx << 1, proto_vtx.ny << 1, proto_vtx.nz << 1);
+        vtx.r = proto_vtx.r;
+        vtx.g = proto_vtx.g;
+        vtx.b = proto_vtx.b;
+        vtx.a = proto_vtx.a;
+      }
+    } else {
+      const auto& mat = packed_vertices.matrices[grp.matrix_idx];
+      __m128 mat0 = _mm_loadu_ps(mat[0].data());
+      __m128 mat1 = _mm_loadu_ps(mat[1].data());
+      __m128 mat2 = _mm_loadu_ps(mat[2].data());
+      __m128 mat3 = _mm_loadu_ps(mat[3].data());
+      std::array<math::Vector3f, 3> nmat;
+      if (grp.has_normals) {
+        nmat = tie_normal_transform_v2(mat);
+      }
+      for (u32 v = v0; v < v1; v++) {
+        auto& vtx = out[v - first];
+        vtx.color_index = packed_vertices.color_indices[v];
+        const auto& proto_vtx = packed_vertices.vertices[grp.start_vert + (v - i)];
+        __m128 transformed = mat3;
+        transformed = _mm_add_ps(transformed, _mm_mul_ps(_mm_set1_ps(proto_vtx.x), mat0));
+        transformed = _mm_add_ps(transformed, _mm_mul_ps(_mm_set1_ps(proto_vtx.y), mat1));
+        transformed = _mm_add_ps(transformed, _mm_mul_ps(_mm_set1_ps(proto_vtx.z), mat2));
+        _mm_storeu_ps(&vtx.x, transformed);
+        vtx.s = proto_vtx.s;
+        vtx.t = proto_vtx.t;
+        vtx.nor =
+            grp.has_normals ? unpack_tie_normal(nmat, proto_vtx.nx, proto_vtx.ny, proto_vtx.nz) : 0;
+        vtx.r = proto_vtx.r;
+        vtx.g = proto_vtx.g;
+        vtx.b = proto_vtx.b;
+        vtx.a = proto_vtx.a;
+      }
+    }
+    i += count;
+    if (i >= end) {
+      break;
+    }
+  }
+}
+
 void ShrubTree::unpack() {
   unpacked.vertices.resize(packed_vertices.total_vertex_count);
   size_t i = 0;
@@ -340,6 +420,32 @@ void ShrubTree::unpack() {
     }
   }
   ASSERT(i == unpacked.vertices.size());
+}
+
+void ShrubTree::unpack_range(u32 first, u32 end, ShrubGpuVertex* out) const {
+  u32 i = 0;  // the unpacked index of the group's first vertex
+  for (const auto& grp : packed_vertices.instance_groups) {
+    const u32 count = grp.end_vert - grp.start_vert;
+    if (i + count > first && i < end) {
+      const auto& mat = packed_vertices.matrices[grp.matrix_idx];
+      for (u32 v = std::max(i, first); v < std::min(i + count, end); v++) {
+        auto& vtx = out[v - first];
+        vtx.color_index = grp.color_index;
+        const auto& proto_vtx = packed_vertices.vertices[grp.start_vert + (v - i)];
+        auto temp = mat[0] * proto_vtx.x + mat[1] * proto_vtx.y + mat[2] * proto_vtx.z + mat[3];
+        vtx.x = temp.x();
+        vtx.y = temp.y();
+        vtx.z = temp.z();
+        vtx.s = proto_vtx.s;
+        vtx.t = proto_vtx.t;
+        memcpy(vtx.rgba_base, proto_vtx.rgba, 3);
+      }
+    }
+    i += count;
+    if (i >= end) {
+      break;
+    }
+  }
 }
 
 void TfragTree::unpack() {
@@ -620,9 +726,11 @@ void Level::serialize(Serializer& ser) {
     if (ser.is_loading() && load_tfrag_geo >= 0 && geom != load_tfrag_geo) {
       size_t n = tfrag_trees[geom].size();
       tfrag_trees[geom].clear();
+      ser.set_skipping(true);
       for (size_t i = 0; i < n; i++) {
         TfragTree().serialize(ser);
       }
+      ser.set_skipping(false);
       continue;
     }
 #endif
@@ -641,9 +749,11 @@ void Level::serialize(Serializer& ser) {
     if (ser.is_loading() && load_tie_geo >= 0 && geom != load_tie_geo) {
       size_t n = tie_trees[geom].size();
       tie_trees[geom].clear();
+      ser.set_skipping(true);
       for (size_t i = 0; i < n; i++) {
         TieTree().serialize(ser);
       }
+      ser.set_skipping(false);
       continue;
     }
 #endif
@@ -665,7 +775,9 @@ void Level::serialize(Serializer& ser) {
 
 #ifdef __vita__
   if (ser.is_loading() && !load_collision) {
+    ser.set_skipping(true);
     CollisionMesh().serialize(ser);
+    ser.set_skipping(false);
   } else {
     collision.serialize(ser);
   }
