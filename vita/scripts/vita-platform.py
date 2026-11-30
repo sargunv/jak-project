@@ -15,10 +15,15 @@ frames a second (--headless-fps 60, so the title's intro plays at its speed), ea
 --audio-dump (the mixer's output as a WAV, and the sounds it starts), for --seconds from boot, and
 compares them with audio-compare.py, aligned on the title's music.
 input: starts play at training-start, holds the left stick forward through the command channel's
-`pad`, and checks that Jak moved (`pos`) and that he jumps with x.
+`pad`, and checks that Jak moved (`pos`) and that he jumps with x. Then the Vita's controls'
+mapping to the PS2 pad: `ctrl` replaces SceCtrl's sample and the rear touches, and `padread`
+says what the game read (the shoulders as L1 and R1, the touchpad's quarters as L2, R2, L3, R3),
+and the left stick forward through `ctrl` moves Jak too.
 save: starts play at village1-hut, saves to slot 1 (auto-save-command 'save), stops Vita3K,
 checks the PS2 save folder on the memory card, boots again, loads the save from the title
-(auto-save-command 'restore), and checks that the game is back in village1.
+(auto-save-command 'restore), and checks that the game is back in village1. Settings too: the
+first boot must write pc-settings.gc in ux0:data/opengoal/config, the check flips a setting in
+it, and the second boot must load it and write the flipped value back out (write-to-file).
 """
 
 import argparse
@@ -39,6 +44,9 @@ ROOT = vita_session.ROOT
 OUT = ROOT / "out/vita/platform"
 TITLE = r"GAMEPLAY: enter title"
 SAVE_FOLDER = "memcards/Mcd001.ps2/BASCUS-97124AYBABTU!"
+SETTINGS = "config/OpenGOAL/jak1/settings/pc-settings.gc"
+# a pc-settings method (pckernel-h.gc: 9 basic methods, then initialize ... write-to-file)
+WRITE_TO_FILE = 38
 
 
 def set_args(extra: str | None):
@@ -254,8 +262,45 @@ def check_input(args) -> bool:
         print(f"jump: rose {rise:.2f} m, {'in' if jumped else 'no'} target-jump")
         state = s.command("level")
         print(state)
-    ok = moved > 2.0 and rise > 0.5 and jumped
+        mapped = check_mapping(s)
+        time.sleep(1)
+        p3 = pos(s)
+        print(s.command("ctrl - 128 0 for 120"))  # the Vita's left stick forward
+        time.sleep(4)
+        p4 = pos(s)
+        moved_ctrl = (
+            ((p4[0] - p3[0]) ** 2 + (p4[2] - p3[2]) ** 2) ** 0.5 if p3 and p4 else 0.0
+        )
+        print(f"the Vita's stick through the mapping: moved {moved_ctrl:.2f} m")
+        print(s.command("pad off"))
+    ok = moved > 2.0 and rise > 0.5 and jumped and mapped and moved_ctrl > 2.0
     print(("OK" if ok else "FAIL") + f": input, results in {out.relative_to(ROOT)}")
+    return ok
+
+
+# the Vita's controls (command channel `ctrl`) and the PS2 pad the game should read (`padread`)
+MAPPING = [
+    ("ltrigger", "l1 128 128 128 128"),
+    ("rtrigger", "r1 128 128 128 128"),
+    ("cross+square+up", "up+x+square 128 128 128 128"),
+    ("- touch 400 200", "l2 128 128 128 128"),
+    ("- touch 1500 200", "r2 128 128 128 128"),
+    ("- touch 400 800", "l3 128 128 128 128"),
+    ("- touch 1500 800", "r3 128 128 128 128"),
+    ("- 10 20 30 40", "- 10 20 30 40"),
+]
+
+
+def check_mapping(s: vita_session.Session) -> bool:
+    ok = True
+    for controls, want in MAPPING:
+        s.command(f"ctrl {controls}")
+        got = s.command("padread").removeprefix("ok padread ")
+        good = got == want
+        ok &= good
+        print(f"  ctrl {controls}: read {got}" + ("" if good else f", want {want}"))
+    print(s.command("pad off"))
+    print(f"mapping: {'OK' if ok else 'FAIL'}")
     return ok
 
 
@@ -268,14 +313,43 @@ def folder_files(folder: pathlib.Path) -> dict:
     }
 
 
+def settings_lines(out: pathlib.Path) -> list[str]:
+    """jak1.log's lines about pc-settings.gc, from a session's results."""
+    lines = []
+    for f in out.rglob("jak1.log"):
+        lines += [
+            ln.strip()
+            for ln in f.read_text(errors="replace").splitlines()
+            if "PC Settings found" in ln
+            or "PC Settings not found" in ln
+            or "pc settings file write" in ln
+        ]
+    return lines
+
+
+def flip_setting(settings: pathlib.Path) -> tuple[str, str]:
+    """Flips (hinttitles? ...) in pc-settings.gc, and returns the setting and its new value."""
+    text = settings.read_text()
+    m = re.search(r"\(hinttitles\? (#t|#f)\)", text)
+    if not m:
+        sys.exit(f"error: no hinttitles? in {settings}")
+    value = "#f" if m.group(1) == "#t" else "#t"
+    settings.write_text(text[: m.start()] + f"(hinttitles? {value})" + text[m.end() :])
+    return "hinttitles?", value
+
+
 def check_save(args) -> bool:
     out = OUT / "save"
     shutil.rmtree(out, ignore_errors=True)
     set_args(None)
     data = vita_session.data_dir()
     folder = data / SAVE_FOLDER
+    settings = data / SETTINGS
     if args.fresh_card:
         shutil.rmtree(data / "memcards", ignore_errors=True)
+        shutil.rmtree(data / "config", ignore_errors=True)
+    # settings written under a project folder put in front of ux0: (FileUtil's get_file_path)
+    shutil.rmtree(data / "ux0:data", ignore_errors=True)
     before = folder_files(folder)
     with vita_session.Session(out / "first", timeout=600) as s:
         level = play_at(s, "village1-hut", "village1")
@@ -300,6 +374,12 @@ def check_save(args) -> bool:
     if not any(n.startswith("bank") for n in changed):
         print("FAIL: no bank file written")
         return False
+    print("settings, first boot:", settings_lines(out / "first"))
+    if not settings.exists() or (data / "ux0:data").exists():
+        print(f"FAIL: no {SETTINGS} (or one under ux0:data/opengoal/ux0:data)")
+        return False
+    flipped = flip_setting(settings)
+    print(f"settings: {flipped[0]} set to {flipped[1]} in {SETTINGS}")
     with vita_session.Session(out / "second", timeout=600) as s:
         if not s.wait_log(TITLE, 180):
             print("FAIL: no title after the restart")
@@ -314,11 +394,23 @@ def check_save(args) -> bool:
             "level", r"symbol village1 target-state #x[0-9a-f]+ symbol target-", 180
         )
         print(f"{s.elapsed():.0f} s: {result}")
+        copy = "out/pc-settings-check.gc"
+        (data / copy).unlink(missing_ok=True)
+        wrote = s.command(f'method *pc-settings* {WRITE_TO_FILE} "ux0:data/opengoal/{copy}"')
+        print(f"settings, written back: {wrote}")
         log = s.log()
+    print("settings, second boot:", settings_lines(out / "second"))
+    written = (data / copy).read_text() if (data / copy).exists() else ""
+    settings_ok = (
+        "Settings found at" in log
+        and "could not be loaded" not in log
+        and f"({flipped[0]} {flipped[1]})" in written
+    )
+    print(("OK" if settings_ok else "FAIL") + ": settings kept across the restart")
     errors = re.findall(r".*auto-save.*error.*|.*\[MC\].*", log)
     for e in errors[:5]:
         print(f"jak1.log: {e}")
-    ok = "village1" in result and "target-" in result
+    ok = "village1" in result and "target-" in result and settings_ok
     print(("OK" if ok else "FAIL") + f": save, results in {out.relative_to(ROOT)}")
     return ok
 

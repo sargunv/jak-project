@@ -22,6 +22,11 @@
  *                                    128 centered, y 0 up) on pad 0 for n pad reads (one a
  *                                    frame; without "for", until "pad off"), over the controls
  *   pad off                          back to the Vita's controls
+ *   ctrl <buttons> [lx ly [rx ry]] [touch x y]... [for <n>]
+ *                                    replace the Vita's controls instead, before their mapping to
+ *                                    the PS2 pad: SceCtrl buttons ("cross+ltrigger", "-", or
+ *                                    #x bits), sticks, and rear touchpad touches (panel coordinates)
+ *   padread                          pad 0 as the game last read it (PS2 buttons and sticks)
  *   pos                              the player's position (meters) and state
  *   track <n>                        record the player's height and states for n frames
  *   tracked                          what track recorded: frames, lowest and highest y, states
@@ -38,6 +43,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -407,6 +413,55 @@ std::string run(const std::string& line) {
     }
     vita_input::inject(buttons, sticks[0], sticks[1], sticks[2], sticks[3], frames);
     return "ok pad " + vita_input::describe();
+  }
+  if (cmd == "ctrl" && words.size() >= 2) {
+    static const char* names[16] = {"select",   "l3",       "r3",     "start",  "up",    "right",
+                                    "down",     "left",     "ltrigger", "rtrigger", "l1",  "r1",
+                                    "triangle", "circle",   "cross",  "square"};
+    vita_input::Controls c;
+    c.buttons = 0;
+    if (words[1].rfind("#x", 0) == 0) {
+      c.buttons = (u32)std::stoul(words[1].substr(2), nullptr, 16);
+    } else if (words[1] != "-") {
+      size_t pos = 0;
+      while (pos <= words[1].size()) {
+        size_t end = std::min(words[1].find('+', pos), words[1].size());
+        auto name = words[1].substr(pos, end - pos);
+        auto it = std::find(std::begin(names), std::end(names), name);
+        if (it == std::end(names)) {
+          return "error unknown button " + name;
+        }
+        c.buttons |= 1u << (it - std::begin(names));
+        pos = end + 1;
+      }
+    }
+    int frames = -1;
+    std::vector<int> sticks;
+    for (size_t i = 2; i < words.size(); i++) {
+      if (words[i] == "for" && i + 1 < words.size()) {
+        frames = std::stoi(words[++i]);
+      } else if (words[i] == "touch" && i + 2 < words.size()) {
+        c.touches.push_back({std::stoi(words[i + 1]), std::stoi(words[i + 2])});
+        i += 2;
+      } else {
+        sticks.push_back(std::stoi(words[i]));
+      }
+    }
+    if (sticks.size() != 0 && sticks.size() != 2 && sticks.size() != 4) {
+      return "error ctrl takes 0, 2 or 4 stick values";
+    }
+    while (sticks.size() < 4) {
+      sticks.push_back(128);
+    }
+    c.lx = sticks[0];
+    c.ly = sticks[1];
+    c.rx = sticks[2];
+    c.ry = sticks[3];
+    vita_input::inject_controls(c, frames);
+    return "ok ctrl " + vita_input::describe();
+  }
+  if (cmd == "padread") {
+    return "ok padread " + vita_input::last_read();
   }
   if (cmd == "levels") {
     u32 lg = sym_value(symbol("*level*").offset);

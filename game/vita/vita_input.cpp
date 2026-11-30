@@ -9,6 +9,9 @@
  * half, L3 and R3 on the lower half, left and right. Sticks map directly (0-255, 128 centered, y 0
  * up, as the PS2's); the game applies its own dead zone. No pressure (the game asks for none).
  *
+ * The command channel's `ctrl` replaces the SceCtrl sample and the rear touches that go through
+ * this mapping (checks of the mapping itself); its `pad` replaces the PS2 pad after it.
+ *
  * This reads SceCtrl directly instead of through SDL3's Vita gamepad, because SDL's gamepads live
  * in the input manager, which belongs to the display, and the runtime has none yet. With a display,
  * the input manager reads the pad and only injected input comes from here.
@@ -45,6 +48,12 @@ struct Injected {
 
 std::mutex g_mutex;
 Injected g_injected;
+// a SceCtrl sample (buttons and sticks) and rear touches that replace what the Vita reads
+Controls g_controls;
+bool g_controls_on = false;
+int g_controls_frames = -1;
+// pad 0 as the game last read it
+Injected g_last_read;
 bool g_init = false;
 SceTouchPanelInfo g_back{};
 
@@ -63,31 +72,51 @@ void init() {
            g_back.minAaX, g_back.minAaY, g_back.maxAaX, g_back.maxAaY);
 }
 
-u16 rear_touch_buttons() {
+//! What the Vita's controls read now.
+bool sample(Controls* c) {
+  SceCtrlData ctrl{};
+  if (sceCtrlPeekBufferPositive(0, &ctrl, 1) < 0) {
+    return false;
+  }
+  c->buttons = ctrl.buttons;
+  c->lx = ctrl.lx;
+  c->ly = ctrl.ly;
+  c->rx = ctrl.rx;
+  c->ry = ctrl.ry;
+  c->touches.clear();
   SceTouchData touch{};
-  if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &touch, 1) < 1) {
-    return 0;
+  if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &touch, 1) >= 1) {
+    for (u32 i = 0; i < touch.reportNum && i < SCE_TOUCH_MAX_REPORT; i++) {
+      c->touches.push_back({touch.report[i].x, touch.report[i].y});
+    }
   }
-  u16 out = 0;
-  const int mid_x = (g_back.minAaX + g_back.maxAaX) / 2;
-  const int mid_y = (g_back.minAaY + g_back.maxAaY) / 2;
-  for (u32 i = 0; i < touch.reportNum && i < SCE_TOUCH_MAX_REPORT; i++) {
-    const bool left = touch.report[i].x < mid_x;
-    const bool upper = touch.report[i].y < mid_y;
-    out |= upper ? (left ? kL2 : kR2) : (left ? kL3 : kR3);
-  }
-  return out;
+  return true;
 }
 
 void read_controls(CPadInfo* cpad) {
   if (!g_init) {
     init();
   }
-  SceCtrlData ctrl{};
-  if (sceCtrlPeekBufferPositive(0, &ctrl, 1) < 0) {
+  Controls c;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_controls_on) {
+      c = g_controls;
+      if (g_controls_frames > 0 && --g_controls_frames == 0) {
+        g_controls_on = false;
+      }
+    }
+  }
+  if (c.buttons == ~0u && !sample(&c)) {
     return;
   }
-  u32 b = ctrl.buttons;
+  map_controls(c, cpad);
+}
+
+}  // namespace
+
+void map_controls(const Controls& c, CPadInfo* cpad) {
+  const u32 b = c.buttons;
   u16 out = (u16)(b & 0xf0ff);  // select, L3, R3, start, d-pad, triangle, circle, cross, square
   if (b & (SCE_CTRL_LTRIGGER | SCE_CTRL_L1)) {
     out |= kL1;
@@ -95,23 +124,32 @@ void read_controls(CPadInfo* cpad) {
   if (b & (SCE_CTRL_RTRIGGER | SCE_CTRL_R1)) {
     out |= kR1;
   }
-  out |= rear_touch_buttons();
+  const int mid_x = (g_back.minAaX + g_back.maxAaX) / 2;
+  const int mid_y = (g_back.minAaY + g_back.maxAaY) / 2;
+  for (const auto& [x, y] : c.touches) {
+    const bool left = x < mid_x;
+    const bool upper = y < mid_y;
+    out |= upper ? (left ? kL2 : kR2) : (left ? kL3 : kR3);
+  }
   cpad->button0 = out;
-  cpad->leftx = ctrl.lx;
-  cpad->lefty = ctrl.ly;
-  cpad->rightx = ctrl.rx;
-  cpad->righty = ctrl.ry;
+  cpad->leftx = c.lx;
+  cpad->lefty = c.ly;
+  cpad->rightx = c.rx;
+  cpad->righty = c.ry;
   memset(cpad->abutton, 0, sizeof(cpad->abutton));
 }
 
-}  // namespace
 
 void read_pad(int port, CPadInfo* cpad, bool have_display) {
   if (port == 0 && !have_display) {
     read_controls(cpad);
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (port != 0 || !g_injected.on) {
+  if (port != 0) {
+    return;
+  }
+  if (!g_injected.on) {
+    g_last_read = {true, cpad->button0, cpad->leftx, cpad->lefty, cpad->rightx, cpad->righty, 0};
     return;
   }
   cpad->button0 = g_injected.buttons;
@@ -120,9 +158,17 @@ void read_pad(int port, CPadInfo* cpad, bool have_display) {
   cpad->rightx = g_injected.rx;
   cpad->righty = g_injected.ry;
   memset(cpad->abutton, 0, sizeof(cpad->abutton));
+  g_last_read = {true, cpad->button0, cpad->leftx, cpad->lefty, cpad->rightx, cpad->righty, 0};
   if (g_injected.frames > 0 && --g_injected.frames == 0) {
     g_injected = Injected();
   }
+}
+
+void inject_controls(const Controls& c, int frames) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_controls = c;
+  g_controls_on = frames != 0;
+  g_controls_frames = frames;
 }
 
 void inject(u16 buttons, u8 lx, u8 ly, u8 rx, u8 ry, int frames) {
@@ -139,6 +185,28 @@ void inject(u16 buttons, u8 lx, u8 ly, u8 rx, u8 ry, int frames) {
 void release() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_injected = Injected();
+  g_controls_on = false;
+}
+
+namespace {
+std::string button_names(u16 buttons) {
+  std::string names;
+  for (int i = 0; i < 16; i++) {
+    if (buttons & (1 << i)) {
+      names += (names.empty() ? "" : "+") + std::string(kButtonNames[i]);
+    }
+  }
+  return names.empty() ? "-" : names;
+}
+}  // namespace
+
+std::string last_read() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_last_read.on) {
+    return "none";
+  }
+  return fmt::format("{} {} {} {} {}", button_names(g_last_read.buttons), g_last_read.lx,
+                     g_last_read.ly, g_last_read.rx, g_last_read.ry);
 }
 
 bool parse_buttons(const std::string& text, u16* buttons) {
@@ -170,16 +238,15 @@ bool parse_buttons(const std::string& text, u16* buttons) {
 
 std::string describe() {
   std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_controls_on) {
+    return fmt::format("controls #x{:x} {} {} {} {} touches {} frames {}", g_controls.buttons,
+                       g_controls.lx, g_controls.ly, g_controls.rx, g_controls.ry,
+                       g_controls.touches.size(), g_controls_frames);
+  }
   if (!g_injected.on) {
     return "off";
   }
-  std::string names;
-  for (int i = 0; i < 16; i++) {
-    if (g_injected.buttons & (1 << i)) {
-      names += (names.empty() ? "" : "+") + std::string(kButtonNames[i]);
-    }
-  }
-  return fmt::format("{} {} {} {} {} frames {}", names.empty() ? "-" : names, g_injected.lx,
+  return fmt::format("{} {} {} {} {} frames {}", button_names(g_injected.buttons), g_injected.lx,
                      g_injected.ly, g_injected.rx, g_injected.ry, g_injected.frames);
 }
 
