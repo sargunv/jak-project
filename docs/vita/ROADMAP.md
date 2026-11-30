@@ -160,7 +160,13 @@ come after Jak 1.
     path), and `vita:play --start training-start`, where Sandover's arrival
     cutscene stalls without the intro's state ("loader stall on art
     sage-intro-sequence-d1"; closing the intro's tasks should fix it).
-13. `vita:replay-check` works again (it stopped at the jump since GOAL memory
+13. `vita-elf-create` failed once on a runtime build ("Cannot allocate 4580
+    bytes for SCE data at end of segment 0; segment 1 overlaps"): the linker
+    script starts the data segment at the next 64 KB, and when `.text` ends
+    within 4.5 KB of it there's no room for the module info. It depends on the
+    code size, so any change can hit it; a linker script with a gap would fix
+    it.
+14. `vita:replay-check` works again (it stopped at the jump since GOAL memory
     shrank to 64 MB; fixed) and matches at training-start, misty-start and
     village1-hut. Not rerun since the merges: `vita:frame`. Also: 24 to 62
     `sp-launch-particles ... queue is full` messages in each `vita:play` run,
