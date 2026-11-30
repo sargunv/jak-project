@@ -188,11 +188,13 @@ void extract_pats(CollideListItem& item) {
 std::string debug_dump_to_obj(const std::vector<CollideListItem>& list) {
   std::vector<math::Vector4f> verts;
   std::vector<math::Vector<u32, 3>> faces;
+  std::vector<u32> pats;
 
   for (auto& item : list) {
     u32 f_off = verts.size() + 1;
     for (auto& f : item.unpacked.faces) {
       faces.emplace_back(f.verts[0] + f_off, f.verts[1] + f_off, f.verts[2] + f_off);
+      pats.push_back(f.pat);
     }
     for (u32 t = 0; t < item.unpacked.vu0_buffer.size(); t++) {
       verts.push_back(item.unpacked.vu0_buffer[t] / 4096);
@@ -204,7 +206,14 @@ std::string debug_dump_to_obj(const std::vector<CollideListItem>& list) {
     result += fmt::format("v {} {} {}\n", vert.x(), vert.y(), vert.z());
   }
 
-  for (auto& face : faces) {
+  // each run of faces with the same surface (pat-surface: material, event...) is a group
+  u32 group = ~0u;
+  for (size_t i = 0; i < faces.size(); i++) {
+    auto& face = faces[i];
+    if (pats[i] != group) {
+      group = pats[i];
+      result += fmt::format("g pat_{:x}\n", group);
+    }
     result += fmt::format("f {}/{} {}/{} {}/{}\n", face.x(), face.x(), face.y(), face.y(), face.z(),
                           face.z());
   }
@@ -413,6 +422,7 @@ void handle_collide_fragment(const TypedRef& collide_fragment,
 std::string debug_dump_to_obj(const std::vector<tfrag3::CollisionMesh::Vertex>& verts_in) {
   std::vector<math::Vector4f> verts;
   std::vector<math::Vector<u32, 3>> faces;
+  std::vector<u32> pats;
 
   for (auto& v : verts_in) {
     verts.emplace_back(v.x / 4096.0, v.y / 4096.0, v.z / 4096.0, 1.0);
@@ -421,6 +431,7 @@ std::string debug_dump_to_obj(const std::vector<tfrag3::CollisionMesh::Vertex>& 
     if (v_len % 3 == 0) {
       // add face from last 3 vertices
       faces.emplace_back(v_len - 2, v_len - 1, v_len);
+      pats.push_back(v.pat);
     }
   }
 
@@ -429,7 +440,14 @@ std::string debug_dump_to_obj(const std::vector<tfrag3::CollisionMesh::Vertex>& 
     result += fmt::format("v {} {} {}\n", vert.x(), vert.y(), vert.z());
   }
 
-  for (auto& face : faces) {
+  // each run of faces with the same surface (pat-surface: material, event...) is a group
+  u32 group = ~0u;
+  for (size_t i = 0; i < faces.size(); i++) {
+    auto& face = faces[i];
+    if (pats[i] != group) {
+      group = pats[i];
+      result += fmt::format("g pat_{:x}\n", group);
+    }
     result += fmt::format("f {}/{} {}/{} {}/{}\n", face.x(), face.x(), face.y(), face.y(), face.z(),
                           face.z());
   }
