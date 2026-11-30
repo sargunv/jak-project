@@ -32,6 +32,10 @@
  *   tracked                          what track recorded: frames, lowest and highest y, states
  *   frames                           kernel dispatches (game frames) since boot
  *   levels                           each level slot's name, status, display? and all-visible?
+ *   where <process name>             the first process of that name or type ("name*": a name
+ *                                    starting with it): its type, position (meters, for a
+ *                                    process-drawable) and state
+ *   cells                            power cells and precursor orbs collected
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -227,6 +231,37 @@ void process_tree(u32 node, int depth, std::string* out) {
       break;
     }
   }
+}
+
+//! The first process named `name` under node (with a trailing '*', whose name starts with the
+//! rest), 0 if none.
+u32 find_process(u32 node, const std::string& name, int depth = 0) {
+  auto deref = [](u32 p) { return p && p != (u32)s7.offset ? *(u32*)host(p) : 0u; };
+  const bool prefix = !name.empty() && name.back() == '*';
+  const std::string want = prefix ? name.substr(0, name.size() - 1) : name;
+  for (int n = 0; node && n < 100000; n++) {
+    u32 str = *(u32*)host(node + 4 - 4);  // name
+    if (type_name(str) == "string") {
+      std::string have((const char*)host(str + 4));
+      if (prefix ? have.rfind(want, 0) == 0 : have == want) {
+        return node;
+      }
+    }
+    if (!prefix && type_name(node) == want) {  // or a process of that type
+      return node;
+    }
+    u32 child = deref(*(u32*)host(node + 20 - 4));
+    if (child && depth < 64) {
+      if (u32 found = find_process(child, name, depth + 1)) {
+        return found;
+      }
+    }
+    node = deref(*(u32*)host(node + 16 - 4));
+    if (node == (u32)s7.offset) {
+      break;
+    }
+  }
+  return 0;
 }
 
 //! The player's position in meters and the name of its state, false without a player.
@@ -492,6 +527,35 @@ std::string run(const std::string& line) {
     }
     return fmt::format("ok pos {:.3f} {:.3f} {:.3f} target-state {}", trans[0], trans[1], trans[2],
                        state);
+  }
+  if (cmd == "where" && words.size() == 2) {
+    u32 proc = find_process(sym_value(symbol("*active-pool*").offset), words[1]);
+    if (!proc) {
+      return "error no process " + words[1];
+    }
+    std::string out = fmt::format("ok where {} {}", describe(*(u32*)host(proc + 4 - 4)),
+                                  type_name(proc));
+    u32 root = *(u32*)host(proc + 112 - 4);  // a process-drawable's root (trsqv)
+    std::string rt = type_name(root);
+    if (rt == "trsqv" || rt.find("collide-shape") == 0 || rt == "trsq" || rt == "trs") {
+      const float* trans = (const float*)host(root + 16 - 4);
+      out += fmt::format(" pos {:.3f} {:.3f} {:.3f}", trans[0] / 4096.f, trans[1] / 4096.f,
+                         trans[2] / 4096.f);
+    }
+    u32 st = *(u32*)host(proc + 56 - 4);
+    if (st && st != (u32)s7.offset) {
+      out += " state " + describe(*(u32*)host(st + 4 - 4));
+    }
+    return out;
+  }
+  if (cmd == "cells") {
+    u32 gi = sym_value(symbol("*game-info*").offset);
+    if (type_name(gi) != "game-info") {
+      return "error the game isn't up";
+    }
+    // game-info's fuel and money (floats at 96 and 20)
+    return fmt::format("ok cells {:.0f} orbs {:.0f}", *(float*)host(gi - 4 + 96),
+                       *(float*)host(gi - 4 + 20));
   }
   if (cmd == "track" && words.size() == 2) {
     g_track = Track();

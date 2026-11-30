@@ -3,7 +3,7 @@
 #
 #   vita3k-run.sh <vpk> [--out DIR] [--timeout SECONDS] [--log UX0_PATH]...
 #                       [--screenshot-at SECONDS]... [--screenshot-frames N,N...]
-#                       [--screenshot-when UX0_PATH:TEXT]
+#                       [--screenshot-when UX0_PATH:TEXT] [--screenshot-trigger FILE]
 #                       [--config 'key: value']...
 #
 # Vita3K runs with its SDL frontend, which quits when the app exits. If the app is still running
@@ -16,7 +16,8 @@
 #                        --screenshot-frames'th frames Vita3K presented (not the app's frames)
 #                        or once the app's file UX0_PATH holds TEXT (--screenshot-when, e.g.
 #                        ux0:data/opengoal/replay.log:"frame drawn"), which needs no guess at
-#                        how long the app takes to start
+#                        how long the app takes to start, or each time a script creates FILE
+#                        (--screenshot-trigger; the file is deleted once the shot is taken)
 #   screenshot.png       the last of those
 #
 # Screenshots come from a Vulkan layer (vita/tools/vk-screenshot) that Vita3K loads through the
@@ -48,6 +49,7 @@ shots_at=()
 configs=()
 shot_frames=
 shot_when=
+shot_trigger=
 while (($#)); do
   case $1 in
     --out) out=$2; shift 2 ;;
@@ -56,6 +58,7 @@ while (($#)); do
     --screenshot-at) shots_at+=("$2"); shift 2 ;;
     --screenshot-frames) shot_frames=$2; shift 2 ;;
     --screenshot-when) shot_when=$2; shift 2 ;;
+    --screenshot-trigger) shot_trigger=$2; shift 2 ;;
     --config) configs+=("$2"); shift 2 ;;
     -*) echo "error: unknown option $1" >&2; exit 2 ;;
     *) vpk=$1; shift ;;
@@ -119,6 +122,8 @@ lldb_run() {
 
 shots=$(mktemp -d)
 trigger="$shots/trigger"
+# --screenshot-trigger: the script that creates the file is the layer's trigger
+[[ -n $shot_trigger ]] && trigger=$shot_trigger && rm -f "$trigger"
 echo "Running $title ($vpk) in Vita3K, for at most ${timeout}s"
 # SDL and Vita3K both load "libvulkan", which they find in $vk ahead of Vita3K's own MoltenVK.
 CFFIXED_USER_HOME="$home" \
@@ -198,7 +203,7 @@ wanted=$fired
 [[ -n $shot_frames ]] && wanted=$((wanted + $(tr ',' '\n' <<<"$shot_frames" | grep -c .)))
 if ((wanted)); then
   echo "Screenshots: $saved of $wanted saved${saved:+, the last as $out/screenshot.png}"
-  ((saved == wanted)) || status=1
+  ((saved == wanted)) || { [[ -n $shot_trigger ]] && ((saved >= wanted)); } || status=1
 fi
 
 exit_line=$(grep -m1 'The app exited with code' "$out/vita3k.log" 2>/dev/null || true)

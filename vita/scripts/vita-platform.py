@@ -385,7 +385,9 @@ def check_save(args) -> bool:
             print("FAIL: no title after the restart")
             return False
         print(f"{s.elapsed():.0f} s: {TITLE}")
-        print(f"level at the title: {s.command('level')}")
+        # once the title waits for start: with the display it's still loading and checking the
+        # card for a while after "enter title", and a restore sent then never loaded
+        print("level at the title:", s.wait_command("level", r"target-title-(wait|play)", 180))
         time.sleep(2)
         print(
             "restore:", s.command("call auto-save-command 'restore 0 0 *default-pool*")

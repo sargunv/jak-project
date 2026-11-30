@@ -238,7 +238,7 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-data.py ${usage_dest:+--dest "$usage_dest"} ${usage_args:+--args "$usage_args"}'
 
 [tasks."vita:boot"]
-description = "Boot Jak 1 on the Vita runtime in Vita3K without a display and check that it reaches a level"
+description = "Boot Jak 1 on the Vita runtime in Vita3K (with the display unless args.txt says otherwise) and check that it reaches a level"
 usage = '''
 flag "--timeout <seconds>" default="300" help="How long to let it run"
 flag "--place <point>" help="Also start play at this continue point through the command channel"
@@ -260,6 +260,15 @@ description = "Check the Vita runtime's audio (against the desktop's), input and
 usage = 'arg "<check>" default="all" help="audio, input, save or all"'
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
 run = 'python3 vita/scripts/vita-platform.py "${usage_check}"'
+
+[tasks."vita:play"]
+description = "Play Jak 1 in Vita3K from boot into Sandover with the display and sound, pad input through the command channel, then load the save"
+usage = '''
+flag "--start <point>" help="Start this continue point instead of a new game and the intro"
+flag "--no-restore" help="Don't boot again to load the save"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore)'
 
 [tasks."vita:suite"]
 description = "Start play at every Jak 1 continue point on the Vita runtime in Vita3K and check each level loads"

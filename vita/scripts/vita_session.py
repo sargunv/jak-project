@@ -36,8 +36,17 @@ def data_dir() -> pathlib.Path:
 class Session:
     """Vita3K running the runtime. Use as a context manager: it stops Vita3K on the way out."""
 
-    def __init__(self, out: pathlib.Path, timeout: int = 600, vpk: pathlib.Path = VPK):
+    def __init__(
+        self,
+        out: pathlib.Path,
+        timeout: int = 600,
+        vpk: pathlib.Path = VPK,
+        screenshots: bool = False,
+    ):
+        """screenshots: shot() takes a screenshot of Vita3K's window when asked."""
         self.out = out
+        self.screenshots = screenshots
+        self.trigger = None
         self.timeout = timeout
         self.vpk = vpk.resolve()
         self.data = data_dir()
@@ -64,9 +73,13 @@ class Session:
             "--log",
             "ux0:data/opengoal/log/jak1.log",
         ]
+        if self.screenshots:
+            self.trigger = self.out / "shot-trigger"
+            cmd += ["--screenshot-trigger", str(self.trigger)]
         env = dict(os.environ, OG_VITA3K_STATE=str(state_dir()))
-        # a file, not a pipe: vita3k-run.sh prints the logs, more than a pipe holds
-        self.run_log = open(self.out / "run.txt", "w")
+        # a file, not a pipe: vita3k-run.sh prints the logs, more than a pipe holds. Next to the
+        # output folder, which vita3k-run.sh empties when it starts.
+        self.run_log = open(self.out.parent / f"{self.out.name}-run.txt", "w")
         self.proc = subprocess.Popen(
             cmd, env=env, stdout=self.run_log, stderr=subprocess.STDOUT
         )
@@ -91,6 +104,18 @@ class Session:
         self.proc.wait()
         self.run_log.close()
         self.proc = None
+
+    def shot(self) -> bool:
+        """Asks vita3k-run.sh's layer for a screenshot of the window (screenshot-<n>.png in the
+        output folder once Vita3K stops, n counting from 1); True once the layer took the ask."""
+        if not self.trigger:
+            return False
+        self.trigger.touch()
+        end = time.monotonic() + 10
+        while self.trigger.exists() and time.monotonic() < end and self.alive():
+            time.sleep(0.1)
+        time.sleep(0.3)  # the layer saves it at the next present
+        return not self.trigger.exists()
 
     def log(self) -> str:
         p = self.data / "log/jak1.log"
