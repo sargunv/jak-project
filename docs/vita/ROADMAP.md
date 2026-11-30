@@ -851,8 +851,8 @@ arena, after each upload): title 86 of 87 MB, village1 112 of 128, village1 and
 misty 181 of 192, the intro's village1 200 of 217, beach 190 of 238, training
 176 of 242. In the clean run the heap peaked at 212 of 237 MB and the phases'
 sound was -28 to -42 dBFS; 24 to 62 `sp-launch-particles ... queue is full`
-messages per run from the game's particle code (not compared with the desktop
-yet).
+messages per run from the game's particle code (the desktop's goalc build prints
+104 over jak-vita's recorded play from boot: the game's own).
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
