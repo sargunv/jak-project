@@ -40,6 +40,7 @@ class Loader {
   bool upload_textures(Timer& timer, LevelData& data, TexturePool& texture_pool);
 
   const std::string* get_most_unloadable_level();
+  void unload_tfrag3_level(std::string name, TexturePool& texture_pool);
   void unload_level_data(const std::string& name, LevelData& lev, TexturePool& tex_pool);
   void do_reload(TexturePool& tex_pool);
   void do_reload_common(TexturePool& tex_pool);
@@ -76,4 +77,8 @@ class Loader {
 
   fs::path m_base_path;
   int m_max_levels = 0;
+#ifdef __vita__
+  // no new level loads until the levels the game no longer wants are gone (Loader.cpp)
+  std::atomic<bool> m_vita_hold_loads{false};
+#endif
 };

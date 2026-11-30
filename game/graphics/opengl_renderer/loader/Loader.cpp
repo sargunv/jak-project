@@ -111,6 +111,16 @@ void Loader::set_want_levels(const std::vector<std::string>& levels) {
     return;
   }
 
+#ifdef __vita__
+  // The Vita has room for two levels' data (beside the renderer's own): a level the game no longer
+  // wants is unloaded, and its buffers and textures deleted, before the next one loads. Otherwise
+  // a third level's load ran out of memory (Sandover's levels and firecanyon at firecanyon-end).
+  // (update() decides, on the render thread, which owns the loaded levels and the garbage)
+  if (m_vita_hold_loads) {
+    return;
+  }
+#endif
+
   // loader isn't busy, try to load one of the requested levels.
   for (auto& lev : levels) {
     auto it = m_loaded_tfrag3_levels.find(lev);
@@ -471,6 +481,28 @@ void Loader::update_blocking(TexturePool& tex_pool) {
     }
 
     if (missing_levels) {
+#ifdef __vita__
+      // (blackout, nothing drawn: the levels the game doesn't want go now, so the others fit)
+      std::vector<std::string> unwanted;
+      for (auto& [name, lev] : m_loaded_tfrag3_levels) {
+        if (std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
+            m_desired_levels.end()) {
+          unwanted.push_back(name);
+        }
+      }
+      for (auto& name : unwanted) {
+        unload_tfrag3_level(name, tex_pool);
+      }
+      for (auto buf : m_garbage_buffers) {
+        glDeleteBuffers(1, &buf);
+      }
+      m_garbage_buffers.clear();
+      for (auto tex : m_garbage_textures) {
+        glDeleteTextures(1, &tex);
+      }
+      m_garbage_textures.clear();
+      m_vita_hold_loads = false;
+#endif
       set_want_levels(m_desired_levels);
     }
   }
@@ -483,6 +515,19 @@ void Loader::update_blocking(TexturePool& tex_pool) {
 }
 
 const std::string* Loader::get_most_unloadable_level() {
+#ifdef __vita__
+  // (set_want_levels: on the Vita, a level the game no longer wants goes first, once it hasn't
+  // been drawn for a few frames, however many levels are loaded)
+  for (auto& [name, lev] : m_loaded_tfrag3_levels) {
+    if (lev->frames_since_last_used > 10 &&
+        std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
+            m_desired_levels.end()) {
+      return &name;
+    }
+  }
+  // (levels the game wants stay, or they would be loaded again)
+  return nullptr;
+#else
   for (auto& [name, lev] : m_loaded_tfrag3_levels) {
     if (lev->frames_since_last_used > 180 &&
         std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
@@ -497,6 +542,73 @@ const std::string* Loader::get_most_unloadable_level() {
     }
   }
   return nullptr;
+#endif
+}
+
+/*!
+ * Drop a loaded level: its textures leave the pool, and its GL buffers and textures are deleted a
+ * few at a time by update().
+ */
+void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
+  auto& lev = m_loaded_tfrag3_levels.at(name);
+  std::unique_lock<std::mutex> lk(texture_pool.mutex());
+  fmt::print("------------------------- PC unloading {}\n", name);
+#ifdef __vita__
+  lg::info("[vita] unloading level {}", name);
+#endif
+  for (size_t i = 0; i < lev->level->textures.size(); i++) {
+    auto& tex = lev->level->textures[i];
+    if (tex.load_to_pool) {
+      texture_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id),
+                                  lev->textures.at(i));
+    }
+  }
+  lk.unlock();
+  for (auto tex : lev->textures) {
+    if (EXTRA_TEX_DEBUG) {
+      for (auto& slot : texture_pool.all_textures()) {
+        if (slot.source) {
+          ASSERT(slot.gpu_texture != tex);
+        } else {
+          ASSERT(slot.gpu_texture != tex);
+        }
+      }
+    }
+    m_garbage_textures.push_back(tex);
+  }
+
+  for (auto& tie_geo : lev->tie_data) {
+    for (auto& tie_tree : tie_geo) {
+      m_garbage_buffers.push_back(tie_tree.vertex_buffer);
+      if (tie_tree.has_wind) {
+        m_garbage_buffers.push_back(tie_tree.wind_indices);
+      }
+      m_garbage_buffers.push_back(tie_tree.index_buffer);
+    }
+  }
+
+  for (auto& tfrag_geo : lev->tfrag_vertex_data) {
+    for (auto& tfrag_buff : tfrag_geo) {
+      m_garbage_buffers.push_back(tfrag_buff);
+    }
+  }
+
+  m_garbage_buffers.push_back(lev->hfrag_indices);
+  m_garbage_buffers.push_back(lev->hfrag_indices);
+
+  m_garbage_buffers.push_back(lev->collide_vertices);
+  m_garbage_buffers.push_back(lev->merc_vertices);
+  m_garbage_buffers.push_back(lev->merc_indices);
+
+  for (auto& model : lev->level->merc_data.models) {
+    auto& mercs = m_all_merc_models.at(model.name);
+    MercRef ref{&model, lev->load_id};
+    auto it = std::find(mercs.begin(), mercs.end(), ref);
+    ASSERT_MSG(it != mercs.end(), fmt::format("missing merc: {}\n", model.name));
+    mercs.erase(it);
+  }
+
+  m_loaded_tfrag3_levels.erase(name);
 }
 
 void Loader::update(TexturePool& texture_pool) {
@@ -605,65 +717,14 @@ void Loader::update(TexturePool& texture_pool) {
     auto evt = scoped_prof("gpu-unload");
     // try to remove levels.
     Timer unload_timer;
+#ifdef __vita__
+    if (!m_loaded_tfrag3_levels.empty()) {
+#else
     if ((int)m_loaded_tfrag3_levels.size() >= m_max_levels) {
+#endif
       auto to_unload = get_most_unloadable_level();
       if (to_unload) {
-        auto& lev = m_loaded_tfrag3_levels.at(*to_unload);
-        std::unique_lock<std::mutex> lk(texture_pool.mutex());
-        fmt::print("------------------------- PC unloading {}\n", *to_unload);
-        for (size_t i = 0; i < lev->level->textures.size(); i++) {
-          auto& tex = lev->level->textures[i];
-          if (tex.load_to_pool) {
-            texture_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id),
-                                        lev->textures.at(i));
-          }
-        }
-        lk.unlock();
-        for (auto tex : lev->textures) {
-          if (EXTRA_TEX_DEBUG) {
-            for (auto& slot : texture_pool.all_textures()) {
-              if (slot.source) {
-                ASSERT(slot.gpu_texture != tex);
-              } else {
-                ASSERT(slot.gpu_texture != tex);
-              }
-            }
-          }
-          m_garbage_textures.push_back(tex);
-        }
-
-        for (auto& tie_geo : lev->tie_data) {
-          for (auto& tie_tree : tie_geo) {
-            m_garbage_buffers.push_back(tie_tree.vertex_buffer);
-            if (tie_tree.has_wind) {
-              m_garbage_buffers.push_back(tie_tree.wind_indices);
-            }
-            m_garbage_buffers.push_back(tie_tree.index_buffer);
-          }
-        }
-
-        for (auto& tfrag_geo : lev->tfrag_vertex_data) {
-          for (auto& tfrag_buff : tfrag_geo) {
-            m_garbage_buffers.push_back(tfrag_buff);
-          }
-        }
-
-        m_garbage_buffers.push_back(lev->hfrag_indices);
-        m_garbage_buffers.push_back(lev->hfrag_indices);
-
-        m_garbage_buffers.push_back(lev->collide_vertices);
-        m_garbage_buffers.push_back(lev->merc_vertices);
-        m_garbage_buffers.push_back(lev->merc_indices);
-
-        for (auto& model : lev->level->merc_data.models) {
-          auto& mercs = m_all_merc_models.at(model.name);
-          MercRef ref{&model, lev->load_id};
-          auto it = std::find(mercs.begin(), mercs.end(), ref);
-          ASSERT_MSG(it != mercs.end(), fmt::format("missing merc: {}\n", model.name));
-          mercs.erase(it);
-        }
-
-        m_loaded_tfrag3_levels.erase(*to_unload);
+        unload_tfrag3_level(*to_unload, texture_pool);
       }
     }
 
@@ -686,6 +747,22 @@ void Loader::update(TexturePool& texture_pool) {
       }
     }
   }
+
+#ifdef __vita__
+  {
+    // set_want_levels starts no load while a level the game doesn't want is loaded or a level's
+    // buffers and textures are still to delete
+    std::unique_lock<std::mutex> lk(m_loader_mutex);
+    bool hold = !m_garbage_buffers.empty() || !m_garbage_textures.empty();
+    for (auto& [name, lev] : m_loaded_tfrag3_levels) {
+      if (std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
+          m_desired_levels.end()) {
+        hold = true;
+      }
+    }
+    m_vita_hold_loads = hold;
+  }
+#endif
 
   if (loader_timer.getMs() > 5) {
     fmt::print("Loader::update slow setup: {:.1f}ms\n", loader_timer.getMs());
