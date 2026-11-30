@@ -201,6 +201,14 @@ Jak 1:
     walks it back from its waypoint nearest to him, which works where the route
     passes near the checkpoint (the beach).
 
+13. Vita3K after `vita/port`'s shrub pieces (session 3's walk): the vertex ring
+    fills again at `ogre-start` and `swamp-start` (698 and 858 skipped draws a
+    run; Klaww and a plant missing), though no single kind of renderer fills it
+    alone. Next: count what each kind copies a frame (Vita3K's
+    `bind_vertex_streams`) and lower the shrub segments' batches together, or a
+    smaller span for shrubs. And `snow-start`'s black frame where its own
+    capture draws a rock on the desktop (2 of 2 runs).
+
 ## How the plan changed
 
 - **The intro, not a level, sets the memory budget.** A new game's intro has
@@ -895,6 +903,24 @@ first walk's renderers alone.
 | `finalboss-start`  |   2.5 | 32.47 dB |  1.1% |        43.96 dB |  43.96 |   47 s |
 | `demo-start`       |  84.7 |   7.8 dB | 92.9% |          7.8 dB |    7.8 |   39 s |
 | `title-start`      |   0.2 | 36.29 dB |  0.1% |        37.05 dB |  37.05 |   38 s |
+
+After `vita/port`'s Jak 2 suite and shrub pieces were merged in (session 3),
+same method, the sheet in `out/vita/walk/sheet.png` again: every place drew its
+frame with no OpenGL errors, and the renderers alone matched session 2's within
+0.6 dB at 20 of the 23 places. Three got worse:
+
+| Place         | Renderers alone | Session 2 | What the Vita's frame shows                                    |
+| ------------- | --------------: | --------: | -------------------------------------------------------------- |
+| `ogre-start`  |         24.6 dB |  34.21 dB | Klaww missing again; Vita3K skipped 698 draws (vertex ring)    |
+| `swamp-start` |        29.48 dB |  36.84 dB | a plant on the rocks missing; 858 skipped draws                |
+| `snow-start`  |  11.83, 2.37 dB |  36.48 dB | black in both runs; its capture, drawn on the desktop, is rock |
+
+At `ogre-start`, `shrub` alone and every other kind together each skip no draw,
+so it's the sum: the vertex ring fills again with the shrub trees drawn piece by
+piece (each piece's segments lowered into batches of their own). At `snow-start`
+the Vita's camera at frame 1600 is against a rock (the game with the display
+isn't the same frame as the desktop's, as above), and the Vita drew black where
+the desktop draws that rock (Next, item 13).
 
 What the first walk found, and why:
 
