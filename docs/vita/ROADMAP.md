@@ -37,6 +37,11 @@ come after Jak 1.
   (`mise run vita:boot --place training-start`). All of its GOAL code is native:
   goal2c's C for 518 objects, 10076 functions and their top levels, and the
   kernel's 8 asm functions written for ARMv7. No sound, no picture yet.
+- The renderer builds for the Vita on vitaGL (`replay.vpk`). The desktop game
+  saves frame captures, and `render-replay` draws them identically to the game.
+  In Vita3K, with a `libshacccg.suprx` from a Vita, every shader Jak 1 draws
+  compiles, and a replayed Geyser Rock frame matches the desktop's (PSNR 29.4
+  dB, below). Each kind of renderer alone matches too. Not run on a Vita.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
   the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
@@ -65,7 +70,14 @@ come after Jak 1.
    (README, "Recording play").
 5. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
    costs; replays compared with ARM traces from the desktop.
-6. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+6. Renderer: run `replay.vpk` on a Vita (README's
+   [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
+   More captures (beach, village, a cutscene, the HUD and text), then: the PS2's
+   constant-alpha blends (no `glBlendColor`), etie's normals
+   (`GL_INT_2_10_10_10_REV`, which sce_gxm lacks), 32-bit integer attributes
+   (`FullScreenDraw`), vitaGL's shader cache (it drops uniform blocks), memory
+   (below) and DXT textures.
+7. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
 
 ## How the plan changed
 
@@ -117,6 +129,31 @@ come after Jak 1.
 - **Denormals flush in all float math in Vita3K**, VFP included, not only in
   NEON. Replays compared with the desktop must expect it; the bench's `--fz`
   reproduces it there.
+- **The renderer is checked from frame captures.** A capture holds only what the
+  renderers read (the DMA chain, texture pages, merc's bones: 350 KB), so the
+  Vita draws a desktop frame without the game, and the desktop's `render-replay`
+  gives the reference. Captures in deterministic mode repeat exactly.
+- **Shaders go through vitaGL's own GLSL to Cg translator**, fed GLSL ES 1.00
+  declarations that `vita_glsl.cpp` rewrites from the shared sources. Checked on
+  the desktop with vitaGL's translator and NVIDIA's cgc, and in Vita3K with
+  libshacccg. Integer attributes are read normalized: MoltenVK can't use
+  sce_gxm's unnormalized integer formats as Vita3K translates them.
+- **Restarts and large indices are handled at draw time**, in
+  `vitagl_compat.cpp`, not in the level data: every renderer that uses primitive
+  restart works unchanged. Static index ranges are lowered once and kept; the
+  background's per-frame index lists are lowered each frame, a CPU cost to
+  measure on a Vita (emitting triangle lists directly in
+  `make_index_list_from_vis_string` would remove it).
+- **vitaGL is patched** (`vita/patches/`) to keep framebuffer depth across
+  render target switches. Forcing depth load and store costs memory bandwidth on
+  a Vita; rendering the ocean, sky and eye textures before the main scene would
+  avoid it.
+- **vitaGL is built from source** (same commit as the package) for uniform
+  blocks, `textureSize` and libshacccg's messages. Its shader cache stays off:
+  cached shaders lose their uniform blocks.
+- **32-bit sizes in files.** `Serializer` and the zstd header wrote `size_t`, so
+  the 32-bit Vita misread the desktop's fr3 files. They're 64-bit everywhere
+  now, with unchanged bytes on 64-bit hosts.
 - **Executable memory works in Vita3K** (16 MB), so decision 4's later step,
   code compiled on the host and sent to the Vita, stays possible.
 
@@ -138,7 +175,7 @@ Toolchain:
 - [x] VitaSDK 2026.08 series (gcc 15.2), native arm64 on macOS, and pinned
       packages: vitaGL, vitaShaRK, libmathneon, SceShaccCgExt, taihen, kubridge,
       SDL3 3.4.20, zlib.
-- [x] Vita3K build 4348, isolated from any other Vita3K install.
+- [x] Vita3K build 4477, isolated from any other Vita3K install.
 - [x] Unattended runs: install, run, timeout, app and emulator logs, and
       screenshots through a Vulkan layer.
 - [x] `vita/hello`: vitaGL at 960x544, 60 fps in Vita3K.
@@ -290,6 +327,11 @@ Phase 0 spikes:
       Vita3K (`vita:boot`). Replays and hardware still to do.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
 - [ ] Phase 5: renderer on vitaGL, Geyser Rock first.
+  - [x] Frame captures on the desktop, replayed identically by `render-replay`.
+  - [x] The renderer and a replay app build for the Vita with vitaGL.
+  - [x] Every shader Jak 1 draws compiles with libshacccg (Vita3K).
+  - [x] A replayed Geyser Rock frame in Vita3K matches the desktop's.
+  - [ ] The same on a Vita.
 - [ ] Phase 6: audio and input.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
@@ -311,6 +353,36 @@ build 4348; times from the script, Vita3K's own startup included).
 | Main memory left (extended mode)              | 77 MB after GOAL memory (128) and heap (160) |
 | VPK                                           | 10.7 MB                                      |
 | Building the C for ARMv7 (518 files, -O2 -g)  | about 3.5 min at -j6 on an idle machine      |
+
+### Renderer replay (Geyser Rock, frame 1400)
+
+Method: `mise run vita:replay` (deterministic jump to `training-start`, capture
+of frame 1400). `render-replay` at the game's settings (1280x720, 4x MSAA)
+against the game's own screenshot: mean difference 0, identical. In Vita3K: the
+app's heap holds 73 MB after the renderer starts (148 MB before the debug
+buckets' batches shrank on the Vita), 114 MB with the capture (its addresses
+span 42 MB for 350 KB of data), 251 MB with Geyser Rock's level loaded and
+unpacked. The app uses a 276 MB heap and a 40 MB vitaGL RAM pool in extended
+mode. Compiling every shader takes about 60 s in Vita3K.
+
+Vita3K 4477 against `render-replay` at 960x544 without MSAA, screenshot after
+the app drew the frame 30 times (`report.json`; mean difference per channel out
+of 255, PSNR, share of pixels off by more than 32):
+
+| Drawn (`--only`) | Mean | PSNR    | > 32  |
+| ---------------- | ---- | ------- | ----- |
+| Everything       | 4.08 | 29.4 dB | 2.3%  |
+| tfrag            | 2.61 | 32.7 dB | 1.1%  |
+| tie              | 1.72 | 32.9 dB | 0.96% |
+| shrub            | 0.97 | 31.7 dB | 0.88% |
+| merc             | 0.06 | 49.5 dB | 0.02% |
+| sprite           | 0.01 | 54.8 dB | 0.01% |
+| ocean            | 0.65 | 39.6 dB | 0.02% |
+| other (sky)      | 0.01 | 68.6 dB | 0%    |
+
+The differences are spread over textured surfaces (texture filtering), not
+missing geometry. Vita3K's frame rate (311 frames in 20 s for everything) isn't
+a Vita's.
 
 ### Executable memory (Vita3K, provisional)
 

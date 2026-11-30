@@ -4,6 +4,7 @@
 #include "common/log/log.h"
 
 #include "game/graphics/opengl_renderer/EyeRenderer.h"
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/pipelines/opengl.h"
 
 #include "fmt/format.h"
@@ -107,6 +108,9 @@ void TextureUploadHandler::flush_uploads(std::vector<TextureUpload>& uploads,
     // up and corrupts the texture memory.
     const u8* ee_mem = (const u8*)render_state->ee_main_memory;
     for (auto& upload : uploads) {
+      if (render_state->capture) {
+        render_state->capture->add_texture_page(ee_mem, upload.page, render_state->offset_of_s7);
+      }
       render_state->texture_pool->handle_upload_now(ee_mem + upload.page, upload.mode, ee_mem,
                                                     render_state->offset_of_s7, m_my_id == 999);
     }

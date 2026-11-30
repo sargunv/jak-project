@@ -5,6 +5,7 @@
 #include "common/util/simd_util.h"
 
 #include "game/graphics/opengl_renderer/EyeRenderer.h"
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/opengl_renderer/background/background_common.h"
 
 #include "third-party/imgui/imgui.h"
@@ -269,6 +270,8 @@ void Merc2::model_mod_draws(int num_effects,
     memcpy(&frag_ctrl_goal, merc_effect + 4, 4);
     const u8* frag = ee0 + frag_goal;
     const u8* frag_ctrl = ee0 + frag_ctrl_goal;
+    const u8* frag_start = frag;
+    const u8* frag_ctrl_start = frag_ctrl;
 
     // loop over frags
     u32 vidx = 0;
@@ -356,6 +359,13 @@ void Merc2::model_mod_draws(int num_effects,
         frag += mm_qwc_count * 16;
       }
 
+      if (m_capture) {
+        // the effect's header and the fragments this read, for a frame capture
+        m_capture->add_range(goal_addr, 32);
+        m_capture->add_range(frag_goal, u32(frag - frag_start));
+        m_capture->add_range(frag_ctrl_goal, u32(frag_ctrl - frag_ctrl_start));
+      }
+
       // sanity check
       if (effect.mod.expect_vidx_end != vidx) {
         fmt::print("---------- BAD {}/{}\n", effect.mod.expect_vidx_end, vidx);
@@ -416,7 +426,11 @@ void Merc2::handle_pc_model(const DmaTransfer& setup,
   // Look up the model by name in the loader.
   // This will return a reference to this model's data, plus a reference to the level's data
   // for stuff shared between models of the same level
+  m_capture = render_state->capture;
   auto model_ref = render_state->loader->get_merc_model(name);
+  if (model_ref && m_capture) {
+    m_capture->note_level(model_ref->level->level->level_name);
+  }
   if (!model_ref) {
     // it can fail, if the game is faster than the loader. In this case, we just don't draw.
     stats->num_missing_models++;
@@ -518,6 +532,9 @@ void Merc2::handle_pc_model(const DmaTransfer& setup,
     memcpy(&addr, &matrix_array[i * 4], 4);
     const u8* real_addr = setup.data - setup.data_offset + addr;
     ASSERT(input_data[i] < MAX_SKEL_BONES);
+    if (render_state->capture) {
+      render_state->capture->add_range(addr, sizeof(MercMat));
+    }
     // get the matrix data
     memcpy(&skel_matrix_buffer[input_data[i]], real_addr, sizeof(MercMat));
   }

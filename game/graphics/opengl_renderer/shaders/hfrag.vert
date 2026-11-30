@@ -1,8 +1,8 @@
 #version 410 core
 
 layout (location = 0) in float position_in;
-layout (location = 1) in int time_of_day_index;
-layout (location = 2) in ivec2 uv;
+layout (location = 1) in int time_of_day_index;  // u16: the Vita reads it normalized
+layout (location = 2) in ivec2 uv;  // u8: the Vita reads it normalized
 layout (location = 3) in int vi;
 
 uniform vec4 hvdf_offset;

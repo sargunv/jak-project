@@ -40,9 +40,8 @@
 #endif
 #include "common/util/string_util.h"
 
-namespace {
+// what the renderer is doing, for logs (OpenGLRenderer.h)
 std::string g_current_renderer;
-}
 
 /*!
  * OpenGL Error callback. If we do something invalid, this will be called.
@@ -872,9 +871,17 @@ void OpenGLRenderer::init_bucket_renderers_jak1() {
 
   init_bucket_renderer<Sprite3>("sprite", BucketCategory::SPRITE, BucketId::SPRITE);  // 66
 
-  init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG, 0x20000);
+#ifdef __vita__
+  // Debug drawing is rare, and these batches cost 30 MB at the desktop's sizes. A full batch just
+  // draws sooner.
+  constexpr int debug_batch = 0x2000, debug_no_zbuf_batch = 0x1000;
+#else
+  constexpr int debug_batch = 0x20000, debug_no_zbuf_batch = 0x8000;
+#endif
+  init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG,
+                                       debug_batch);
   init_bucket_renderer<DirectRenderer>("debug-no-zbuf", BucketCategory::OTHER,
-                                       BucketId::DEBUG_NO_ZBUF, 0x8000);
+                                       BucketId::DEBUG_NO_ZBUF, debug_no_zbuf_batch);
   // an extra custom bucket!
   init_bucket_renderer<DirectRenderer>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE, 6000);
 
@@ -989,13 +996,33 @@ void OpenGLRenderer::blit_display(ScopedProfilerNode& prof) {
 /*!
  * Main render function. This is called from the gfx loop with the chain passed from the game.
  */
+int OpenGLRenderer::enable_only(const std::vector<std::string>& names) {
+  int count = 0;
+  for (size_t i = 0; i < m_bucket_renderers.size(); i++) {
+    auto& renderer = m_bucket_renderers[i];
+    if (!renderer) {
+      continue;
+    }
+    const std::string category = BUCKET_CATEGORY_NAMES[(int)m_bucket_categories[i]];
+    // texture uploads feed every kind of renderer
+    bool on = m_bucket_categories[i] == BucketCategory::TEX;
+    for (auto& name : names) {
+      on = on || name == category || name == renderer->name();
+    }
+    renderer->enabled() = on;
+    count += on;
+  }
+  return count;
+}
+
 void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
   m_profiler.clear();
   m_render_state.reset();
   // count only this frame's shader activations, for the screenshot's shader list
   m_render_state.shaders.take_activation_counts();
-  m_render_state.ee_main_memory = g_ee_main_mem;
-  m_render_state.offset_of_s7 = offset_of_s7();
+  m_render_state.ee_main_memory = settings.ee_main_memory;
+  m_render_state.offset_of_s7 = settings.offset_of_s7;
+  m_render_state.capture = settings.capture;
 
   {
     g_current_renderer = "frame-setup";
@@ -1129,6 +1156,7 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     m_small_profiler.draw(m_render_state.load_status_debug, stats);
   }
 
+#ifndef __vita__  // the subtitle editor needs the REPL
   if (settings.draw_subtitle_editor_window) {
     g_current_renderer = "subtitle-editor-window";
     if (m_subtitle_editor == nullptr) {
@@ -1136,6 +1164,7 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     }
     m_subtitle_editor->draw_window();
   }
+#endif
 
   if (settings.draw_filters_window) {
     g_current_renderer = "filters-window";

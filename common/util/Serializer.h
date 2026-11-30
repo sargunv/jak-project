@@ -116,9 +116,9 @@ class Serializer {
   void from_str(std::string* str) {
     // size, then data.
     if (is_loading()) {
-      str->resize(load<size_t>());
+      str->resize((size_t)load<u64>());
     } else {
-      save<size_t>(str->size());
+      save<u64>(str->size());
     }
     from_raw_data(str->data(), str->size());
   }
@@ -149,18 +149,18 @@ class Serializer {
   template <typename T>
   void from_pod_vector(std::vector<T>* vec) {
     if (is_saving()) {
-      save<size_t>(vec->size());
+      save<u64>(vec->size());
     } else {
-      vec->resize(load<size_t>());
+      vec->resize((size_t)load<u64>());
     }
     from_raw_data(vec->data(), sizeof(T) * vec->size());
   }
 
   void from_string_vector(std::vector<std::string>* vec) {
     if (is_saving()) {
-      save<size_t>(vec->size());
+      save<u64>(vec->size());
     } else {
-      vec->resize(load<size_t>());
+      vec->resize((size_t)load<u64>());
     }
     for (auto& str : *vec) {
       from_str(&str);

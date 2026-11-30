@@ -24,11 +24,13 @@
 
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/opengl_renderer/OpenGLRenderer.h"
 #include "game/graphics/opengl_renderer/Shader.h"
 #include "game/graphics/opengl_renderer/debug_gui.h"
 #include "game/graphics/screenshot.h"
 #include "game/graphics/texture/TexturePool.h"
+#include "game/kernel/common/kmachine.h"
 #include "game/runtime.h"
 #include "game/sce/libscf.h"
 #include "game/sound/sndshim.h"
@@ -541,9 +543,9 @@ namespace {
  * shaders that drew it, in OG_SCREENSHOT_DIR or else the screenshots folder.
  * android/scripts/render-compare.py drives this.
  */
-std::vector<u64> screenshot_frames_from_env() {
+std::vector<u64> frames_from_env(const char* name) {
   std::vector<u64> frames;
-  const char* env = std::getenv("OG_SCREENSHOT_FRAMES");
+  const char* env = std::getenv(name);
   if (!env) {
     return frames;
   }
@@ -561,8 +563,27 @@ std::vector<u64> screenshot_frames_from_env() {
 // The next frame to screenshot is at the back. Read on first use: on Android, the app sets the
 // environment after loading the library.
 std::vector<u64>& screenshot_frames() {
-  static std::vector<u64> frames = screenshot_frames_from_env();
+  static std::vector<u64> frames = frames_from_env("OG_SCREENSHOT_FRAMES");
   return frames;
+}
+
+// OG_FRAME_CAPTURE_FRAMES=600,1200 saves frame captures of those frames (FrameCapture.h), in
+// OG_SCREENSHOT_DIR or the screenshot folder, for render-replay. The next one is at the back.
+std::vector<u64>& capture_frames() {
+  static std::vector<u64> frames = frames_from_env("OG_FRAME_CAPTURE_FRAMES");
+  return frames;
+}
+
+std::string capture_path(u64 frame) {
+  const auto name = fmt::format("frame-{:05}", frame);
+  const char* dir = std::getenv("OG_SCREENSHOT_DIR");
+  if (dir) {
+    file_util::create_dir_if_needed(dir);
+    return (fs::path(dir) / (name + ".fcap")).string();
+  }
+  return fs::path(file_util::make_screenshot_filepath(g_game_version, name))
+      .replace_extension(".fcap")
+      .string();
 }
 }  // namespace
 
@@ -663,6 +684,27 @@ void render_game_frame(int game_width,
       options.msaa_samples = msaa_max;
     }
 
+    options.ee_main_memory = g_ee_main_mem;
+    options.offset_of_s7 = offset_of_s7();
+
+    std::unique_ptr<FrameCaptureRecorder> recorder;
+    FrameCapture capture;
+    auto& cap_frames = capture_frames();
+    const u8* chain_memory = (const u8*)g_gfx_data->dma_copier.get_last_input_data();
+    const u32 chain_offset = g_gfx_data->dma_copier.get_last_input_offset();
+    if (!run_dma_copy && !cap_frames.empty() &&
+        g_gfx_data->frame_idx_of_input_data >= cap_frames.back()) {
+      recorder = std::make_unique<FrameCaptureRecorder>();
+      recorder->add_dma_chain(chain_memory, chain_offset);
+      capture.game = g_gfx_data->version;
+      capture.frame = g_gfx_data->frame_idx_of_input_data;
+      capture.dma_offset = chain_offset;
+      capture.offset_of_s7 = options.offset_of_s7;
+      capture.pmode_alp = options.pmode_alp_register;
+      capture.vram = g_gfx_data->texture_pool->save_vram_state();
+      options.capture = recorder.get();
+    }
+
     if constexpr (run_dma_copy) {
       auto& chain = g_gfx_data->dma_copier.get_last_result();
       g_gfx_data->ogl_renderer.render(DmaFollower(chain.data.data(), chain.start_offset), options);
@@ -671,6 +713,19 @@ void render_game_frame(int game_width,
       g_gfx_data->ogl_renderer.render(DmaFollower(g_gfx_data->dma_copier.get_last_input_data(),
                                                   g_gfx_data->dma_copier.get_last_input_offset()),
                                       options);
+    }
+
+    if (recorder) {
+      // levels that finish loading in this frame's loader update are drawn by it, so ask after
+      capture.loaded_levels = g_gfx_data->loader->loaded_level_names();
+      capture.active_levels = g_gfx_data->loader->active_level_names();
+      capture.used_levels = recorder->used_levels();
+      capture.memory = recorder->copy_ranges(chain_memory);
+      const auto path = capture_path(cap_frames.back());
+      write_frame_capture(path, capture);
+      lg::info("frame capture: {} ({} levels, {} memory ranges, {} bytes)", path,
+               capture.loaded_levels.size(), capture.memory.size(), capture.memory_size());
+      cap_frames.pop_back();
     }
   }
 

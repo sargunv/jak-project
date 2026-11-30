@@ -26,6 +26,9 @@ class Loader {
   void set_want_levels(const std::vector<std::string>& levels);
   void set_active_levels(const std::vector<std::string>& levels);
   std::vector<LevelData*> get_in_use_levels();
+  // for frame captures
+  std::vector<std::string> loaded_level_names();
+  std::vector<std::string> active_level_names();
   void draw_debug_window();
   void debug_print_loaded_levels();
   void request_reload_all() { m_want_reload = true; }

@@ -22,29 +22,40 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 
 ## Layout
 
-| Path                            | What                                                                                           |
-| ------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `vita/CMakeLists.txt`           | The Vita test apps, a CMake project of their own on VitaSDK                                    |
-| `vita/hello/`                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                  |
-| `vita/spike/`                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                 |
-| `vita/bench/`                   | Phase 0 bench: goal2c's C against its LLVM IR (`OGVT00004`)                                    |
-| `vita/common/`                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                            |
-| `vita/tools/versions.sh`        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                     |
-| `vita/tools/setup-*.sh`         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)                                     |
-| `vita/tools/vita3k-run.sh`      | Runs a VPK in Vita3K and collects logs and screenshots                                         |
-| `vita/tools/vk-screenshot`      | Vulkan layer that saves Vita3K's frames                                                        |
-| `vita/scripts/desktop-smoke.py` | Boots Jak 1 on desktop without a display and starts play                                       |
-| `vita/scripts/goal2c-mixed.py`  | Runs goal2c's translation in the desktop game and compares every frame                         |
-| `vita/scripts/goal2c-route.txt` | The pad script that check plays after its level jump                                           |
-| `vita/scripts/replays/`         | Recorded play the suite replays from boot (jak-vita's)                                         |
-| `vita/scripts/llvm-spike.py`    | The bench's inputs, its desktop run and the code sizes                                         |
-| `vita/scripts/vita-goal2c.py`   | All of Jak 1's code to C for the Vita runtime                                                  |
-| `vita/scripts/vita-data.py`     | The Vita data bundle, onto Vita3K's memory card or into a folder                               |
-| `vita/scripts/vita-boot.py`     | Boots the Vita runtime in Vita3K and checks it reaches a level                                 |
-| `game/vita/`                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel                |
-| `goalc/c_backend/`              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools |
-| `game/goal2c/`                  | Mixed mode, frame fingerprints and level jumps in the runtime                                  |
-| `test/goal2c/`                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                         |
+| Path                                                            | What                                                                                           |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `vita/CMakeLists.txt`                                           | The Vita test apps, a CMake project of their own on VitaSDK                                    |
+| `vita/hello/`                                                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                  |
+| `vita/spike/`                                                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                 |
+| `vita/bench/`                                                   | Phase 0 bench: goal2c's C against its LLVM IR (`OGVT00004`)                                    |
+| `vita/replay/`                                                  | Draws a desktop frame capture with the renderer on vitaGL (`OGVT00005`)                        |
+| `vita/common/`                                                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                            |
+| `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                    |
+| `vita/tools/versions.sh`                                        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                     |
+| `vita/tools/setup-*.sh`                                         | Install those into `$OG_VITA_HOME` (`mise run vita:setup`)                                     |
+| `vita/tools/vita3k-run.sh`                                      | Runs a VPK in Vita3K and collects logs and screenshots                                         |
+| `vita/tools/vk-screenshot`                                      | Vulkan layer that saves Vita3K's frames                                                        |
+| `vita/tools/glsl-translate/`                                    | vitaGL's GLSL to Cg translator, built for the desktop (`vita:shaders`)                         |
+| `vita/scripts/desktop-smoke.py`                                 | Boots Jak 1 on desktop without a display and starts play                                       |
+| `vita/scripts/goal2c-mixed.py`                                  | Runs goal2c's translation in the desktop game and compares every frame                         |
+| `vita/scripts/goal2c-route.txt`                                 | The pad script that check plays after its level jump                                           |
+| `vita/scripts/replays/`                                         | Recorded play the suite replays from boot (jak-vita's)                                         |
+| `vita/scripts/llvm-spike.py`                                    | The bench's inputs, its desktop run and the code sizes                                         |
+| `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to C for the Vita runtime                                                  |
+| `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                               |
+| `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                 |
+| `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                          |
+| `vita/scripts/check-vita-shaders.py`                            | Translates the shaders as the Vita does, and compiles the Cg with NVIDIA's cgc                 |
+| `vita/scripts/image-diff.py`                                    | Mean difference and PSNR of two screenshots                                                    |
+| `game/vita/`                                                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel                |
+| `game/graphics/vitagl_compat.*`                                 | OpenGL features the renderer uses that vitaGL lacks, indexed draws sce_gxm can take            |
+| `game/graphics/index_lowering.h`                                | Restarted strips to triangle lists, and 16-bit index batches                                   |
+| `game/graphics/opengl_renderer/FrameCapture.*`, `FrameReplay.*` | Frame captures and their replay                                                                |
+| `game/graphics/opengl_renderer/vita_glsl.cpp`                   | The shaders' declarations rewritten for vitaGL                                                 |
+| `game/tools/render_replay/`                                     | `render-replay`: draws a capture on the desktop                                                |
+| `goalc/c_backend/`                                              | goal2c: goalc's IR to C (`CBackend`) and to LLVM IR (`LLVMBackend`), its runtime header, tools |
+| `game/goal2c/`                                                  | Mixed mode, frame fingerprints and level jumps in the runtime                                  |
+| `test/goal2c/`                                                  | jak-vita's goal2c cases, run by goalc-test (`Goal2C*`)                                         |
 
 ## Setup
 
@@ -67,7 +78,9 @@ it in this repository:
   and zlib. `vdpm install` would take whatever the series holds that day, so the
   setup installs pinned files instead. To add one, put its file name and SHA-256
   from the snapshot's `SHA256SUMS` in `versions.sh`.
-- Vita3K build 4348 from `Vita3K/Vita3K-builds`, in `$VITA3K_HOME/Vita3K.app`.
+- Vita3K build 4477 from `Vita3K/Vita3K-builds`, in `$VITA3K_HOME/Vita3K.app`.
+  Earlier builds garble draws from large vertex buffers (Geyser Rock's tie), so
+  rerun `vita:setup` after the pin changes.
 - The screenshot layer, a copy of the Vulkan loader (mise's
   `conda:libvulkan-loader`) and a driver manifest for Vita3K's MoltenVK, in
   `$VITA3K_HOME/vulkan`.
@@ -524,7 +537,10 @@ seconds (default 60). It writes `out/vita/run/<title id>/`:
   seconds after Vita3K started (default 4, 0 for none).
 
 It exits non-zero if the app didn't exit with code 0 by itself, a log is
-missing, or a screenshot failed.
+missing, or a screenshot failed. `vita3k-run.sh --config 'texture-cache: false'`
+sets more of Vita3K's config keys, and `OG_VITA3K_STATE=<folder>` gives a run a
+Vita3K state (config, log, memory card) of its own, so runs of different apps
+can share the machine.
 
 ### How Vita3K runs unattended
 
@@ -548,6 +564,123 @@ missing, or a screenshot failed.
   so two runs at once don't share Vita3K's log and memory card. The game
   runtime's tasks use `$VITA3K_HOME/home-runtime`.
 
+## The renderer
+
+The Vita draws with this fork's OpenGL ES renderer on
+[vitaGL](https://github.com/Rinnegatamante/vitaGL), built from source at the
+commit `versions.sh` pins (`vita/CMakeLists.txt`). `game/graphics/gl.h` picks
+`vitagl_compat.h` on `__vita__`. The renderer can be checked before the game
+runs on the Vita, from frame captures.
+
+### Frame captures
+
+`OG_FRAME_CAPTURE_FRAMES=1400` makes the desktop game save `frame-01400.fcap`
+(in `OG_SCREENSHOT_DIR`): the parts of EE memory the renderers read that frame
+(the DMA chain, the texture pages its uploads describe, merc's bone matrices),
+the texture pool's VRAM slots, and the levels loaded and looked up.
+`render-replay` draws a capture without the game:
+
+```sh
+build/Release/bin/game/render-replay frame-01400.fcap -o replay.png --width 960 --height 544
+```
+
+At Geyser Rock its screenshot is identical to the game's own. In deterministic
+mode (`GOAL2C_FINGERPRINT=1`, `GOAL2C_JUMP=<place>`) the same frame number gives
+the same frame on every run.
+
+```sh
+mise run vita:replay                                  # Geyser Rock, frame 1400
+mise run vita:replay --place beach-start --frame 1500
+```
+
+runs `vita/scripts/replay.py`: it captures the frame, draws the reference with
+`render-replay` at 960x544, keeps only the levels the frame needs (it drops each
+level whose absence leaves the desktop frame identical; Geyser Rock looks up
+Sandover but draws nothing from it), copies the capture, `levels.txt` and the
+levels' fr3 files to a Vita3K memory card of its own
+(`$VITA3K_HOME/home-replay`, through `vita3k-run.sh`'s `OG_VITA3K_STATE`), runs
+`replay.vpk` there, takes a screenshot and compares it with the reference
+(`report.json`: mean difference per channel and PSNR). Output is in
+`out/vita/replay/<place>-<frame>/`. The app writes
+`ux0:data/opengoal/replay.log` and the renderer's log `replay-lg.log`; building
+with `cmake -S vita -B out/build/vita -DOG_VITA_GL_TRACE=ON` also logs its
+uploads, draws and large allocations. Without `libshacccg.suprx` the app only
+reads the capture and the levels and stops. The screenshot is taken once the app
+logs that it drew the frame 30 times (or for 5 s).
+
+`--only` draws one kind of bucket renderer on both sides (`tfrag`, `tie`,
+`shrub`, `merc`, `generic`, `sprite`, `ocean`, `other`, or a renderer's name
+such as `sky` or `l0-tfrag-tie`; texture uploads always run), to find which one
+differs:
+
+```sh
+mise run vita:replay --steps desktop,vita --only tie
+```
+
+`render-replay` takes the same `--only`, and `--no-multidraw` (the Vita's mode:
+one draw per background draw, from an index list made each frame).
+`render-replay --unpack-hashes out/jak1/fr3/training.fr3` prints a hash of each
+background tree as the loader unpacks it; the replay app logs the same hashes
+(`unpack:` lines) when `ux0:data/opengoal/replay/unpack-hashes` exists, and the
+tie vertex buffers as vitaGL holds them (`gpu:` lines) with `.../gpu-hashes`.
+
+### Draws on sce_gxm
+
+`vitagl_compat.cpp` changes indexed draws that sce_gxm can't take as they are:
+
+- sce_gxm has no primitive restart, so strips and fans with `UINT32_MAX` in
+  their indices become triangle lists (`index_lowering.h`, tested in
+  `goalc-test`).
+- Those, and draws with indices past 65535 (a Geyser Rock tie tree has 418,908
+  vertices), are drawn in batches of 16-bit indices. Each batch's attributes
+  point at its first vertex through a "view" buffer: sce_gxm holds attribute
+  offsets in 16 bits.
+- Lists in `GL_STATIC_DRAW` buffers are lowered once per draw range and kept in
+  buffers of their own; those uploaded each frame are lowered at each draw.
+
+The background renderers draw in single-draw mode on the Vita (`no_multidraw`):
+one draw per tfrag, tie or shrub draw instead of a loop of small ones.
+
+vitaGL is built with a patch (`vita/patches/vitagl-fbo-depth-store.patch`) that
+keeps a framebuffer's depth when another framebuffer is drawn to in between.
+sce_gxm drops depth at the end of a scene, and the ocean, sky and eyes render to
+textures mid-frame.
+
+### Shaders on the Vita
+
+vitaGL translates GLSL to Cg with text substitutions and `libshacccg` compiles
+the Cg on the device. Its translator reads GLSL ES 1.00 declarations
+(`attribute`, `varying`, `gl_FragColor`), and the Vita's attributes and varyings
+are floats, so on `__vita__` `Shader.cpp` runs each shader through
+`vita_glsl.cpp`, which rewrites the declarations, and puts `prelude_vita.glsl`
+in place of `#version`:
+
+- Integer attributes and varyings become floats named `og_<name>`, and `main()`
+  converts them to an integer with the original name (and back, for vertex
+  outputs). Integer attributes are read normalized, so each declaration says its
+  width (`// u8` or `// u16`): Vita3K turns unnormalized ones into Vulkan
+  formats MoltenVK can't use.
+- Unsigned types and literals become signed ones.
+- 1D textures are 2D textures 128 texels wide and 64 high (the Vita's textures
+  are at most 4096 wide, the time of day palettes 8192).
+- Merc's bones are a `vec4` array in a named uniform block (`bones`).
+
+```sh
+mise run vita:shaders                     # translate what Jak 1 draws
+python3 vita/scripts/check-vita-shaders.py --cgc ssh:<linux host>   # and compile it with cgc
+```
+
+`vita:shaders` builds `vita/tools/glsl-translate` from vitaGL's own translator
+and writes each shader's GLSL and Cg to `out/vita-shaders/`. With `--cgc`,
+NVIDIA's Cg compiler 3.1 (x86-64, so a Linux machine here) compiles the Cg as a
+stand-in for libshacccg: close, not the same. The real check is the app's
+`replay-lg.log`, which has libshacccg's messages for each shader.
+
+Things vitaGL needs from the shaders: no `switch`, no integer division with a
+variable denominator, no identifier containing `uniform` (its uniform block pass
+crashes), no variables named `s`, `t` or `st` next to `x`, `y` or `xy` (its
+header defines those).
+
 ### Shaders in Vita3K
 
 vitaGL compiles shaders on the device with `libshacccg.suprx`, which isn't part
@@ -555,7 +688,8 @@ of the firmware: players extract it from their Vita with
 [ShaRKF00D](https://github.com/Rinnegatamante/ShaRKF00D). Without it, vitaGL can
 clear but not draw with shaders, so `hello` draws its pattern with scissored
 clears. To draw with shaders in Vita3K, copy a `libshacccg.suprx` from a Vita to
-`ur0:data/` on Vita3K's memory card.
+`ur0:data/` on Vita3K's memory card (`vita:replay` copies it from there to its
+own). Never commit it.
 
 ### On a Vita
 
@@ -569,3 +703,12 @@ The bench (`bench.vpk`, "OpenGOAL bench") sets the CPU to 444 MHz, shows nothing
 on screen and exits by itself after a minute or less; its results are in
 `ux0:data/opengoal/bench.log`. `spike.vpk` and `spike_ext.vpk` also exit by
 themselves and write `spike.log` and `spike_ext.log` there.
+
+The replay app (`replay.vpk`, "OpenGOAL replay") needs `libshacccg.suprx` in
+`ur0:data/` (ShaRKF00D puts it there) and what `vita:replay` stages, from
+`out/vita/replay/training-start-1400/` and `out/jak1/fr3/`:
+`ux0:data/opengoal/replay/capture.fcap`, `ux0:data/opengoal/replay/levels.txt`,
+and `GAME.fr3` and `training.fr3` in `ux0:data/opengoal/out/jak1/fr3/`. It
+compiles the shaders (a minute or so), draws the frame for 20 s and exits; its
+log is `ux0:data/opengoal/replay.log` (frames drawn in 20 s), and a screenshot
+(PS + START) compares with `desktop.png` through `vita/scripts/image-diff.py`.

@@ -1,5 +1,6 @@
 #include "Hfrag.h"
 
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "common/log/log.h"
 
 #include "third-party/imgui/imgui.h"
@@ -128,6 +129,9 @@ Hfrag::HfragLevel* Hfrag::get_hfrag_level(const std::string& name,
                                           SharedRenderState* render_state) {
   // first, see if this level is loaded. If not, there's nothing we can do.
   auto lev_data = render_state->loader->get_tfrag3_level(name);
+  if (lev_data && render_state->capture) {
+    render_state->capture->note_level(name);
+  }
   if (!lev_data) {
     // printf("[hfrag] can't display %s because it's not loaded.\n", name.c_str());
     // render_state->loader->debug_print_loaded_levels();

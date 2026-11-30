@@ -1,7 +1,7 @@
 #version 410 core
 
 layout (location = 0) in vec2 xy;
-layout (location = 1) in vec2 st;
+layout (location = 1) in vec2 st_in;
 
 uniform vec4 u_color;
 uniform float u_depth;
@@ -17,7 +17,7 @@ void main() {
   fragment_color = color;
 
   // Pass on texture coord
-  tex_coord = st;
+  tex_coord = st_in;
 
   // Calculate vertex position
   vec4 position = vec4(xy.x, xy.y, u_depth, 1.0);

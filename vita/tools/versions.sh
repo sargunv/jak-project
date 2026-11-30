@@ -30,13 +30,21 @@ VITASDK_PACKAGES=(
   "2c04f1c9f2e52ebdc8473ec63cf4374d2b5a3051172cbf323a8ed97bd097b01b zlib-1.4-1-vita.pkg.tar.xz"
 )
 
-# Vita3K: a numbered build from Vita3K/Vita3K-builds.
-VITA3K_BUILD=4348
+# vitaGL's source at the commit of the vitaGL package above, for vita/tools/glsl-translate (its GLSL
+# to Cg translator on the desktop). GitHub's archive of that commit.
+VITAGL_COMMIT=ee075319f1a3220db2fd12f67ff69591e7db2ccc
+VITAGL_SRC_SHA256=7a882cd9a3e7b9a722464e75d91260b9dce619201830d31f075f6bca94801e89
+VITAGL_SRC_URL=https://github.com/Rinnegatamante/vitaGL/archive/$VITAGL_COMMIT.tar.gz
+
+# Vita3K: a numbered build from Vita3K/Vita3K-builds. 4477 or later: earlier builds overwrite vertex
+# data in their ring buffer before the GPU reads it, which garbles draws from large vertex buffers
+# (Vita3K commit ab107e3a).
+VITA3K_BUILD=4477
 VITA3K_URL=https://github.com/Vita3K/Vita3K-builds/releases/download/$VITA3K_BUILD
 vita3k_asset() {
   case $1 in
-    Darwin-arm64) echo "772f92940dd875b7c34a5bf23870204341938317b3f261db00c81bc0abaf8327 vita3k-4348-5412ebd5-macos-arm64.dmg" ;;
-    Darwin-x86_64) echo "766993359e4ef64c1b8cc9378f9258d95c3711040192567b5db7f5dda092c9a5 vita3k-4348-5412ebd5-macos-intel.dmg" ;;
+    Darwin-arm64) echo "f1228cefd9c720585ad45edc573aa7b6831ceb3617ebc557cae8a6bec521ade9 vita3k-4477-3220343f-macos-arm64.dmg" ;;
+    Darwin-x86_64) echo "f88f6c4e3bb95402c6cbd3efd44dbb72abb6d67c66c44c7dc4bccddb789b934c vita3k-4477-3220343f-macos-intel.dmg" ;;
     *) return 1 ;;
   esac
 }

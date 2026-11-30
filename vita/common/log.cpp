@@ -3,27 +3,30 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 
 namespace vita_log {
 
 namespace {
-FILE* g_file = nullptr;
+char g_path[256] = "";
 }
 
 void open(const char* path) {
   sceIoMkdir("ux0:data", 0777);
   sceIoMkdir("ux0:data/opengoal", 0777);
-  g_file = std::fopen(path, "w");
+  std::snprintf(g_path, sizeof(g_path), "%s", path);
+  SceUID fd = sceIoOpen(g_path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+  if (fd >= 0) {
+    sceIoClose(fd);
+  }
 }
 
 void close() {
-  if (g_file) {
-    std::fclose(g_file);
-    g_file = nullptr;
-  }
+  g_path[0] = 0;
 }
 
 void log(const char* fmt, ...) {
@@ -36,9 +39,16 @@ void log(const char* fmt, ...) {
   unsigned ms = (unsigned)(sceKernelGetProcessTimeWide() / 1000);
   std::printf("[%7u] %s\n", ms, buf);
   std::fflush(stdout);
-  if (g_file) {
-    std::fprintf(g_file, "[%7u] %s\n", ms, buf);
-    std::fflush(g_file);  // keep what was written if the app crashes
+  if (g_path[0]) {
+    // Each line opens and closes the file, so it's on the disk even if the app or Vita3K crashes
+    // (Vita3K buffers writes to open files on the host).
+    char line[1100];
+    int len = std::snprintf(line, sizeof(line), "[%7u] %s\n", ms, buf);
+    SceUID fd = sceIoOpen(g_path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+    if (fd >= 0) {
+      sceIoWrite(fd, line, len < (int)sizeof(line) ? len : (int)sizeof(line) - 1);
+      sceIoClose(fd);
+    }
   }
 }
 

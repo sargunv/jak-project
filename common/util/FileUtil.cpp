@@ -436,7 +436,11 @@ std::vector<uint8_t> read_binary_file(const fs::path& path) {
 }
 
 std::string read_text_file(const fs::path& path) {
+#ifdef __vita__
   std::ifstream file(path);
+#else
+  fs::ifstream file(path);
+#endif
   if (!file.good()) {
     throw std::runtime_error("couldn't open " + path.string());
   }

@@ -3,6 +3,8 @@
 #
 #   vita3k-run.sh <vpk> [--out DIR] [--timeout SECONDS] [--log UX0_PATH]...
 #                       [--screenshot-at SECONDS]... [--screenshot-frames N,N...]
+#                       [--screenshot-when UX0_PATH:TEXT]
+#                       [--config 'key: value']...
 #
 # Vita3K runs with its SDL frontend, which quits when the app exits. If the app is still running
 # after --timeout seconds (default 60), Vita3K is stopped. Then DIR (default
@@ -12,6 +14,9 @@
 #   <name>               each --log file, copied from the emulated memory card (ux0:data/...)
 #   screenshot-*.png     the window, --screenshot-at seconds after Vita3K started, or at the
 #                        --screenshot-frames'th frames Vita3K presented (not the app's frames)
+#                        or once the app's file UX0_PATH holds TEXT (--screenshot-when, e.g.
+#                        ux0:data/opengoal/replay.log:"frame drawn"), which needs no guess at
+#                        how long the app takes to start
 #   screenshot.png       the last of those
 #
 # Screenshots come from a Vulkan layer (vita/tools/vk-screenshot) that Vita3K loads through the
@@ -39,7 +44,9 @@ out=
 timeout=60
 logs=()
 shots_at=()
+configs=()
 shot_frames=
+shot_when=
 while (($#)); do
   case $1 in
     --out) out=$2; shift 2 ;;
@@ -47,6 +54,8 @@ while (($#)); do
     --log) logs+=("$2"); shift 2 ;;
     --screenshot-at) shots_at+=("$2"); shift 2 ;;
     --screenshot-frames) shot_frames=$2; shift 2 ;;
+    --screenshot-when) shot_when=$2; shift 2 ;;
+    --config) configs+=("$2"); shift 2 ;;
     -*) echo "error: unknown option $1" >&2; exit 2 ;;
     *) vpk=$1; shift ;;
   esac
@@ -77,13 +86,14 @@ host_path() {
 }
 
 # Vita3K fills in every key left out, then rewrites the file. These are the ones that matter here.
-cat >"$base/config.yml" <<'EOF'
----
-discord-rich-presence: false
-check-for-updates-mode: 0
-log-level: 2
-...
-EOF
+{
+  printf '%s\n' --- "discord-rich-presence: false" "check-for-updates-mode: 0" "log-level: 2"
+  # --config: more keys, such as 'texture-cache: false'
+  for c in ${configs[@]+"${configs[@]}"}; do
+    printf '%s\n' "$c"
+  done
+  echo ...
+} >"$base/config.yml"
 
 # A fresh install and no files left from the last run.
 rm -rf "$fs/ux0/app/$title"
@@ -116,6 +126,14 @@ while kill -0 $pid 2>/dev/null; do
   if ((elapsed >= timeout)); then
     timed_out=1
     break
+  fi
+  # --screenshot-when: due once the app's file holds the text
+  if [[ -n $shot_when ]]; then
+    when_file=$(host_path "${shot_when%%:*}:$(cut -d: -f2 <<<"$shot_when")")
+    if [[ -f $when_file ]] && grep -qF -- "${shot_when#*:*:}" "$when_file"; then
+      pending=(0 ${pending[@]+"${pending[@]}"})
+      shot_when=
+    fi
   fi
   # Ask the layer for a screenshot when one is due and the last one was taken.
   if ((${#pending[@]})) && ((elapsed >= pending[0])) && [[ ! -e $trigger ]]; then

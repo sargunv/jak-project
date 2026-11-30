@@ -11,8 +11,8 @@ out float fog;
 out vec4 gs_scissor;
 
 // putting all texture info stuff here so it's easier to copy-paste
-layout (location = 3) in uvec4 tex_info_in;
-layout (location = 4) in uint use_uv_in;
+layout (location = 3) in uvec4 tex_info_in;  // u8: the Vita reads it normalized
+layout (location = 4) in uint use_uv_in;  // u8: the Vita reads it normalized
 flat out uvec4 tex_info;
 flat out uint use_uv;
 uniform int offscreen_mode;

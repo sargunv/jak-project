@@ -25,11 +25,12 @@ set(VITA_VERSION "00.01")
 
 # vita_create_vpk is a macro that appends to these, so each app starts from its own flags.
 macro(og_vita_app target title_id name)
-  cmake_parse_arguments(app "" "" "SFO_FLAGS" ${ARGN})
+  cmake_parse_arguments(app "" "" "SFO_FLAGS;FILES" ${ARGN})
   vita_create_self(${target}.self ${target} UNSAFE)
   set(VITA_MKSFOEX_FLAGS "${app_SFO_FLAGS}")
   set(VITA_PACK_VPK_FLAGS "")
-  vita_create_vpk(${target}.vpk ${title_id} ${target}.self VERSION ${VITA_VERSION} NAME "${name}")
+  vita_create_vpk(${target}.vpk ${title_id} ${target}.self VERSION ${VITA_VERSION} NAME "${name}"
+                  FILE ${app_FILES})
 endmacro()
 
 # hello: vitaGL draws a test pattern for 10 seconds (OGVT00001)
@@ -106,3 +107,109 @@ if(EXISTS "${OG_BENCH_DIR}/bench_data.h" AND OG_VITA_CLANG)
 else()
   message(STATUS "bench: not built (run mise run vita:bench)")
 endif()
+
+# vitaGL for the renderer, built from source at the commit of the vitaGL package
+# (vita/tools/versions.sh), with uniform blocks for merc's bones, textureSize (direct_basic_textured)
+# and libshacccg's error messages in glGetShaderInfoLog. Not HAVE_SHADER_CACHE: its cache drops
+# what vitaGL knows of a shader's uniform blocks, so merc's bones break on the second run. The
+# other apps use the package.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/tools/versions.sh" og_vitagl_pins REGEX "^VITAGL_")
+foreach(line ${og_vitagl_pins})
+  if(line MATCHES "^(VITAGL_[A-Z_0-9]+)=(.*)$")
+    set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+  endif()
+endforeach()
+string(REPLACE "$VITAGL_COMMIT" "${VITAGL_COMMIT}" VITAGL_SRC_URL "${VITAGL_SRC_URL}")
+include(ExternalProject)
+ExternalProject_Add(og_vitagl_build
+  URL "${VITAGL_SRC_URL}"
+  URL_HASH SHA256=${VITAGL_SRC_SHA256}
+  DOWNLOAD_EXTRACT_TIMESTAMP ON
+  # vita/patches/: keep a framebuffer's depth across render target switches
+  PATCH_COMMAND patch -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/patches/vitagl-fbo-depth-store.patch"
+  CONFIGURE_COMMAND ""
+  BUILD_IN_SOURCE ON
+  BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=$ENV{VITASDK}/bin:$ENV{PATH}"
+                make -j6 NO_DEBUG=1 HAVE_GLSL_UBOS=1 HAVE_GLSL_TEXTURE_SIZE=1 HAVE_SHARK_LOG=1
+  INSTALL_COMMAND ""
+  BUILD_BYPRODUCTS "<SOURCE_DIR>/libvitaGL.a")
+ExternalProject_Get_Property(og_vitagl_build SOURCE_DIR)
+add_library(og_vitagl STATIC IMPORTED)
+set_target_properties(og_vitagl PROPERTIES IMPORTED_LOCATION "${SOURCE_DIR}/libvitaGL.a")
+add_dependencies(og_vitagl og_vitagl_build)
+
+# replay: draws a desktop frame capture with the renderer on vitaGL (OGVT00005), see
+# vita/replay/main.cpp. Builds the renderer and the parts of common it needs, with fmt, zstd and
+# imgui's core, from the repository.
+set(og_root "${CMAKE_CURRENT_SOURCE_DIR}/..")
+file(GLOB og_renderer_sources
+  "${og_root}/game/graphics/opengl_renderer/*.cpp"
+  "${og_root}/game/graphics/opengl_renderer/*/*.cpp"
+  "${og_root}/game/graphics/texture/*.cpp")
+# the ImGui debug windows need the display, input and kernel
+list(FILTER og_renderer_sources EXCLUDE REGEX "opengl_renderer/debug_gui.cpp$")
+file(GLOB og_zstd_sources
+  "${og_root}/third-party/zstd/lib/common/*.c"
+  "${og_root}/third-party/zstd/lib/compress/*.c"
+  "${og_root}/third-party/zstd/lib/decompress/*.c")
+set(og_common_sources
+  common/custom_data/TFrag3Data.cpp
+  common/dma/dma.cpp
+  common/dma/dma_copy.cpp
+  common/dma/gs.cpp
+  common/global_profiler/GlobalProfiler.cpp
+  common/log/log.cpp
+  common/math/geometry.cpp
+  common/util/Assert.cpp
+  common/texture/texture_slots.cpp
+  common/util/compress.cpp
+  common/util/diff.cpp
+  common/util/FileUtil.cpp
+  common/util/string_util.cpp
+  common/util/Timer.cpp
+  common/versions/versions.cpp
+  game/graphics/vitagl_compat.cpp
+  game/tools/filter_menu/filter_menu.cpp
+  third-party/fmt/src/format.cc
+  third-party/lzokay/lzokay.cpp
+  third-party/imgui/imgui.cpp
+  third-party/imgui/imgui_draw.cpp
+  third-party/imgui/imgui_tables.cpp
+  third-party/imgui/imgui_widgets.cpp
+  third-party/imgui/imgui_stdlib.cpp)
+list(TRANSFORM og_common_sources PREPEND "${og_root}/")
+add_executable(replay replay/main.cpp replay/stubs.cpp common/log.cpp ${og_renderer_sources} ${og_common_sources}
+                      ${og_zstd_sources})
+target_include_directories(replay PRIVATE "${og_root}" "${og_root}/third-party/fmt/include"
+                                          "${og_root}/third-party/zstd/lib")
+set_source_files_properties(${og_zstd_sources} PROPERTIES COMPILE_OPTIONS "-w")
+# fpng (FileUtil.cpp) wants the byte order spelled out
+option(OG_VITA_GL_TRACE "replay: log texture and buffer uploads (vitagl_compat.h)" OFF)
+if(OG_VITA_GL_TRACE)
+  target_compile_definitions(replay PRIVATE OG_VITA_GL_TRACE)
+endif()
+target_compile_definitions(replay PRIVATE ZSTD_DISABLE_ASM __BYTE_ORDER=1234
+                                          IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+target_compile_options(replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>
+                                      -mfpu=neon -Wno-unused-parameter -Wno-sign-compare)
+add_dependencies(replay og_vitagl_build)
+target_link_libraries(replay
+  og_vitagl vitashark SceShaccCgExt mathneon taihen_stub SceShaccCg_stub SceKernelDmacMgr_stub
+  SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceAppUtil_stub
+  SceSysmodule_stub SceIofilemgr_stub SceCtrl_stub ScePower_stub m)
+# libstdc++'s std::thread (the loader's thread) finds pthreads through weak symbols, so link all
+# of it
+target_link_options(replay PRIVATE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive)
+# Drop unused code. Besides the size: vita-elf-create needs a few KB free after the code segment,
+# before the data segment's 64 KB boundary, and fails when the code ends just short of it.
+target_compile_options(replay PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(replay PRIVATE -Wl,--gc-sections)
+file(GLOB og_shader_files RELATIVE "${og_root}"
+  "${og_root}/game/graphics/opengl_renderer/shaders/*")
+set(og_shader_vpk_files "")
+foreach(f ${og_shader_files})
+  list(APPEND og_shader_vpk_files "${og_root}/${f}" "${f}")
+endforeach()
+# extended memory (ATTRIBUTE2=12): the levels' textures aren't compressed yet
+og_vita_app(replay OGVT00005 "OpenGOAL replay" SFO_FLAGS "-d ATTRIBUTE2=12"
+            FILES ${og_shader_vpk_files})
