@@ -832,23 +832,37 @@ on `goal2c-mixed.py`, `vita-goal2c.py`, `vita-data.py`, `vita-boot.py`,
   `kboot`). Jak 2 has lambdas of 12 bytes, patched with a single `b` to their C
   entry (GOAL code and the entry zone are both in GOAL memory's executable view,
   less than 128 MB apart).
-- Two changes to Jak 2's GOAL sources, both for the translated code and neutral
-  for the game: `PROCESS_STACK_SIZE` goes from `#x4000` to `#x6000` as in Jak
-  1's PC port (temporary threads are made that far below the top of the stack
-  they run on, and a trans hook's C frames overwrote its own `cpu-thread`), and
-  `pc-draw-bones` zeroes its 40 blend shape weights as Jak 1's `draw-bones`.
+- Three changes to Jak 2's GOAL sources, for the translated code and neutral for
+  the game: `PROCESS_STACK_SIZE` goes from `#x4000` to `#x6000` as in Jak 1's PC
+  port (temporary threads are made that far below the top of the stack they run
+  on, and a trans hook's C frames overwrote its own `cpu-thread`),
+  `pc-draw-bones` zeroes its 40 blend shape weights as Jak 1's `draw-bones`, and
+  `mammoth-update-ik` sets its query's `ignore-pat` before it fills the collide
+  cache for the first leg (the other legs got the probe's from the leg before;
+  the first read old stack, which differs between goalc's and C's frames, and
+  moved a foot 4 cm at `nest-start`).
 - The masked DMA hash also zeroes the `w` of `(S, T, 1.0, w)` vectors in Jak 2's
   pc-port camera packet (`add-pc-camera-data` leaves 6 of its 25 qwords as the
   buffer held them) and in `texture-anim`'s pc-port packets.
 - The suite (`JAK2_SUITE_PLACES` in `goal2c-mixed.py`): a jump to the `-start`
   continue point of every level on the disc (52), `intro-start` without input
-  for 120 s, and `ctysluma-start`, `sewer-start`, `castle-start` with `-debug`.
-  Left out: `title-start` (goalc's code dies too: the title's menu links
-  `progress-minimap`, read as a GOAL 0.0 file in deterministic mode) and
-  `demo-start` (the jump leaves ctywide's `traffic-manager` alive after its
+  for 120 s, `title-start` (the route opens the title's menu), and
+  `ctysluma-start`, `sewer-start`, `castle-start` with `-debug`: 57 checks. Left
+  out: `demo-start` (the jump leaves ctywide's `traffic-manager` alive after its
   level is gone, and the kernel runs its trans hook in freed memory: goalc's
-  code survives it by luck). No mechanics or recorded play yet:
-  `GOAL2C_PROGRESS` is Jak 1's.
+  code survives it by luck).
+- Deterministic runs zero each sent frame's DMA buffers only as far as any frame
+  filled them: Jak 2's map (`bigmap`) loads the world map and the
+  `progress-minimap` texture page into the end of frame 0's `global-buf`, and
+  zeroing all of it erased them (goalc's code died at `title-start` too). The
+  camera packet's fog `w`, which the game doesn't set, is masked in the hash. No
+  mechanics or recorded play yet: `GOAL2C_PROGRESS` is Jak 1's.
+- Finding what differs: `--bisect` finds the object, and
+  `--mixed-env GOAL2C_OBJ_GOAL=...` or `GOAL2C_FN_GOAL=...` runs mixed mode with
+  chosen objects or functions kept in goalc's code.
+  `GOAL2C_MEM_DUMP=<frame>:<start>: <size>` dumps GOAL memory at a frame (start
+  past the first, unmapped page) and `GOAL2C_MEM_DUMP_SYMS=<symbol>,...` logs
+  those symbols' values with it, to tell what the differing words are.
 
 The Vita runtime builds one game per VPK, since the two games' translated files
 share names: CMake's `OG_VITA_GAME` (`jak1` or `jak2`, preset
@@ -896,6 +910,20 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
 - The level jump's entry zone (`GOAL2C_JUMP`) was at `0x4e00000`, past the
   Vita's 64 MB of GOAL memory; on the Vita it's between the global heap and the
   kernel stack.
+- Big trees. vitaGL needs each buffer in one piece of memory, and strip's shrub
+  tree (30 MB of vertices) and atoll's (19 MB) don't find one once the levels'
+  textures are in. On the Vita the loader cuts each shrub tree into pieces of at
+  most 4 MB, where no strip uses vertices on both sides, and the Shrub renderer
+  keeps a vertex array per piece and an index list made once at load (each
+  draw's strips sorted by piece, with the piece's own indices; shrubs have no
+  culling). Their CPU vertices are dropped once uploaded. Tie and tfrag trees
+  are still one buffer each. When vitaGL has no memory for a buffer anyway, the
+  loader sees it (`og_vitagl_failed_allocations`, counted by
+  `vita/patches/vitagl-alloc-failures.patch`'s hook), deletes the buffer and
+  keeps 0 as its name, and Tie3, Shrub and TFragment skip that tree or piece:
+  the level plays without it instead of the GPU reading address 0. On the Vita
+  the renderers draw from index lists made on the CPU (no multi-draw), so the
+  trees' static index buffers aren't uploaded there.
 
 ## Develop
 
