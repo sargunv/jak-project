@@ -24,7 +24,9 @@ The Vita data bundle (vita/scripts/vita-data.py) must carry these same objects.
         [--narrow 0|1|2]
 
 --narrow (LLVM IR only) keeps GOAL registers in 32 bits: 1 where that's exact, 2 also registers
-of pointer-like GOAL types (goalc/c_backend/LLVMNarrow.h). It sets GOAL2C_NARROW for goalc.
+of structure types (basics, symbols...), 3 (pointer x) ones too, which broke the game
+(goalc/c_backend/LLVMNarrow.h). It sets GOAL2C_NARROW for goalc. GOAL2C_TYPED_CALLS=1 in the
+environment adds the typed calling convention.
 
 Only files whose text changed are replaced, so the Vita build recompiles only those.
 """
@@ -104,9 +106,9 @@ def main() -> int:
     ap.add_argument(
         "--narrow",
         type=int,
-        choices=[0, 1, 2],
+        choices=[0, 1, 2, 3],
         default=int(os.environ.get("GOAL2C_NARROW", "0") or 0),
-        help="32-bit GOAL registers: 0 off, 1 where exact, 2 also pointer-like types "
+        help="32-bit GOAL registers: 0 off, 1 where exact, 2 also structure types, 3 pointers too "
         "(default: $GOAL2C_NARROW or 0)",
     )
     args = ap.parse_args()

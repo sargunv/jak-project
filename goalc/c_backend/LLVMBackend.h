@@ -61,6 +61,8 @@ struct LLOptions {
   //! With narrow: also registers of pointer-like GOAL types (structures, basics, symbols,
   //! pointers), assumed to hold GOAL addresses (below 2^32, read zero-extended). Needs types.
   bool narrow_types = false;
+  //! With narrow_types: (pointer x) and (inline-array x) registers too, not only structures.
+  bool narrow_types_pointers = false;
   //! The target's pointers are 32 bits (the Vita's native files): a GOAL address wraps at 32
   //! bits, so it needs only its low 32 bits. Not on a 64-bit desktop, where goal2c's stack
   //! addresses (C stack - GOAL memory) need all 64.
@@ -69,8 +71,9 @@ struct LLOptions {
   //! pointer-like or float arguments, or such a return, also gets an entry that takes and returns
   //! those as i32 (typed_signature). The function object keeps the 64-bit entry in its first word
   //! (for the runtime and any caller), and the runtime puts the typed entry in its second word and
-  //! the signature's code in its third. A caller that knows the callee's GOAL type calls the
-  //! typed entry when the codes match, or else an adapter to the 64-bit entry. Needs types.
+  //! the signature's code in its third (words of a pointer's size). A caller that knows the
+  //! callee's GOAL type calls the typed entry when the codes match, or else an adapter to the
+  //! 64-bit entry. Needs types.
   bool typed_calls = false;
   //! goalc's type system, for narrow_types and typed_calls.
   const TypeSystem* types = nullptr;

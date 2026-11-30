@@ -88,19 +88,29 @@ char typed_class(const TypeSystem* ts,
                  const TypeSpec& t_in,
                  bool is_return,
                  const std::string& method_type) {
+  // GOAL2C_TYPED_CLASSES limits the classes used, to find which one a problem comes from: p
+  // (pointer-like arguments), P (pointer-like returns), f (floats), n (none returns). Default
+  // "pPf": a none return as i32 drops the upper half of what the function leaves in its return
+  // register, and some callers use it (with n, the Vita runtime's DMA broke before the first
+  // level: DirectRenderer saw a GIF tag it doesn't support).
+  static const std::string allowed = [] {
+    const char* e = std::getenv("GOAL2C_TYPED_CLASSES");
+    return std::string(e ? e : "pPf");
+  }();
+  auto use = [&](char c) { return allowed.find(c) != std::string::npos; };
   TypeSpec t = t_in;
   if (t.base_type() == "_type_" && method_type != "#f" && !method_type.empty()) {
     t = TypeSpec(method_type);
   }
   if (is_return && t.base_type() == "none") {
-    return 'n';
+    return use('n') ? 'n' : 'w';
   }
   if (pointer_like(ts, t)) {
-    return 'p';
+    return use(is_return ? 'P' : 'p') ? 'p' : 'w';
   }
   try {
     if (ts->tc(TypeSpec("float"), t)) {
-      return 'f';
+      return use('f') ? 'f' : 'w';
     }
   } catch (std::exception&) {
   }
@@ -302,8 +312,11 @@ std::string LLFunctionWriter::var(const RegVal* rv) {
     const auto& ts = rv->type();
     bool p = false;
     try {
-      p = m_opt.types->tc(TypeSpec("structure"), ts) || m_opt.types->tc(TypeSpec("pointer"), ts) ||
-          m_opt.types->tc(TypeSpec("inline-array"), ts);
+      // level 2: structures (basics, symbols, processes...); level 3: pointers too, which
+      // GOAL code does arithmetic on
+      p = m_opt.types->tc(TypeSpec("structure"), ts) ||
+          (m_opt.narrow_types_pointers && (m_opt.types->tc(TypeSpec("pointer"), ts) ||
+                                           m_opt.types->tc(TypeSpec("inline-array"), ts)));
     } catch (std::exception&) {
       p = false;
     }
@@ -635,10 +648,12 @@ void LLFunctionWriter::call(const RegVal* ret,
       m_file->typed_sigs.insert(sig);
       char ret_class = sig.back();
       auto fo = mem_ptr(fv);
-      auto sp = emit(fmt::format("getelementptr i8, ptr {}, i32 8", fo));
+      // after the 64-bit entry's pointer: the typed entry's, then the code (+4 and +8 on the
+      // Vita; +8 and +16 with 64-bit pointers, as in the desktop bench)
+      auto sp = emit(fmt::format("getelementptr ptr, ptr {}, i32 2", fo));
       auto code = emit(fmt::format("load i32, ptr {}, align 4", sp));
       auto ok = emit(fmt::format("icmp eq i32 {}, {}", code, (s32)typed_signature_code(sig)));
-      auto tpp = emit(fmt::format("getelementptr i8, ptr {}, i32 4", fo));
+      auto tpp = emit(fmt::format("getelementptr ptr, ptr {}, i32 1", fo));
       auto tp = emit(fmt::format("load ptr, ptr {}, align 4", tpp));
       auto target =
           emit(fmt::format("select i1 {}, ptr {}, ptr @g2c_adapt_{}", ok, tp, sig_name(sig)));
@@ -930,8 +945,11 @@ std::string typed_wrapper(const std::string& name, const std::string& sig) {
       args += fmt::format("{}i32 %x{}", i ? ", " : "", i);
     }
   }
-  // not inlined: the body stays once, in name__t
-  out += fmt::format("  %r = call {} @{}__t({}) noinline\n", typed_ll(rc), name, args);
+  // Not inlined: the body stays once, in name__t. Not a tail call either: a tail call writes the
+  // typed arguments that go on the stack into this function's own incoming argument area, and the
+  // runtime calls 64-bit entries with fewer arguments than they declare (vk_call_on_stack passes
+  // 3), so that area can be past the top of the stack.
+  out += fmt::format("  %r = notail call {} @{}__t({}) noinline\n", typed_ll(rc), name, args);
   if (rc == 'w') {
     out += "  ret i64 %r\n}\n\n";
   } else {

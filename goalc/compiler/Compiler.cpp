@@ -387,6 +387,19 @@ void Compiler::goal2c_object_file(FileEnv* env,
     }
   }
   if (!ll_path.empty()) {
+    // the typed calling convention's view of each function: the type its callers see, which is
+    // the method's declared type, or the symbol's for a named function, rather than the
+    // lambda's own (whose return type is the most specific one its body gives)
+    for (auto& fe : env->functions()) {
+      if (fe->method_id.has_value() && fe->method_function_type.arg_count() > 0) {
+        fe->lambda_type =
+            fe->method_function_type.substitute_for_method_call(fe->method_of_type_name);
+      } else if (const auto* declared = m_symbol_types.lookup(m_goos.intern_ptr(fe->name()));
+                 declared && declared->base_type() == "function" &&
+                 declared->arg_count() == fe->lambda_type.arg_count()) {
+        fe->lambda_type = *declared;
+      }
+    }
     // LLVM IR: native calls (<x>.ll), desktop mixed mode (<x>-mixed.ll) and 32-bit GPRs, for
     // measurement only (<x>-gpr32.ll). See goalc/c_backend/LLVMBackend.h.
     auto stem = ll_path.size() > 3 && ll_path.substr(ll_path.size() - 3) == ".ll"
@@ -408,8 +421,16 @@ void Compiler::goal2c_object_file(FileEnv* env,
       variants[0].opt.native_check = true;
       variants[0].opt.ptr32 = true;  // the Vita's pointers are 32 bits
     }
+    // GOAL2C_PTR32=1: the native file is for a 32-bit target without being the Vita runtime's
+    // (the bench)
+    if (const char* p = std::getenv("GOAL2C_PTR32"); p && *p == '1') {
+      for (auto& v : variants) {
+        v.opt.ptr32 = v.opt.ptr32 || (!v.opt.mixed && v.opt.gpr_bits == 64);
+      }
+    }
     // GOAL2C_NARROW=1: GPRs kept in 32 bits where that's exact (LLVMNarrow.h); 2: also
-    // registers of pointer-like GOAL types, in the files for a 32-bit target (GOAL2C_LL_VITA)
+    // registers of structure types (basics, symbols...), assumed to hold GOAL addresses, in the
+    // files for a 32-bit target (GOAL2C_LL_VITA, GOAL2C_PTR32); 3: (pointer x) registers too
     int narrow = 0;
     if (const char* n = std::getenv("GOAL2C_NARROW"); n && *n) {
       narrow = std::atoi(n);
@@ -422,6 +443,7 @@ void Compiler::goal2c_object_file(FileEnv* env,
       if (narrow >= 1 && v.opt.gpr_bits == 64) {
         v.opt.narrow = true;
         v.opt.narrow_types = narrow >= 2 && v.opt.ptr32;
+        v.opt.narrow_types_pointers = narrow >= 3 && v.opt.ptr32;
         v.opt.types = &m_ts;
       }
       if (typed && v.opt.gpr_bits == 64 && !v.opt.mixed) {

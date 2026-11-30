@@ -73,7 +73,9 @@ def text_size(size_tool: str, objs: list[pathlib.Path]) -> int:
 
 
 def functions(nm: str, objs: list[pathlib.Path]) -> dict[str, int]:
-    """symbol (obj:name) -> size in bytes, for the function symbols."""
+    """symbol (obj:name) -> size in bytes, for the function symbols. A function with a typed
+    entry (name__t, the typed calling convention) counts both: name is then only the 64-bit
+    entry that converts its arguments."""
     sizes = {}
     for o in objs:
         out = subprocess.run(
@@ -82,7 +84,9 @@ def functions(nm: str, objs: list[pathlib.Path]) -> dict[str, int]:
         for line in out.splitlines():
             parts = line.split()
             if len(parts) == 4 and parts[2] in ("t", "T"):
-                sizes[f"{o.stem}:{parts[3]}"] = int(parts[1], 16)
+                name = parts[3].removesuffix("__t")
+                key = f"{o.stem}:{name}"
+                sizes[key] = sizes.get(key, 0) + int(parts[1], 16)
     return sizes
 
 
@@ -184,7 +188,8 @@ def main() -> int:
             obj_stem, s = keys[0].split(":", 1)
             row = []
             for v in args.variants:
-                ins = disasm(objdump, ROOT / "out/goal2c/narrow-measure" / v / f"{obj_stem}.o", s)
+                o = ROOT / "out/goal2c/narrow-measure" / v / f"{obj_stem}.o"
+                ins = disasm(objdump, o, s + "__t") or disasm(objdump, o, s)
                 stack = sum(1 for ln in ins if STACK.search(ln))
                 totals[v][0] += len(ins)
                 totals[v][1] += stack

@@ -509,11 +509,17 @@ void link_object(const char* name_in, ObjectFileHeader* ofh, u32 entry) {
     set_native(at, fn);
     if (e->length >= 12) {
       // the typed calling convention (goalc/c_backend/LLVMBackend.h): the typed entry and its
-      // signature's code, or nothing, so typed callers use the 64-bit entry
+      // signature's code, or nothing, so typed callers use the 64-bit entry.
+      // OG_VITA_NO_TYPED=1 leaves them out: every typed call then goes through its adapter.
+      static const bool no_typed = [] {
+        const char* e = getenv("OG_VITA_NO_TYPED");
+        return e && *e == '1';
+      }();
+      bool typed_entry = e->fn_typed && !no_typed;
       u32* words = (u32*)host(at);
-      words[1] = e->fn_typed ? (u32)(uintptr_t)e->fn_typed : 0;
-      words[2] = e->fn_typed ? e->typed_sig : 0;
-      typed += e->fn_typed ? 1 : 0;
+      words[1] = typed_entry ? (u32)(uintptr_t)e->fn_typed : 0;
+      words[2] = typed_entry ? e->typed_sig : 0;
+      typed += typed_entry ? 1 : 0;
     }
     installed++;
   }
