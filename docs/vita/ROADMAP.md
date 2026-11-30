@@ -423,15 +423,16 @@ the title's music, the Naughty Dog and logo intros (VAG streams from
 `VAGWAD.ENG`) and the title's sound effects. The long-term spectrum is each of
 40 bands' energy over the 30 s.
 
-| Audio, the title's first 30 s      | Desktop against desktop | Desktop against Vita   |
-| ---------------------------------- | ----------------------- | ---------------------- |
-| Level (dBFS)                       | -29.33 and -29.33       | -29.33 and -29.33      |
-| Long-term spectrum correlation     | 1.0000                  | 1.0000                 |
-| Long-term spectrum difference      | 0.04 dB                 | 0.05 dB                |
-| Spectrum correlation, 21 ms frames | 0.991                   | 0.886                  |
-| Sounds and streams started         | 100 and 114, 95 matched | 100 and 96, 89 matched |
-| Streams `NDINTRO`, `LOINTRO`       | 0.35 s, 15.74 s         | 0.27 s, 15.75 s        |
+| Audio, the title's first 30 s           | Desktop against desktop | Desktop against Vita   |
+| --------------------------------------- | ----------------------- | ---------------------- |
+| Level (dBFS)                            | -29.33 and -29.33       | -29.33 and -29.33      |
+| Long-term spectrum correlation          | 1.0000                  | 1.0000                 |
+| Long-term spectrum difference           | 0.04 dB, 0.01 dB        | 0.05 dB, 0.03 dB       |
+| Spectrum correlation, 21 ms frames      | 0.991, 0.970            | 0.886, 0.921           |
+| Sounds started, first run               | 100 and 114, 95 matched | 100 and 96, 89 matched |
+| Streams `NDINTRO`, `LOINTRO`, first run | 0.35 s, 15.74 s         | 0.27 s, 15.75 s        |
 
+Two runs of the whole check; where a cell has one number, both runs gave it.
 Sounds match when the same bank and sound start within 1 s. Without
 `--headless-fps` the game runs as fast as it can (200 to 270 frames a second in
 Vita3K, more on the desktop) and the title's intro is cut short at a rate that
