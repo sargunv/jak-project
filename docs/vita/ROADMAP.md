@@ -14,17 +14,19 @@ come after Jak 1.
 - The phase 0 memory and executable memory spikes run in Vita3K. Their results
   below are provisional until they run on a Vita.
 - The desktop reference builds natively on an Apple Silicon Mac (arm64),
-  `goalc-test` passes there (1734 tests with CI's filter, the 42 goal2c ones
-  included), and Jak 1's data builds from an ISO. `mise run desktop:smoke` boots
-  Jak 1 without a display and starts play at a continue point in each of 13
-  levels, unattended.
+  `goalc-test` passes there (1740 tests with CI's filter, the 42 goal2c and 6
+  index lowering ones included), and Jak 1's data builds from an ISO.
+  `mise run desktop:smoke` boots Jak 1 without a display and starts play at a
+  continue point in each of 13 levels, unattended.
 - goal2c, jak-vita's GOAL to C backend, is in goalc. On the desktop, every Jak 1
   function runs translated in mixed mode (10025 functions) except the kernel's 8
   asm functions, which run as a native kernel in C++ instead, the design the
   Vita's ARMv7 kernel uses. `mise run desktop:goal2c-suite` passes: every
   frame's DMA chain and game state match goalc's code and goalc's kernel for a
   minute after a jump to each level, and over 3 minutes of recorded play from
-  boot.
+  boot. Two objects never load in the suite's checks, so their 13 functions are
+  translated but unchecked: `evilbro` (11, the intro level's INT.DGO) and
+  `demo-obs` (2, the demo level; `demo-start` passes when run by hand).
 - The backend is goal2c's LLVM IR (the user's decision, ahead of hardware
   numbers). Mixed mode and the suite build the game from the IR by default; the
   C is still written from the same walk and builds with `--c`. The phase 0 bench
@@ -36,12 +38,15 @@ come after Jak 1.
   `training-start` and `village1-hut` with Jak standing in the level
   (`mise run vita:boot --place training-start`). All of its GOAL code is native:
   goal2c's C for 518 objects, 10076 functions and their top levels, and the
-  kernel's 8 asm functions written for ARMv7. No sound, no picture yet.
+  kernel's 8 asm functions written for ARMv7. The kernel's jumps and `(break)`
+  are translated the same way as in desktop mixed mode, so the suite checks that
+  C on the desktop first. No sound, no picture, no input yet.
 - The renderer builds for the Vita on vitaGL (`replay.vpk`). The desktop game
   saves frame captures, and `render-replay` draws them identically to the game.
   In Vita3K, with a `libshacccg.suprx` from a Vita, every shader Jak 1 draws
   compiles, and a replayed Geyser Rock frame matches the desktop's (PSNR 29.4
-  dB, below). Each kind of renderer alone matches too. Not run on a Vita.
+  dB, below). Each kind of renderer alone matches too. Not run on a Vita, and
+  not yet in the game runtime, which is built without the renderer.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
   the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
@@ -68,16 +73,22 @@ come after Jak 1.
    window works now (in deterministic mode the game sees no display, as in
    jak-vita, so a recording replays the same headless); it needs a player
    (README, "Recording play").
-5. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
+5. The suite's last two objects: add `demo-start` and `title-start` to
+   `SUITE_PLACES` (`vita/scripts/goal2c-mixed.py`), and find a jump or a replay
+   that loads INT.DGO (the opening cutscene) for `evilbro`.
+6. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
    costs; replays compared with ARM traces from the desktop.
-6. Renderer: run `replay.vpk` on a Vita (README's
+7. The renderer in the game runtime: build `Release-vita` with vitaGL instead of
+   `OG_VITA_NO_RENDERER`, with the replay app's heap and vitaGL pool sizes and
+   memory left for two levels' fr3 data. Then sound (sceAudioOut) and input.
+8. Renderer: run `replay.vpk` on a Vita (README's
    [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
    More captures (beach, village, a cutscene, the HUD and text), then: the PS2's
    constant-alpha blends (no `glBlendColor`), etie's normals
    (`GL_INT_2_10_10_10_REV`, which sce_gxm lacks), 32-bit integer attributes
    (`FullScreenDraw`), vitaGL's shader cache (it drops uniform blocks), memory
    (below) and DXT textures.
-7. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
+9. For renderer work in Vita3K: a `libshacccg.suprx` from a Vita.
 
 ## How the plan changed
 
@@ -156,7 +167,6 @@ come after Jak 1.
   now, with unchanged bytes on 64-bit hosts.
 - **Executable memory works in Vita3K** (16 MB), so decision 4's later step,
   code compiled on the host and sent to the Vita, stays possible.
-
 - **The Vita runtime came before phase 1 and 2 finished.** goal2c already
   translates all of Jak 1 (only the kernel's 8 asm functions are left, and the
   runtime has them natively), so the runtime boots the whole game natively now,
@@ -167,6 +177,18 @@ come after Jak 1.
   skip a lookup.
 - **The command channel is a file** on the memory card, not a socket: it works
   in Vita3K and on a Vita without a network, and over FTP with vitacompanion.
+- **One translation of the kernel's jumps for the desktop and the Vita.** The
+  runtime and mixed mode each taught goal2c the `.jr` jumps of `deactivate`,
+  `enter-state` and `compute-alignment!`. The runtime's version left those
+  functions out of mixed mode; mixed mode's installs them with the native kernel
+  (`G2C_FN_KERNEL_JUMP`). The merge keeps mixed mode's, so the suite checks the
+  same C the Vita runs. Top levels and untranslated entries stay Vita-only
+  (`#ifndef G2C_PC_MIXED`). `(break)` calls `g2c_break`: a trap on the desktop,
+  as goalc's code does, and on the Vita `g2c_rt_break`, which logs it and goes
+  on, since there's no debugger to stop in.
+- **The renderer and the runtime were built apart.** The renderer is checked
+  from desktop frame captures in a replay app of its own, the runtime without a
+  display. Joining them is the next phase 3 and 5 step.
 
 ## Done
 
@@ -302,9 +324,10 @@ Vita runtime (phase 3):
 - [x] Data bundle (`vita:data`): `out/jak1/iso` onto the memory card of a Vita3K
       state folder of the runtime's own, or into a folder for a Vita.
 - [ ] Native code from goal2c's LLVM IR (the backend chosen for the Vita).
-- [ ] `misty-start` from the title: a level heap overrun (101808 bytes) when its
+- [ ] `misty-start` from the title: a level heap overrun (about 100 KB) when its
       DGO loads, then an abort.
-- [ ] Sound output (sceAudioOut), input, the renderer.
+- [ ] Sound output (sceAudioOut), input, the renderer (only in the replay app so
+      far).
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -341,14 +364,16 @@ Phase 0 spikes:
 ### The Vita runtime in Vita3K
 
 Method: `mise run vita:boot --place <point>` on an M-series Mac mini (Vita3K
-build 4348; times from the script, Vita3K's own startup included).
+build 4477, after merging the runtime and the renderer into `vita/port`; times
+from the script, Vita3K's own startup included; build 4348 gave the same within
+a second).
 
 | Check                                         | Result                                       |
 | --------------------------------------------- | -------------------------------------------- |
-| Boot to the title (`GAMEPLAY: enter title`)   | 5 s (12 s on a heavily loaded machine)       |
-| `start training-start`, `level` answers       | `training`, `target-stance` after 11 s       |
+| Boot to the title (`GAMEPLAY: enter title`)   | 6 s (12 s on a heavily loaded machine)       |
+| `start training-start`, `level` answers       | `training`, `target-stance` after 12 s       |
 | `start village1-hut`                          | `village1`, `target-stance` after 11 s       |
-| `start misty-start`                           | level heap overrun, abort                    |
+| `start misty-start`                           | level heap overrun (101776 bytes), abort     |
 | Calls to function objects without native code | 0                                            |
 | Main memory left (extended mode)              | 77 MB after GOAL memory (128) and heap (160) |
 | VPK                                           | 10.7 MB                                      |
@@ -382,7 +407,10 @@ of 255, PSNR, share of pixels off by more than 32):
 
 The differences are spread over textured surfaces (texture filtering), not
 missing geometry. Vita3K's frame rate (311 frames in 20 s for everything) isn't
-a Vita's.
+a Vita's. After merging into `vita/port` (whose `bones.gc` zeroes blerc weights,
+so the capture isn't the same frame byte for byte), the same task gives mean
+4.17, PSNR 28.7 dB and 2.4% over 32 for everything; `render-replay` still
+matches the game's own screenshot exactly.
 
 ### Executable memory (Vita3K, provisional)
 
@@ -510,6 +538,10 @@ catches and as many throws, 753 state jumps and 310 jumps to
 (not the whole suite: the C isn't validated each time any more). The 16-byte
 lambda patch was checked by forcing it on every lambda (a temporary build):
 `misty-start` matched for 30 s with all 1510 patched lambdas entered that way.
+After merging the Vita runtime and renderer into `vita/port`, the suite passes
+again: 31 of 31, 143198 frames compared in 233 s. With `--c`, `kernel` and
+`engine/math` at `village1-hut` match for 30 s (461 functions, the kernel's
+jumps included).
 
 Functions translated count the ones loaded: functions in the debug segment
 (inspect methods, `defun-debug`) only load with `-debug`, which only the

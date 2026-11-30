@@ -6,9 +6,11 @@ to the Android port. The plan is
 of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
 Vita runtime in Vita3K without a display, all of its code native, and reaches a
 level ([the game runtime](#the-game-runtime)); it has no picture or sound yet.
-Also here: the toolchain, the emulator set up for unattended runs, the desktop
-reference on macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop
-game in mixed mode, and the phase 0 spikes and bench, run in Vita3K.
+Apart from it, the renderer draws a frame captured on the desktop in Vita3K
+([the renderer](#the-renderer)); the two aren't joined yet. Also here: the
+toolchain, the emulator set up for unattended runs, the desktop reference on
+macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
+mode, and the phase 0 spikes and bench, run in Vita3K.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -483,7 +485,10 @@ What goal2c can't translate, the runtime has natively:
   code on another stack).
 - The kernel's jumps inside translated code (`enter-state`'s jump to the new
   state's code on a reset stack, `deactivate` and `abandon-thread`'s jump to
-  `return-from-thread`): goal2c turns their `.jr` into `g2c_rt_jr`.
+  `return-from-thread`): goal2c turns their `.jr` into `g2c_rt_jr`, the same C
+  that desktop mixed mode checks with its native kernel.
+- `(break)`, GOAL's stop for the debugger: a trap on the desktop, while the
+  Vita's `g2c_rt_break` logs it (`[vita] GOAL break`) and goes on.
 - The C++ functions GOAL calls: `GOAL_C_FN(f)` at each registration
   (`game/kernel/common/goal_c_fn.h`) makes an adapter at compile time that takes
   GOAL's eight 64-bit arguments and converts them to `f`'s parameter types,
@@ -712,3 +717,12 @@ and `GAME.fr3` and `training.fr3` in `ux0:data/opengoal/out/jak1/fr3/`. It
 compiles the shaders (a minute or so), draws the frame for 20 s and exits; its
 log is `ux0:data/opengoal/replay.log` (frames drawn in 20 s), and a screenshot
 (PS + START) compares with `desktop.png` through `vita/scripts/image-diff.py`.
+
+The game runtime (`opengoal.vpk`, "OpenGOAL", `OGVT00010`) reads its data from
+`ux0:data/opengoal`: write the bundle to a folder with
+`mise run vita:data --dest <dir>` (1.35 GB, from the same build as the VPK) and
+copy that folder's contents there. It boots Jak 1 without a display to the title
+screen; to start play, write `start training-start` to
+`ux0:data/opengoal/cmd/in.txt` (the runtime deletes it once read) and read the
+answer in `cmd/out.txt`. Its logs are `ux0:data/opengoal/log/jak1.log` and
+`boot.log`.
