@@ -1,0 +1,135 @@
+"""A run of the Vita runtime in Vita3K that a script drives through the command channel.
+
+Used by vita-platform.py. The runtime reads commands from ux0:data/opengoal/cmd/in.txt and appends
+"> <command>" and its result to cmd/out.txt (game/vita/vita_commands.cpp); the files are on the
+memory card of the Vita3K state folder ($OG_VITA3K_STATE, default $VITA3K_HOME/home-runtime).
+"""
+
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+VPK = ROOT / "out/build/Release-vita/game/opengoal.vpk"
+
+
+def state_dir() -> pathlib.Path:
+    home = os.environ.get("VITA3K_HOME")
+    if not home:
+        sys.exit("error: VITA3K_HOME isn't set (mise sets it)")
+    return pathlib.Path(
+        os.environ.get("OG_VITA3K_STATE", os.path.join(home, "home-runtime"))
+    )
+
+
+def ux0() -> pathlib.Path:
+    return state_dir() / "Library/Application Support/Vita3K/Vita3K/fs/ux0"
+
+
+def data_dir() -> pathlib.Path:
+    return ux0() / "data/opengoal"
+
+
+class Session:
+    """Vita3K running the runtime. Use as a context manager: it stops Vita3K on the way out."""
+
+    def __init__(self, out: pathlib.Path, timeout: int = 600, vpk: pathlib.Path = VPK):
+        self.out = out
+        self.timeout = timeout
+        self.vpk = vpk.resolve()
+        self.data = data_dir()
+        self.proc = None
+        self.start_time = 0.0
+        if not (self.data / "out/jak1/iso/KERNEL.CGO").exists():
+            sys.exit(f"error: no data bundle in {self.data}: run vita-data.py first")
+
+    def __enter__(self):
+        for f in ("cmd/in.txt", "cmd/out.txt", "log/jak1.log", "log/boot.log"):
+            (self.data / f).unlink(missing_ok=True)
+        self.out.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            str(ROOT / "vita/tools/vita3k-run.sh"),
+            str(self.vpk),
+            "--timeout",
+            str(self.timeout),
+            "--screenshot-at",
+            "0",
+            "--out",
+            str(self.out),
+            "--log",
+            "ux0:data/opengoal/log/boot.log",
+            "--log",
+            "ux0:data/opengoal/log/jak1.log",
+        ]
+        env = dict(os.environ, OG_VITA3K_STATE=str(state_dir()))
+        # a file, not a pipe: vita3k-run.sh prints the logs, more than a pipe holds
+        self.run_log = open(self.out / "run.txt", "w")
+        self.proc = subprocess.Popen(
+            cmd, env=env, stdout=self.run_log, stderr=subprocess.STDOUT
+        )
+        self.start_time = time.monotonic()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+        return False
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.start_time
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        if self.proc is None:
+            return
+        if self.proc.poll() is None:
+            subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{self.vpk}"], check=False)
+        self.proc.wait()
+        self.run_log.close()
+        self.proc = None
+
+    def log(self) -> str:
+        p = self.data / "log/jak1.log"
+        return p.read_text(errors="replace") if p.exists() else ""
+
+    def wait_log(self, pattern: str, timeout: float) -> bool:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and self.alive():
+            if re.search(pattern, self.log()):
+                return True
+            time.sleep(0.5)
+        return bool(re.search(pattern, self.log()))
+
+    def command(self, line: str, timeout: float = 30) -> str:
+        """Sends a command and returns its result (the lines after "> <command>")."""
+        cmd_dir = self.data / "cmd"
+        cmd_dir.mkdir(exist_ok=True)
+        out = cmd_dir / "out.txt"
+        before = out.read_text(errors="replace") if out.exists() else ""
+        (cmd_dir / "in.txt").write_text(line + "\n")
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and self.alive():
+            text = out.read_text(errors="replace") if out.exists() else ""
+            new = text[len(before) :]
+            marker = f"> {line}\n"
+            if marker in new and not (cmd_dir / "in.txt").exists():
+                result = new.split(marker, 1)[1]
+                if result.endswith("\n") and result.strip():
+                    return result.split("\n> ", 1)[0].rstrip("\n")
+            time.sleep(0.25)
+        return "error no answer to " + line
+
+    def wait_command(self, line: str, pattern: str, timeout: float, every: float = 2):
+        """Repeats a command until its result matches pattern; returns the last result."""
+        end = time.monotonic() + timeout
+        result = ""
+        while time.monotonic() < end and self.alive():
+            result = self.command(line, timeout=max(5, end - time.monotonic()))
+            if re.search(pattern, result):
+                return result
+            time.sleep(every)
+        return result
