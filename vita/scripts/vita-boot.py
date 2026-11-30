@@ -211,8 +211,8 @@ def main() -> int:
                 (data / "cmd/in.txt").write_text("level\n")
                 sent = time.monotonic()
     if proc.poll() is None:
-        # done early: stop this VPK's Vita3K (vita3k-run.sh then collects the logs)
-        subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{vpk}"])
+        # done early: stop this run's Vita3K (vita3k-run.sh then collects the logs)
+        proc.terminate()
     proc.wait()
     os.close(run_log)
     run_out = (OUT.parent / "OGVT00010-run.txt").read_text(errors="replace")

@@ -148,7 +148,7 @@ def vita(args, until: int, out: pathlib.Path) -> str:
                 if last >= until:
                     break
             if proc.poll() is None:
-                subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{vpk}"])
+                proc.terminate()
             proc.wait()
     finally:
         (data / "env.txt").unlink(missing_ok=True)

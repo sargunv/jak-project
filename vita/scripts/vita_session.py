@@ -100,7 +100,7 @@ class Session:
         if self.proc is None:
             return
         if self.proc.poll() is None:
-            subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{self.vpk}"], check=False)
+            self.proc.terminate()
         self.proc.wait()
         self.run_log.close()
         self.proc = None

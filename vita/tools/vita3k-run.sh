@@ -139,6 +139,11 @@ CFFIXED_USER_HOME="$home" \
 pid=$!
 start=$SECONDS
 timed_out=0
+# SIGTERM (a script that's done early): stop this run's Vita3K and collect its results as on a
+# timeout. Scripts used to pkill every Vita3K of their VPK, which also stopped other runs of the
+# same VPK, with nothing in their logs but "Shutting down game".
+stop_asked=0
+trap 'stop_asked=1' TERM
 pending=(${shots_at[@]+"${shots_at[@]}"})
 fired=0
 while kill -0 $pid 2>/dev/null; do
@@ -147,6 +152,7 @@ while kill -0 $pid 2>/dev/null; do
     timed_out=1
     break
   fi
+  ((stop_asked)) && break
   # --screenshot-when: due once the app's file holds the text
   if [[ -n $shot_when ]]; then
     when_file=$(host_path "${shot_when%%:*}:$(cut -d: -f2 <<<"$shot_when")")
@@ -163,8 +169,8 @@ while kill -0 $pid 2>/dev/null; do
   fi
   sleep 0.1
 done
-if ((timed_out)); then
-  echo "Still running after ${timeout}s, stopping Vita3K"
+if ((timed_out || stop_asked)); then
+  ((timed_out)) && echo "Still running after ${timeout}s, stopping Vita3K"
   kill -TERM $pid 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     kill -0 $pid 2>/dev/null || break

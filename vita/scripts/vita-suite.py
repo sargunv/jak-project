@@ -104,7 +104,7 @@ class Vita3K:
 
     def stop(self) -> None:
         if self.running():
-            subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{self.vpk}"])
+            self.proc.terminate()
         self.proc.wait()
         self.run_log.close()
 

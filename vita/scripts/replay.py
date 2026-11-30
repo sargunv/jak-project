@@ -25,6 +25,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -51,7 +52,11 @@ def capture(place: str, frame: int, out: pathlib.Path) -> None:
         OG_FRAME_CAPTURE_FRAMES=str(frame),
         OG_SCREENSHOT_DIR=str(out),
     )
-    cmd = [str(GK), "--disable-ansi", "--game", "jak1", "--port", "8152"]
+    # a free port: other runs of the game may be up at the same time
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    cmd = [str(GK), "--disable-ansi", "--game", "jak1", "--port", str(port)]
     cmd += ["--proj-path", str(ROOT), "--config-path", config, "--", "-boot", "-fakeiso"]
     shot = out / f"frame-{frame:05}.png"
     with open(out / "gk.log", "w") as log:

@@ -97,7 +97,7 @@ def vita(args, out: pathlib.Path) -> dict:
                 drawn_at = time.monotonic()
             # a moment for the screenshot and the capture to be written in full
             if drawn_at is not None and time.monotonic() - drawn_at > 5:
-                subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{VPK}"])
+                proc.terminate()
                 break
         proc.wait()
     (data / "env.txt").unlink(missing_ok=True)
