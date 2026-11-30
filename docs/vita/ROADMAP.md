@@ -40,13 +40,20 @@ come after Jak 1.
   goal2c's C for 518 objects, 10076 functions and their top levels, and the
   kernel's 8 asm functions written for ARMv7. The kernel's jumps and `(break)`
   are translated the same way as in desktop mixed mode, so the suite checks that
-  C on the desktop first. No sound, no picture, no input yet.
+  C on the desktop first. No sound or input yet.
 - The renderer builds for the Vita on vitaGL (`replay.vpk`). The desktop game
   saves frame captures, and `render-replay` draws them identically to the game.
   In Vita3K, with a `libshacccg.suprx` from a Vita, every shader Jak 1 draws
-  compiles, and a replayed Geyser Rock frame matches the desktop's (PSNR 29.4
-  dB, below). Each kind of renderer alone matches too. Not run on a Vita, and
-  not yet in the game runtime, which is built without the renderer.
+  compiles, and a replayed Geyser Rock frame matches the desktop's (PSNR 26.3 dB
+  with DXT5 textures, 28.7 dB without, below). Each kind of renderer alone
+  matches too. Not run on a Vita.
+- The game runtime draws with that renderer: `vita:runtime` builds it in, and
+  the game boots on the screen in Vita3K, with compiled shaders cached across
+  runs. The title screen draws. Play doesn't yet: once Sandover and Geyser Rock
+  are both loaded (`vita:boot --place training-start`), the run stops within a
+  few seconds, with newlib's heap corrupt or Vita3K faulting on writes to memory
+  the GPU read (below, "Next"). Without the display (`--no-display`) the same
+  boots reach `training-start` and `village1-hut` as before.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
   the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
@@ -78,13 +85,26 @@ come after Jak 1.
    that loads INT.DGO (the opening cutscene) for `evilbro`.
 6. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
    costs; replays compared with ARM traces from the desktop.
-7. The renderer in the game runtime: build `Release-vita` with vitaGL instead of
-   `OG_VITA_NO_RENDERER`, with the replay app's heap and vitaGL pool sizes and
-   memory left for two levels' fr3 data. Then sound (sceAudioOut) and input.
+7. The renderer in the game runtime: the game stops a few seconds after Geyser
+   Rock and Sandover are both loaded. What's known: it isn't one bucket renderer
+   (`OG_RENDER_ONLY=sky` stops too) and not DXT (`OG_VITA_DXT=0` too);
+   `mallinfo` reads garbage just before (a corrupt heap); Vita3K logs "Unhandled
+   write protected region" at addresses in vitaGL's video memory pool, or faults
+   host side in a memcpy from address 0. It depends on where vitaGL's memory
+   goes: with its main memory pool at 24 MB (its 32 MB circular pool for
+   per-frame data overflows into newlib's heap) both levels load and the stop
+   comes after; with 48 to 112 MB, or with `vglUseExtraMem(GL_FALSE)`, it stops
+   while Sandover loads. The replay app (one level, all of vitaGL's memory in
+   its pools, no unloads) never stops. Suspects: vitaGL memory freed and reused
+   while Vita3K still tracks it (unloads, copy-on-write of buffers the GPU used
+   this frame, the circular pool's overflow), and the index lowering's "view"
+   buffers (`vitagl_compat.cpp`), which point into other buffers. A Vita would
+   tell whether it's Vita3K. Then sound (sceAudioOut) and input.
 8. Renderer: run `replay.vpk` on a Vita (README's
    [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
-   More captures (beach, village, a cutscene, the HUD and text), then: the PS2's
-   constant-alpha blends (no `glBlendColor`), etie's normals
+   More captures (beach, a cutscene, the HUD and text), then: the PS2's
+   constant-alpha blends in the shaders (`vitagl_compat.cpp` picks the nearest
+   factors sce_gxm has: exact for 0 and 1), etie's normals
    (`GL_INT_2_10_10_10_REV`, which sce_gxm lacks), 32-bit integer attributes
    (`FullScreenDraw`), vitaGL's shader cache (it drops uniform blocks), memory
    (below) and DXT textures.
@@ -92,6 +112,16 @@ come after Jak 1.
 
 ## How the plan changed
 
+- **Textures compressed on load first, pre-encoding later.** The plan has
+  `vita:data` pre-encode DXT1/DXT5. Measured, textures are a small part of a
+  level (12-14 MB with mipmaps, against 46-54 MB of unpacked tie), so the first
+  step was cheaper: vitaGL compresses each mip level to DXT5 as the loader
+  uploads it, and the loader keeps only tie's drawn level of detail (a third of
+  it). Pre-encoding still saves load time on a Vita, and DXT1 for textures
+  without partial alpha would halve them again.
+- **64 MB of GOAL memory on the Vita.** The Vita commits all of a memory block,
+  and retail Jak 1 uses under 63 MB of the desktop's 128 (no debug heap), so the
+  Vita's GOAL memory is 64 MB, which left the room for the renderer.
 - **Mixed mode runs on arm64, not x86-64.** The plan had the backend target
   x86-64 for the desktop check, as jak-vita does on Linux. This Mac has no
   Rosetta 2, and Colima's Linux VM runs x86-64 only through QEMU, too slow to
@@ -355,6 +385,8 @@ Phase 0 spikes:
   - [x] Every shader Jak 1 draws compiles with libshacccg (Vita3K).
   - [x] A replayed Geyser Rock frame in Vita3K matches the desktop's.
   - [ ] The same on a Vita.
+  - [ ] In the game runtime: the title draws; play stops once two levels are
+        loaded (Next, 7).
 - [ ] Phase 6: audio and input.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
@@ -390,6 +422,12 @@ span 42 MB for 350 KB of data), 251 MB with Geyser Rock's level loaded and
 unpacked. The app uses a 276 MB heap and a 40 MB vitaGL RAM pool in extended
 mode. Compiling every shader takes about 60 s in Vita3K.
 
+Sandover (`--place village1-hut --frame 1400`, DXT5 textures, only LOD 0): mean
+4.54, PSNR 25.4 dB, 3.4% of pixels over 32 off. There `render-replay` against
+the game's own screenshot isn't exact (mean 0.68, PSNR 33.2 dB): tie's wind
+sways palm fronds from state the renderer keeps across frames, which a capture
+doesn't hold.
+
 Vita3K 4477 against `render-replay` at 960x544 without MSAA, screenshot after
 the app drew the frame 30 times (`report.json`; mean difference per channel out
 of 255, PSNR, share of pixels off by more than 32):
@@ -411,6 +449,42 @@ a Vita's. After merging into `vita/port` (whose `bones.gc` zeroes blerc weights,
 so the capture isn't the same frame byte for byte), the same task gives mean
 4.17, PSNR 28.7 dB and 2.4% over 32 for everything; `render-replay` still
 matches the game's own screenshot exactly.
+
+### Renderer memory (Vita3K)
+
+Method: `render-replay --memory out/jak1/fr3/<level>.fr3` on the desktop (what
+the loader holds once a level is read and unpacked), and the game runtime's
+`[vita] memory` lines (`jak1.log`, after each level's upload) and the replay
+app's, in Vita3K 4477.
+
+| fr3 (MB)                          | GAME      | training   | village1    |
+| --------------------------------- | --------- | ---------- | ----------- |
+| file / decompressed               | 1.0 / 5.5 | 7.1 / 24.8 | 10.9 / 35.0 |
+| textures RGBA8, with mipmaps      | 5.9       | 11.9       | 14.0        |
+| the same as DXT (with mipmaps)    | 1.3       | 2.2        | 2.3         |
+| tie unpacked (vertices + indices) | 0         | 46.3       | 53.8        |
+| of which LOD 0                    | 0         | 14.6       | 17.6        |
+| tfrag, shrub unpacked             | 0         | 5.8        | 10.6        |
+
+Tie, 32 bytes a vertex with every instance baked in, is most of a level, and
+only one of its four levels of detail is drawn. On the Vita the loader keeps
+only the drawn LOD, unpacks tie trees one at a time as it uploads them, frees
+uploaded vertices, and makes level textures DXT5 (vitaGL compresses each mip
+level as it's given). The replay app at Geyser Rock went from 227 MB of heap to
+122 MB with them; at Sandover it's 134 MB.
+
+In the game runtime: newlib's heap holds 31 MB before the renderer, 79 MB after
+it's made (its CPU-side buffers), 90 MB at the title, 124-138 MB with Sandover
+and 164-186 MB with Geyser Rock too. The renderer's own buffers: 33 MB of
+per-frame (stream) buffers, most from `sprite` (8.4 MB), `debug` and `subtitle`
+(6.8 MB), `Generic2` (6.5 MB at 150,000 vertices, 21 MB at the desktop's
+500,000) and the ocean (5.6 MB). With both levels, vitaGL holds 62 MB of static
+buffers and 16 MB of textures (first levels): its 96 MB video memory pool takes
+about 36-56 MB of buffers, and the rest goes to its main memory pool or newlib's
+heap. GOAL memory is 64 MB on the Vita (retail Jak 1's global heap ends at 63
+MB): with 128 MB there was no room for the renderer.
+
+DXT costs about 2.4 dB of PSNR in the replay (Geyser Rock 28.7 to 26.3 dB).
 
 ### Executable memory (Vita3K, provisional)
 

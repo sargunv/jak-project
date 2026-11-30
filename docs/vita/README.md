@@ -4,10 +4,11 @@ Work toward Jak 1 on the PS Vita, then Jak 2 and Jak 3, kept in this fork next
 to the Android port. The plan is
 [issue #3](https://github.com/sargunv/jak-project/issues/3): compile GOAL ahead
 of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
-Vita runtime in Vita3K without a display, all of its code native, and reaches a
-level ([the game runtime](#the-game-runtime)); it has no picture or sound yet.
-Apart from it, the renderer draws a frame captured on the desktop in Vita3K
-([the renderer](#the-renderer)); the two aren't joined yet. Also here: the
+Vita runtime in Vita3K, all of its code native, and reaches a level without a
+display ([the game runtime](#the-game-runtime)). With the display, the title
+screen draws, and play stops soon after two levels are loaded (ROADMAP, Next).
+The renderer draws frames captured on the desktop in Vita3K close to the
+desktop's ([the renderer](#the-renderer)). No sound or input yet. Also here: the
 toolchain, the emulator set up for unattended runs, the desktop reference on
 macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
 mode, and the phase 0 spikes and bench, run in Vita3K.
@@ -49,7 +50,8 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                          |
 | `vita/scripts/check-vita-shaders.py`                            | Translates the shaders as the Vita does, and compiles the Cg with NVIDIA's cgc                 |
 | `vita/scripts/image-diff.py`                                    | Mean difference and PSNR of two screenshots                                                    |
-| `game/vita/`                                                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel                |
+| `game/vita/`                                                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel, vitaGL setup  |
+| `vita/vitagl.cmake`                                             | vitaGL built from source with `vita/patches/`, for the runtime and the replay app              |
 | `game/graphics/vitagl_compat.*`                                 | OpenGL features the renderer uses that vitaGL lacks, indexed draws sce_gxm can take            |
 | `game/graphics/index_lowering.h`                                | Restarted strips to triangle lists, and 16-bit index batches                                   |
 | `game/graphics/opengl_renderer/FrameCapture.*`, `FrameReplay.*` | Frame captures and their replay                                                                |
@@ -454,10 +456,11 @@ mise run vita:boot      # boots Jak 1 in Vita3K without a display, to the title 
 ```
 
 `vita:runtime` builds `gk` with VitaSDK from the top-level CMake project (preset
-`Release-vita`): the C++ runtime, the overlord and 989snd, without the renderer
-(it runs as with `--no-display`), audio output, the tools, Discord or the
+`Release-vita`): the C++ runtime, the overlord and 989snd, and the renderer on
+vitaGL ([below](#the-display)), without audio output, the tools, Discord or the
 terminal REPL. Every Vita change sits behind `__vita__`, `VITA` (set by
-VitaSDK's toolchain file) or `OG_VITA_NO_RENDERER`.
+VitaSDK's toolchain file) or `OG_VITA_NO_RENDERER` (`-DOG_VITA_RENDERER=OFF`
+builds without the renderer).
 
 The Vita runs no code from GOAL memory. `vita:goal2c`
 (`vita/scripts/vita-goal2c.py`, also the first step of `vita:runtime`)
@@ -501,8 +504,10 @@ GOAL addresses): the kernel on the GOAL kernel stack at the top of GOAL memory,
 processes on `*dram-stack*`. C++ calls into GOAL move to the kernel stack.
 
 Memory: the app runs in extended mode (`ATTRIBUTE2=12`, 365 MB in Vita3K). GOAL
-memory is a 128 MB block of its own, newlib's heap is 160 MB, which leaves 77
-MB.
+memory is a 64 MB block of its own (the desktop's is 128 MB; retail Jak 1 uses
+under 63, and there's no room for `-debug`'s debug heap), newlib's heap is 256
+MB and vitaGL's main memory pool 24 MB, which leaves 21 MB. vitaGL also has a 96
+MB pool in video memory.
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
@@ -510,7 +515,12 @@ seconds with the IOP threads' states). Vita3K doesn't show what an app prints,
 so the logs are files. `ux0:data/opengoal/args.txt` holds the runtime's command
 line if present (`vita:data --args "..."`; add `-v` to flush the log on each
 line); without it,
-`--no-display -g jak1 --proj-path ux0:data/opengoal --config-path ux0:data/opengoal/user -- -boot -fakeiso`.
+`-g jak1 --proj-path ux0:data/opengoal --config-path ux0:data/opengoal/user -- -boot -fakeiso`
+(with `--no-display` in a build without the renderer).
+`ux0:data/opengoal/env.txt` sets environment variables first (`NAME=VALUE`
+lines; `vita:boot --env`), such as `OG_FRAME_CAPTURE_FRAMES` and
+`OG_SCREENSHOT_DIR` for frame captures made on the Vita, which `render-replay`
+draws on the desktop.
 
 The command channel (`game/vita/vita_commands.cpp`) takes commands instead of
 REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
@@ -518,12 +528,47 @@ REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 `ps`, `level`, and `start <continue point>`. `vita:boot --place <point>` uses it
 to start play at a continue point.
 
-`vita:data` (`vita/scripts/vita-data.py`) puts `out/jak1/iso` on the memory card
-of `$VITA3K_HOME/home-runtime`, a Vita3K state folder of its own
-(`OG_VITA3K_STATE`), so runs of the game don't share Vita3K's log and memory
-card with other apps' runs. `--dest DIR` writes the bundle to a folder instead,
-to copy to `ux0:data/opengoal` on a Vita. The bundle must come from the same
-build as the C: the runtime finds every function at its offset in the objects.
+The heartbeat in `boot.log` also has an `EE:` line: the kernel dispatches so far
+and the GOAL process running, to tell a stuck game from a slow one.
+
+`vita:data` (`vita/scripts/vita-data.py`) puts `out/jak1/iso` and `out/jak1/fr3`
+(the renderer's levels) on the memory card of `$VITA3K_HOME/home-runtime`, a
+Vita3K state folder of its own (`OG_VITA3K_STATE`), so runs of the game don't
+share Vita3K's log and memory card with other apps' runs, and copies
+`libshacccg.suprx` into its `ur0:data` from the default state's. `--dest DIR`
+writes the bundle to a folder instead, to copy to `ux0:data/opengoal` on a Vita.
+The bundle must come from the same build as the C: the runtime finds every
+function at its offset in the objects.
+
+### The display
+
+The game draws with the renderer on vitaGL (`game/vita/vita_display.cpp`,
+`game/graphics/pipelines/opengl.cpp`'s `__vita__` parts): vitaGL at 960x544
+without MSAA, where the desktop has an SDL OpenGL context. The SDL window stays,
+without OpenGL, for the display and input managers. No ImGui windows, no splash
+screen. Frames are paced by the display: with vsync, each swap waits for 60 /
+the target frame rate vertical blanks (`set-frame-rate!` 30 waits for two).
+Shaders are in the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
+`ux0:data/opengoal/shader-cache` (a minute in Vita3K the first time, seconds
+after).
+
+`vita:boot` boots with the display unless `args.txt` says `--no-display`
+(`vita:boot --no-display` writes that). With the display it waits for the title
+to finish loading Sandover before `--place` (a continue point started during
+that load waits for it forever), takes a screenshot of Vita3K's window
+`--shot-after` seconds after the place is reached, and fails on OpenGL errors
+(`[vita] OpenGL error`, checked each frame and after each bucket renderer, which
+the log names). `--env NAME=VALUE` writes `env.txt`, `--vita3k-config` passes a
+Vita3K setting. `OG_RENDER_ONLY=tfrag,tie` (in `env.txt`) turns on only those
+kinds of bucket renderers, and `OG_VITA_DXT=0` uploads level textures as RGBA8.
+
+What the Vita does to fit, measured in the ROADMAP: level textures are DXT5 with
+their mipmaps (vitaGL compresses each level), the loader keeps only the level of
+detail the renderers draw, unpacks tie trees one at a time as it uploads them
+and frees uploaded vertices, `Generic2` holds 150,000 vertices, and GOAL memory
+is 64 MB. The log's `[vita] memory` lines (after each level's upload, the first
+frame and every 1800 frames) give newlib's heap and what vitaGL holds, by where
+it put it.
 
 ## Develop
 
@@ -624,6 +669,8 @@ mise run vita:replay --steps desktop,vita --only tie
 
 `render-replay` takes the same `--only`, and `--no-multidraw` (the Vita's mode:
 one draw per background draw, from an index list made each frame).
+`render-replay --memory out/jak1/fr3/village1.fr3` prints what a level holds
+once loaded, by kind (textures with mipmaps and as DXT, tie by level of detail).
 `render-replay --unpack-hashes out/jak1/fr3/training.fr3` prints a hash of each
 background tree as the loader unpacks it; the replay app logs the same hashes
 (`unpack:` lines) when `ux0:data/opengoal/replay/unpack-hashes` exists, and the
@@ -646,10 +693,16 @@ tie vertex buffers as vitaGL holds them (`gpu:` lines) with `.../gpu-hashes`.
 The background renderers draw in single-draw mode on the Vita (`no_multidraw`):
 one draw per tfrag, tie or shrub draw instead of a loop of small ones.
 
-vitaGL is built with a patch (`vita/patches/vitagl-fbo-depth-store.patch`) that
-keeps a framebuffer's depth when another framebuffer is drawn to in between.
-sce_gxm drops depth at the end of a scene, and the ocean, sky and eyes render to
-textures mid-frame.
+vitaGL is built with patches (`vita/patches/`, applied by `apply.sh`): one keeps
+a framebuffer's depth when another framebuffer is drawn to in between (sce_gxm
+drops depth at the end of a scene, and the ocean, sky and eyes render to
+textures mid-frame); the other makes vitaGL's shader cache keep a shader's
+uniform blocks (merc's bones), so the cache can be on.
+
+`vitagl_compat` also deletes only GL names it made and hasn't deleted: vitaGL's
+names are pointers, and the loader deletes some twice. sce_gxm has no constant
+blend color, so blends with one use the nearest factors it has (exact when the
+constant is 0 or 1).
 
 ### Shaders on the Vita
 
