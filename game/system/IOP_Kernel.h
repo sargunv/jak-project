@@ -57,7 +57,13 @@ struct IopThread {
 
   IopThread(std::string n, void (*f)(), s32 ID, u32 pri)
       : name(std::move(n)), function(f), priority(pri), thID(ID) {
+#ifdef __vita__
+    // 12 IOP threads at 3 MB each don't fit the Vita's heap; their deepest calls (file reads,
+    // 989snd) fit in much less
+    thread = co_create(0x80000, functionWrapper);
+#else
     thread = co_create(0x300000, functionWrapper);
+#endif
   }
 
   ~IopThread() { co_delete(thread); }
@@ -214,6 +220,12 @@ class IOP_Kernel {
                s32 sendSize,
                void* recvBuff,
                s32 recvSize);
+
+#ifdef __vita__
+  //! The threads' states, for the Vita runtime's watchdog (game/vita/vita_platform.cpp)
+  std::string describe() const;
+  u64 m_dispatch_count = 0;
+#endif
 
  private:
   void runThread(IopThread* thread);

@@ -24,6 +24,9 @@
 // because nobody will care if png compression is 10% slower.
 #define FPNG_NO_SSE 1
 #include "fmt/format.h"
+#if defined(__vita__) && !defined(__BYTE_ORDER)
+#define __BYTE_ORDER 1234  // newlib's sys/param.h doesn't say; the Vita is little endian
+#endif
 #include "third-party/fpng/fpng.cpp"
 #include "third-party/fpng/fpng.h"
 #include "third-party/lzokay/lzokay.hpp"
@@ -87,6 +90,8 @@ fs::path get_user_config_dir() {
 #elif __APPLE__
   auto config_base_dir = get_env("HOME");
   config_base_path = fs::path(config_base_dir) / "Library" / "Application Support";
+#elif defined(__vita__)
+  config_base_path = fs::path("ux0:data/opengoal/user");
 #endif
   return config_base_path / "OpenGOAL";
 }
@@ -227,7 +232,13 @@ bool setup_project_path(std::optional<fs::path> project_path_override, bool skip
   }
 
   if (project_path_override) {
+#ifdef __vita__
+    // "ux0:data/..." is already absolute on the Vita, but not to std::filesystem, which would
+    // put the working directory in front
+    g_file_path_info.path_to_data_folder = project_path_override.value();
+#else
     g_file_path_info.path_to_data_folder = fs::absolute(project_path_override.value());
+#endif
     g_file_path_info.initialized = true;
     if (!skip_logs) {
       lg::debug("Using explicitly set project path: {}",
@@ -425,7 +436,7 @@ std::vector<uint8_t> read_binary_file(const fs::path& path) {
 }
 
 std::string read_text_file(const fs::path& path) {
-  fs::ifstream file(path);
+  std::ifstream file(path);
   if (!file.good()) {
     throw std::runtime_error("couldn't open " + path.string());
   }

@@ -23,9 +23,19 @@ static void (*co_swap)(cothread_t, cothread_t) = 0;
   section(text)
 #endif
 static const unsigned long co_swap_function[1024] = {
+#if defined(__vita__)
+  /* OpenGOAL: also save d8-d15, which AAPCS-VFP makes callee-saved too (gcc keeps 64-bit values
+     there), so a coroutine's switch doesn't clobber its caller's */
+  0xe8a16ff0,  /* stmia r1!, {r4-r11,sp,lr} */
+  0xec818b10,  /* vstmia r1, {d8-d15}       */
+  0xe8b06ff0,  /* ldmia r0!, {r4-r11,sp,lr} */
+  0xec908b10,  /* vldmia r0, {d8-d15}       */
+  0xe12fff1e,  /* bx lr                     */
+#else
   0xe8a16ff0,  /* stmia r1!, {r4-r11,sp,lr} */
   0xe8b0aff0,  /* ldmia r0!, {r4-r11,sp,pc} */
   0xe12fff1e,  /* bx lr                     */
+#endif
 };
 
 static void co_init() {

@@ -29,7 +29,14 @@
 
 using namespace iop;
 
+#ifdef __vita__
+BS::thread_pool& fake_iso_thread_pool() {
+  static BS::thread_pool pool(4);
+  return pool;
+}
+#else
 BS::thread_pool thpool(4);
+#endif
 
 /*!
  * Map from iso file name to file path in the src folder.

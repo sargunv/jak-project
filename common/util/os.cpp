@@ -34,6 +34,10 @@ size_t get_peak_rss() {
     return 0;
   }
 }
+#elif defined(__vita__)
+size_t get_peak_rss() {
+  return 0;  // no getrusage on the Vita
+}
 #else
 #include <sys/resource.h>
 size_t get_peak_rss() {
@@ -193,6 +197,10 @@ void setup_cpu_info() {
   setup_cpu_info_macos(gCpuInfo);
 #elif defined(__linux__)
   setup_cpu_info_linux(gCpuInfo);
+#elif defined(__vita__)
+  gCpuInfo.brand = "ARM";
+  gCpuInfo.model = "PS Vita (Cortex-A9)";
+  gCpuInfo.has_neon = true;
 #else
   gCpuInfo.brand = "Unknown Brand";
   gCpuInfo.model = "Unknown Model";

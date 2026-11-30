@@ -56,6 +56,12 @@ void LIBRARY_INIT() {
   iop = nullptr;
 }
 
+#ifdef __vita__
+std::string vita_describe_iop() {
+  return iop ? iop->kernel.describe() : std::string("no IOP");
+}
+#endif
+
 void LIBRARY_register(::IOP* i) {
   iop = i;
 }

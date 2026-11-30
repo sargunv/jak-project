@@ -184,6 +184,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|GNU)$")
     endif()
 endif()
 
+if(VITA)
+    # The runtime assumes a signed char, as on x86 (see the arm64 case above)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsigned-char")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsigned-char")
+endif()
+
 # Platform Specific Settings
 if(WIN32)
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -196,11 +202,20 @@ endif()
 # tools run on a desktop.
 if(ANDROID)
     set(OG_BUILD_TOOLS_DEFAULT OFF)
+elseif(VITA)
+    # The PS Vita build (VitaSDK's toolchain sets VITA) is only the game runtime: data comes from
+    # a desktop (docs/vita/README.md)
+    set(OG_BUILD_TOOLS_DEFAULT OFF)
 else()
     set(OG_BUILD_TOOLS_DEFAULT ON)
 endif()
 option(OG_BUILD_TOOLS "Build the compiler, decompiler, LSP, tools and tests" ${OG_BUILD_TOOLS_DEFAULT})
-option(OG_BUILD_EXTRACTOR "Build the extractor, with the compiler and decompiler libraries" ON)
+if(VITA)
+    set(OG_BUILD_EXTRACTOR_DEFAULT OFF)
+else()
+    set(OG_BUILD_EXTRACTOR_DEFAULT ON)
+endif()
+option(OG_BUILD_EXTRACTOR "Build the extractor, with the compiler and decompiler libraries" ${OG_BUILD_EXTRACTOR_DEFAULT})
 
 # Code Coverage
 option(CODE_COVERAGE "Enable Code Coverage Compiler Flags" OFF)
@@ -237,6 +252,11 @@ endif()
 # includes relative to top level jak-project folder
 include_directories(./)
 
+if(VITA)
+    # VitaSDK's SDL3 package, with its Vita backends (vita/tools/versions.sh)
+    find_package(SDL3 REQUIRED CONFIG)
+endif()
+
 # build templating engine library
 include_directories(SYSTEM third-party/inja)
 
@@ -269,7 +289,7 @@ else()
     set(CURL_USE_OPENSSL ON)
 endif()
 # Android has no system OpenSSL for libcurl. Web requests only fetch speedrun leaderboards.
-if(ANDROID)
+if(ANDROID OR VITA)
     set(OG_WEB_REQUESTS_DEFAULT OFF)
 else()
     set(OG_WEB_REQUESTS_DEFAULT ON)
@@ -284,8 +304,12 @@ if(OG_WEB_REQUESTS)
     endif()
 endif()
 
+# The Vita runtime leaves out what only the tools and the desktop use: the terminal REPL, the
+# formatter's parser, desktop dialogs, glTF, disassemblers, Discord, and cubeb (no Vita backend)
+if(NOT VITA)
 # build repl library
 build_third_party_lib(replxx replxx)
+endif()
 
 # SQLite - Jak 2/3's built in editor
 add_definitions(-DHAVE_USLEEP=1)
@@ -293,13 +317,23 @@ add_definitions(-DSQLITE_THREADSAFE=1)
 add_definitions(-DSQLITE_ENABLE_JSON1)
 add_definitions(-DSQLITE_ENABLE_RTREE)
 build_third_party_lib(sqlite3 sqlite3)
+if(VITA)
+    # No unix VFS on the Vita (no ioctl, mmap or file locks): sqlite builds without an OS layer,
+    # and opening a database fails. Only Jak 2 and Jak 3's editor use it.
+    target_compile_definitions(sqlite3 PRIVATE SQLITE_OS_OTHER=1 SQLITE_OMIT_LOAD_EXTENSION=1)
+    target_sources(sqlite3 PRIVATE ${PROJECT_SOURCE_DIR}/game/vita/sqlite_os_vita.c)
+endif()
 
+if(NOT VITA)
 # build tree-sitter parser
 include_directories(third-party/tree-sitter/tree-sitter/lib/include)
 build_third_party_lib(tree-sitter tree-sitter)
+endif()
 
+if(NOT VITA)
 # native OS dialogs for error messages
 build_third_party_lib(libtinyfiledialogs libtinyfiledialogs)
+endif()
 
 # build format library
 include_directories(third-party/fmt/include)
@@ -308,8 +342,10 @@ build_third_party_lib(fmt fmt)
 # build common library
 add_subdirectory(common)
 
+if(NOT VITA)
 # cubeb - audio
 build_third_party_lib(cubeb cubeb)
+endif()
 
 # build LSP
 if(OG_BUILD_TOOLS)
@@ -319,20 +355,28 @@ endif()
 # build libco and zstd
 build_third_party_lib(libco libco)
 build_third_party_lib(zstd libzstd_static)
+if(VITA)
+    # vita-elf-create takes no position-independent code (GOT relocations)
+    set_property(TARGET libzstd_static PROPERTY POSITION_INDEPENDENT_CODE OFF)
+endif()
 
+if(NOT VITA)
 # libchdr reads CHD disc images for the extractor, with the zstd above
 set(CHDR_WANT_TESTS OFF CACHE BOOL "" FORCE)
 add_library(zstd ALIAS libzstd_static)
 build_third_party_lib(libchdr chdr-static)
 # The desktop links it into libdecomp.so
 set_target_properties(chdr-static chdr-lzma miniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
 
+if(NOT VITA)
 # build SDL
 include(SDLOptions)
 if(STATICALLY_LINK)
     build_third_party_lib(SDL SDL3-static)
 else()
     build_third_party_lib(SDL SDL3-shared)
+endif()
 endif()
 
 # build imgui
@@ -371,6 +415,12 @@ endif()
 build_third_party_lib(lzokay lzokay)
 
 build_third_party_lib(stb_image stb_image)
+
+if(VITA)
+    # The game's Discord calls, as no-ops
+    add_library(discord-rpc STATIC game/vita/discord_rpc_stub.cpp)
+    target_include_directories(discord-rpc PUBLIC third-party/discord-rpc/include)
+else()
 # build draco library for tinygltf compression support
 include_directories(third-party/draco/src ${CMAKE_BINARY_DIR}/draco_generated)
 add_subdirectory(third-party/draco)
@@ -415,6 +465,7 @@ endif()
 
 include_directories(third-party/capstone/include)
 build_third_party_lib(capstone capstone)
+endif()
 
 # windows memory management lib
 if(WIN32)

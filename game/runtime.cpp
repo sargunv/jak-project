@@ -4,7 +4,11 @@
  */
 
 #include "common/common_types.h"
-#ifdef OS_POSIX
+#ifdef __vita__
+#include <unistd.h>
+
+#include "game/vita/vita_platform.h"
+#elif defined(OS_POSIX)
 #include <unistd.h>
 
 #include <sys/mman.h>
@@ -156,6 +160,13 @@ void ee_runner(SystemThreadInterface& iface) {
   prof().root_event();
   // Allocate Main RAM. Must have execute enabled.
   // Apple Silicon uses separate writable and executable mappings for EE memory.
+#ifdef __vita__
+  // The Vita runs no code from GOAL memory, so it's a plain memory block
+  g_ee_main_mem = vita::alloc_goal_memory(EE_MAIN_MEM_SIZE);
+  if (!g_ee_main_mem) {
+    g_ee_main_mem = (u8*)(-1);
+  }
+#else
   if (EE_MEM_LOW_MAP) {
     g_ee_main_mem =
         (u8*)mmap((void*)0x10000000, EE_MAIN_MEM_SIZE, PROT_EXEC | PROT_READ | PROT_WRITE,
@@ -179,6 +190,7 @@ void ee_runner(SystemThreadInterface& iface) {
                   MAP_ANONYMOUS | MAP_PRIVATE, 0, 0);
 #endif
   }
+#endif  // __vita__
 
   if (g_ee_main_mem == (u8*)(-1)) {
     lg::debug("Failed to initialize main memory! {}", strerror(errno));
@@ -215,7 +227,7 @@ void ee_runner(SystemThreadInterface& iface) {
   }
 #endif
 
-  lg::debug("Main memory mapped at 0x{:016x}", (u64)(g_ee_main_mem));
+  lg::debug("Main memory mapped at 0x{:016x}", (u64)(uintptr_t)(g_ee_main_mem));
   lg::debug("Main memory size 0x{:x} bytes ({:.3f} MB)", EE_MAIN_MEM_SIZE,
             (double)EE_MAIN_MEM_SIZE / (1 << 20));
 
@@ -228,7 +240,9 @@ void ee_runner(SystemThreadInterface& iface) {
   // prevent access to the first 512 kB of memory.
   // On the PS2 this is the kernel and can't be accessed either.
   // this may not work well on systems with a page size > 1 MB.
+#ifndef __vita__
   mprotect((void*)g_ee_main_mem, EE_MAIN_MEM_LOW_PROTECT, PROT_NONE);
+#endif
   fileio_init_globals();
   jak1::kboot_init_globals();
   jak2::kboot_init_globals();
@@ -519,7 +533,11 @@ RuntimeExitStatus exec_runtime(GameLaunchOptions game_options, int argc, const c
     Gfx::Exit();
   }
   lg::info("GOAL Runtime Shutdown (code {})", fmt::underlying(MasterExit));
+#ifdef __vita__
+  vita::free_goal_memory(g_ee_main_mem);
+#else
   munmap(g_ee_main_mem, EE_MAIN_MEM_SIZE);
+#endif
   Discord_Shutdown();
   return MasterExit;
 }

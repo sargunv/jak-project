@@ -1,0 +1,44 @@
+#pragma once
+
+/*!
+ * @file vita_platform.h
+ * What the runtime needs from the PS Vita that the other platforms get from POSIX: memory, the
+ * memory card's paths and logging. Only built for the Vita (docs/vita/README.md).
+ */
+
+#include <cstddef>
+#include <vector>
+
+#include "common/common_types.h"
+
+namespace vita {
+
+//! Where the game's data and the runtime's files live: ux0:data/opengoal (a Vita data bundle,
+//! built on a desktop with `mise run vita:data`).
+const char* data_dir();
+
+//! GOAL memory: one block of main memory (sceKernelAllocMemBlock), zeroed by the caller.
+u8* alloc_goal_memory(size_t size);
+void free_goal_memory(u8* mem);
+
+//! Free main memory now, in bytes, for the log.
+size_t free_main_memory();
+
+//! A line on the console (stdout) and in <data_dir>/log/boot.log, for what happens before the
+//! game's log opens, and crashes.
+void console(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+
+//! stdout unbuffered (Vita3K's log and a Vita's console show it as it's written) and a report of
+//! uncaught exceptions before abort.
+void init_console();
+
+//! A thread that logs a heartbeat (clocks, heap use) to boot.log every 5 seconds.
+void start_watchdog();
+
+//! The runtime's command line. A Vita app gets none, so it's read from <data_dir>/args.txt
+//! (arguments separated by spaces or newlines, as after "gk" on a desktop), and without that
+//! file Jak 1 boots without a display:
+//!   --no-display -g jak1 --proj-path <data> --config-path <data>/user -- -boot -fakeiso
+std::vector<char*> runtime_args(int argc, char** argv);
+
+}  // namespace vita

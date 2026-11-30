@@ -38,8 +38,20 @@ int Timer::clock_gettime_monotonic(struct timespec* tv) const {
 }
 #endif
 
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+// newlib's clock_gettime on the Vita doesn't keep CLOCK_MONOTONIC: use the process's clock
+static void vita_monotonic(struct timespec* ts) {
+  SceUInt64 us = sceKernelGetProcessTimeWide();
+  ts->tv_sec = (time_t)(us / 1000000);
+  ts->tv_nsec = (long)((us % 1000000) * 1000);
+}
+#endif
+
 void Timer::start() {
-#ifdef OS_POSIX
+#ifdef __vita__
+  vita_monotonic(&_startTime);
+#elif defined(OS_POSIX)
   clock_gettime(CLOCK_MONOTONIC, &_startTime);
 #elif _WIN32
   clock_gettime_monotonic(&_startTime);
@@ -48,11 +60,14 @@ void Timer::start() {
 
 int64_t Timer::getNs() const {
   struct timespec now = {};
-#ifdef OS_POSIX
+#ifdef __vita__
+  vita_monotonic(&now);
+#elif defined(OS_POSIX)
   clock_gettime(CLOCK_MONOTONIC, &now);
 #elif _WIN32
   clock_gettime_monotonic(&now);
 #endif
+  // 64-bit math: time_t can be 32 bits (the Vita's newlib), and 1e9 times it overflows
   return (int64_t)(now.tv_nsec - _startTime.tv_nsec) +
-         1000000000 * (now.tv_sec - _startTime.tv_sec);
+         INT64_C(1000000000) * (int64_t)(now.tv_sec - _startTime.tv_sec);
 }

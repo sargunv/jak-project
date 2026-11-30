@@ -27,6 +27,15 @@ Player::~Player() {
   DestroyCubeb();
 }
 
+#ifdef __vita__
+// No audio output on the Vita yet (sceAudioOut comes with phase 6): the 989snd state still runs,
+// but nothing mixes it.
+void Player::InitCubeb() {
+  lg::info("989snd: no audio output on the Vita yet");
+}
+void Player::SetOutputPaused(bool) {}
+void Player::DestroyCubeb() {}
+#else
 void Player::InitCubeb() {
 #ifdef _WIN32
   HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -116,6 +125,7 @@ long Player::sound_callback([[maybe_unused]] cubeb_stream* stream,
 void Player::state_callback([[maybe_unused]] cubeb_stream* stream,
                             [[maybe_unused]] void* user,
                             [[maybe_unused]] cubeb_state state) {}
+#endif  // __vita__
 
 void Player::Tick(s16Output* stream, int samples) {
   std::scoped_lock lock(mTickLock);

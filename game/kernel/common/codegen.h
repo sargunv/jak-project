@@ -80,11 +80,20 @@ inline int emit_arm64_c_stub(u8* dst, u64 target, u64 trampoline, bool arg3_is_p
 
 #endif
 
+#ifdef __vita__
+#include "game/vita/vita_kernel.h"
+#endif
+
 /*!
  * Emits the host return stub used by GOAL `nothing`.
  */
 inline int emit_return_stub(u8* dst) {
-#ifdef __aarch64__
+#ifdef __vita__
+  // native code: the function object's first word is the native function
+  void* fn = vita_kernel::native_nothing();
+  memcpy(dst, &fn, 4);
+  return 4;
+#elif defined(__aarch64__)
   const u32 instr = 0xd65f03c0;  // ret
   memcpy(dst, &instr, 4);
   return 4;
@@ -98,7 +107,11 @@ inline int emit_return_stub(u8* dst) {
  * Emits a GOAL function that returns zero.
  */
 inline int emit_zero_stub(u8* dst) {
-#ifdef __aarch64__
+#ifdef __vita__
+  void* fn = vita_kernel::native_zero();
+  memcpy(dst, &fn, 4);
+  return 4;
+#elif defined(__aarch64__)
   // movz x0, #0 followed by ret
   const u32 instrs[2] = {arm64::encode_movz_64(0, 0, 0), 0xd65f03c0};
   memcpy(dst, instrs, 8);

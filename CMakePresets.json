@@ -287,6 +287,19 @@
       }
     },
     {
+      "name": "Release-vita",
+      "displayName": "PS Vita Release",
+      "description": "Build the game runtime for the PS Vita with VitaSDK (docs/vita/README.md)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VITASDK}/share/vita.toolchain.cmake",
+        "STATICALLY_LINK": "true",
+        "ZYDIS_BUILD_SHARED_LIB": "OFF"
+      }
+    },
+    {
       "name": "Release-android-x86_64",
       "displayName": "Android x86_64 Release",
       "description": "Build the game runtime for Android on x86_64, for emulators",

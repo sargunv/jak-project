@@ -308,6 +308,27 @@ void IOP_Kernel::leaveThread() {
   ASSERT(_currentThread == oldThread);
 }
 
+#ifdef __vita__
+std::string IOP_Kernel::describe() const {
+  std::string out = "dispatches " + std::to_string(m_dispatch_count) + ": ";
+  out += "mbx sizes";
+  for (auto& m : mbxs) {
+    out += " " + std::to_string(m.messages.size());
+  }
+  out += "; ";
+  auto now = time_point_cast<microseconds>(steady_clock::now());
+  for (auto& t : threads) {
+    out += t.name + ":" + std::to_string((int)t.state) + "/" + std::to_string((int)t.waitType) +
+           (&t == _currentThread ? "*" : "");
+    if (t.waitType == IopThread::Wait::Delay) {
+      out += "(in " + std::to_string((t.resumeTime - now).count()) + " us)";
+    }
+    out += " ";
+  }
+  return out;
+}
+#endif
+
 /*
 ** -----------------------------------------------------------------------------
 ** Kernel functions.
@@ -397,6 +418,9 @@ void IOP_Kernel::processWakeups() {
  * Run the next IOP thread.
  */
 std::optional<time_stamp> IOP_Kernel::dispatch() {
+#ifdef __vita__
+  m_dispatch_count++;
+#endif
   // Update thread states
   updateDelay();
   processWakeups();

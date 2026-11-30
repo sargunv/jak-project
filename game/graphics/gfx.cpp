@@ -21,7 +21,9 @@
 #include "game/kernel/common/kmachine.h"
 #include "game/kernel/common/kscheme.h"
 #include "game/runtime.h"
+#ifndef OG_VITA_NO_RENDERER
 #include "pipelines/opengl.h"
+#endif
 
 namespace Gfx {
 
@@ -36,7 +38,12 @@ const GfxRendererModule* GetRenderer(GfxPipeline pipeline) {
       lg::error("Requested invalid renderer", fmt::underlying(pipeline));
       return NULL;
     case GfxPipeline::OpenGL:
+#ifdef OG_VITA_NO_RENDERER
+      lg::error("This build has no renderer yet");
+      return NULL;
+#else
       return &gRendererOpenGL;
+#endif
     default:
       lg::error("Requested unknown renderer {}", fmt::underlying(pipeline));
       return NULL;

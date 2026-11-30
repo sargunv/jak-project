@@ -103,7 +103,15 @@ add_library(common
         versions/versions.cpp
         )
 
+if(VITA)
+    # The Vita runtime has no terminal REPL, formatter or glTF (see the top-level CMakeLists.txt)
+    get_target_property(OG_COMMON_SOURCES common SOURCES)
+    list(FILTER OG_COMMON_SOURCES EXCLUDE REGEX "^(formatter/|repl/repl_wrapper|util/gltf_util|util/image_resize|util/ast_util)")
+    set_target_properties(common PROPERTIES SOURCES "${OG_COMMON_SOURCES}")
+    target_link_libraries(common fmt lzokay libzstd_static sqlite3 SDL3::SDL3)
+else()
 target_link_libraries(common fmt lzokay replxx libzstd_static tree-sitter sqlite3 libtinyfiledialogs tiny_gltf)
+endif()
 
 if(WIN32)
     target_link_libraries(common wsock32 ws2_32 windowsapp)
@@ -112,6 +120,8 @@ elseif(APPLE)
 elseif(ANDROID)
     # dialogs use SDL's message boxes
     target_link_libraries(common SDL3::SDL3)
+elseif(VITA)
+    # linked above
 else()
     target_link_libraries(common stdc++fs)
 endif()

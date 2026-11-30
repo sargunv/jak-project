@@ -9,7 +9,12 @@ else()
     message(STATUS "Non-ARM64 architecture detected (${CMAKE_SYSTEM_PROCESSOR})")
 endif()
 
-if(ARM64_ARCH)
+if(VITA)
+    # The PS Vita (ARMv7, VitaSDK): runs every GOAL function as native code built ahead of time,
+    # so it has its own kernel entry points instead of the x86-64 and arm64 call trampolines
+    set(OG_ASM_FUNCS_FILE vita/asm_funcs_armv7.S)
+    enable_language(ASM)
+elseif(ARM64_ARCH)
     # Add your ARM64-specific configuration or build options here
     set(OG_ASM_FUNCS_FILE kernel/asm_funcs_arm64.s)
     enable_language(ASM)
@@ -388,7 +393,18 @@ set(RUNTIME_SOURCE
 add_subdirectory(sound)
 
 # we build the runtime as a static library.
-if(ANDROID)
+if(VITA)
+    # No display yet: the renderer (OpenGL, ImGui debug windows) is left out, and the game runs
+    # as with --no-display (docs/vita/README.md)
+    list(FILTER RUNTIME_SOURCE EXCLUDE REGEX "^graphics/(opengl_renderer|pipelines)/|^graphics/gfx_test.cpp$|^tools/")
+    add_library(runtime STATIC ${RUNTIME_SOURCE}
+        vita/vita_commands.cpp
+        vita/vita_kernel.cpp
+        vita/vita_mips2c.cpp
+        vita/vita_platform.cpp
+        vita/vita_stubs.cpp)
+    target_compile_definitions(runtime PUBLIC OG_VITA_NO_RENDERER)
+elseif(ANDROID)
     # Android only has OpenGL ES
     add_library(runtime STATIC ${RUNTIME_SOURCE} android/activity.cpp
         "../third-party/glad-gles/src/glad.c")
@@ -397,13 +413,19 @@ else()
     add_library(runtime STATIC ${RUNTIME_SOURCE} "../third-party/glad/src/glad.c")
 endif()
 
+if(VITA)
+    target_link_libraries(runtime common fmt SDL3::SDL3 discord-rpc sound stb_image libco)
+else()
 target_link_libraries(runtime common fmt SDL3::SDL3 imgui discord-rpc sound stb_image libco)
+endif()
 if(OG_WEB_REQUESTS)
     target_link_libraries(runtime libcurl)
     target_compile_definitions(runtime PRIVATE OG_WEB_REQUESTS)
 endif()
 if(WIN32)
     target_link_libraries(runtime mman)
+elseif(VITA)
+    target_link_libraries(runtime pthread)
 elseif(ANDROID)
     # bionic provides pthreads in libc
     target_link_libraries(runtime dl)
@@ -411,7 +433,41 @@ else()
     target_link_libraries(runtime pthread dl)
 endif()
 
-if(ANDROID)
+if(VITA)
+    include("${VITASDK}/share/vita.cmake" REQUIRED)
+    add_executable(gk main.cpp)
+    # Jak 1's GOAL code as C (vita/scripts/vita-goal2c.py). Without it the runtime builds, but
+    # can't run the game.
+    set(OG_VITA_GOAL2C_DIR "${PROJECT_SOURCE_DIR}/out/goal2c/vita/jak1" CACHE PATH
+        "goal2c's C for Jak 1 (vita/scripts/vita-goal2c.py)")
+    if(EXISTS "${OG_VITA_GOAL2C_DIR}/registry.c")
+        file(GLOB OG_VITA_GOAL2C_SOURCES CONFIGURE_DEPENDS "${OG_VITA_GOAL2C_DIR}/*.c")
+        list(LENGTH OG_VITA_GOAL2C_SOURCES OG_VITA_GOAL2C_COUNT)
+        message(STATUS "Vita: ${OG_VITA_GOAL2C_COUNT} files of goal2c C from ${OG_VITA_GOAL2C_DIR}")
+        add_library(goal2c_jak1 OBJECT ${OG_VITA_GOAL2C_SOURCES})
+        target_include_directories(goal2c_jak1 PRIVATE ${PROJECT_SOURCE_DIR}/goalc/c_backend/runtime)
+        # The edge cases (NaN compares, float to int, fmin/fmax) follow goalc's arm64 backend, the
+        # one the C was translated from, so traces can be compared with an arm64 desktop.
+        target_compile_definitions(goal2c_jak1 PRIVATE G2C_NATIVE_PP G2C_SEM_ARM64 G2C_NATIVE_CHECK)
+        target_compile_options(goal2c_jak1 PRIVATE -std=gnu11 -O2 -g -fno-strict-aliasing -w)
+        target_sources(gk PRIVATE $<TARGET_OBJECTS:goal2c_jak1>)
+    else()
+        message(WARNING "Vita: no goal2c C in ${OG_VITA_GOAL2C_DIR}: the runtime won't run the game "
+                        "(run vita/scripts/vita-goal2c.py)")
+    endif()
+    # libstdc++ only sees pthreads (std::thread, mutexes) with all of libpthread linked in
+    target_link_libraries(gk runtime -Wl,--whole-archive pthread -Wl,--no-whole-archive
+        SceIofilemgr_stub SceLibKernel_stub SceKernelThreadMgr_stub SceSysmodule_stub
+        SceAppMgr_stub SceAppUtil_stub ScePower_stub SceCtrl_stub SceNet_stub SceNetCtl_stub
+        m z)
+    # Extended memory mode (ATTRIBUTE2 = 12): GOAL memory and two levels need more than the 256 MB
+    # of a normal app (docs/vita/ROADMAP.md)
+    set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
+    vita_create_self(eboot.bin gk UNSAFE)
+    vita_create_vpk(opengoal.vpk OGVT00010 eboot.bin
+        VERSION 00.01
+        NAME "OpenGOAL")
+elseif(ANDROID)
     # SDLActivity loads libmain.so and calls its main()
     add_library(gk SHARED main.cpp android/logcat.cpp)
     set_target_properties(gk PROPERTIES OUTPUT_NAME main)

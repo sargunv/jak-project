@@ -10,7 +10,12 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#ifdef __vita__
+// ghc::filesystem doesn't know the Vita; VitaSDK's libstdc++ has std::filesystem over newlib
+#include <filesystem>
+#else
 #include "third-party/filesystem.hpp"
+#endif
 
 #ifdef _WIN32
 #undef FALSE
@@ -24,7 +29,11 @@
 #include "common/common_types.h"
 #include "common/versions/versions.h"
 
+#ifdef __vita__
+namespace fs = std::filesystem;
+#else
 namespace fs = ghc::filesystem;
+#endif
 
 namespace file_util {
 fs::path get_user_home_dir();
