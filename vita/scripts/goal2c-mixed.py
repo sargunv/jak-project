@@ -208,7 +208,9 @@ def prune_configs() -> None:
 def start_gk(log: pathlib.Path, env_extra: dict[str, str]) -> tuple[subprocess.Popen, str]:
     CONFIGS.mkdir(parents=True, exist_ok=True)
     config = tempfile.mkdtemp(prefix="gk-", dir=CONFIGS)
-    cmd = [str(BIN / "game/gk"), "--disable-ansi", "--no-display", "--game", "jak1"]
+    # OG_DESKTOP_GK: another build's gk (vita-replay.py's, without fused multiply-adds)
+    gk = os.environ.get("OG_DESKTOP_GK") or str(BIN / "game/gk")
+    cmd = [gk, "--disable-ansi", "--no-display", "--game", "jak1"]
     cmd += [f"--port={free_port()}", "--proj-path", str(ROOT), "--config-path", config]
     cmd += ["--", "-boot", "-fakeiso"]
     if DEBUG["on"]:
@@ -587,7 +589,13 @@ SUITE_PLACES = [
     "lavatube-start",
     "citadel-start",
     "finalboss-start",
+    "demo-start",  # the demo level (DEM.DGO: demo-obs)
+    "title-start",
 ]
+# without the pad script (the player doesn't touch the pad), for --seconds * 2, with -debug:
+# intro-start plays the opening cutscene, which loads the intro level (INT.DGO: evilbro, whose
+# inspect methods are in the debug segment) about 86 s in; any input skips it
+SUITE_STILL = ["intro-start"]
 SUITE_MECHANICS = {
     "misty-bike": ZOOMER,
     "firecanyon-start": ZOOMER,
@@ -595,6 +603,10 @@ SUITE_MECHANICS = {
     "ogre-race": ZOOMER,
     "snow-flut-flut": {"GOAL2C_PROGRESS": "17,103,105"},
     "finalboss-fight": {"GOAL2C_PROGRESS": "17,103,105", "GOAL2C_CELLS": "100"},
+}
+# places with progress and a pad script that plays the mechanic (vita/scripts/mechanics)
+SUITE_SCRIPTED = {
+    "misty-bike+zoomer": ("misty-bike", ZOOMER, ROOT / "vita/scripts/mechanics/misty-zoomer.txt"),
 }
 # with -debug (--debug): the debug segments' functions run too
 SUITE_DEBUG = ["village1-hut", "misty-start", "citadel-start"]
@@ -610,9 +622,16 @@ def suite(args) -> int:
     base += ["--goalc-kernel"] if args.goalc_kernel else []
     for place in SUITE_PLACES:
         jobs.append((place, [*base, "--jump", place], {}))
+    for place in SUITE_STILL:
+        cmd = [*base, "--jump", place, "--replay", "", "--debug", "--tag", place + "-still"]
+        cmd += ["--seconds", str(2 * args.seconds)]
+        jobs.append((place + "+still+debug", cmd, {}))
     for place, progress in SUITE_MECHANICS.items():
         name = place + "+progress"
         jobs.append((name, [*base, "--jump", place, "--tag", name], progress))
+    for name, (place, progress, script) in SUITE_SCRIPTED.items():
+        cmd = [*base, "--jump", place, "--replay", str(script), "--tag", name]
+        jobs.append((name, cmd, progress))
     for place in SUITE_DEBUG:
         cmd = [*base, "--jump", place, "--debug", "--tag", place + "-debug"]
         jobs.append((place + "+debug", cmd, {}))
@@ -723,6 +742,11 @@ def main() -> int:
         help="boot with -debug, so the translated functions of the debug segments run too",
     )
     ap.add_argument(
+        "--flush-denormals",
+        action="store_true",
+        help="both runs flush float denormals to zero, as the Vita (GOAL2C_FLUSH_DENORMALS)",
+    )
+    ap.add_argument(
         "--goalc-kernel",
         action="store_true",
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
@@ -736,6 +760,8 @@ def main() -> int:
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})
         SCRUB["GOAL2C_SCRUB_STACK"] = "1"
+    if args.flush_denormals:
+        SCRUB["GOAL2C_FLUSH_DENORMALS"] = "1"
     if args.bisect:
         return bisect(args.jump, args.replay, args.seconds, not args.no_state, args.timeout)
     if args.state_detail is not None:

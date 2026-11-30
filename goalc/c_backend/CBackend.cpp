@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "common/goal_constants.h"
+#include "common/link_types.h"
 
 #include "goalc/compiler/Env.h"
 #include "goalc/compiler/IR.h"
@@ -233,6 +234,9 @@ std::string CFunctionWriter::label(int ir_idx) {
 }
 
 std::string CFunctionWriter::symbol(const std::string& name) {
+  if (!m_file->in_debug_segment) {
+    m_file->loaded_symbols.insert(name);
+  }
   auto it = m_file->symbols.find(name);
   int idx;
   if (it == m_file->symbols.end()) {
@@ -586,6 +590,8 @@ FileResult emit_file(FileEnv* env,
     used_c_names.insert(c_name);
 
     auto state_backup = state;
+    auto floc = func_locs.find(fe);
+    state.in_debug_segment = floc != func_locs.end() && floc->second.seg == DEBUG_SEGMENT;
     try {
       auto tf = translate_function(fe, c_name, &state);
       int nargs = tf.nargs;
@@ -678,7 +684,10 @@ FileResult emit_file(FileEnv* env,
       fmt::format("static uint32_t g2c_fn[{}];\n", std::max<size_t>(1, state.func_addr_idx.size()));
   out += fmt::format("void {}_link(void) {{\n", file_c);
   for (size_t i = 0; i < sym_names.size(); i++) {
-    out += fmt::format("  g2c_sym[{}] = g2c_rt_symbol(\"{}\");\n", i, sym_names[i]);
+    out += fmt::format(
+        "  g2c_sym[{}] = {}(\"{}\");\n", i,
+        state.loaded_symbols.count(sym_names[i]) ? "g2c_rt_symbol" : "G2C_RT_SYMBOL_DEBUG",
+        sym_names[i]);
   }
   for (int i : state.used_statics) {
     auto* obj = env->statics().at(i).get();

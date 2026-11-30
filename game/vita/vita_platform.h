@@ -42,6 +42,8 @@ void start_watchdog();
 //!   --no-display --disable-ansi -g jak1 --proj-path <data> --config-path <data>/config
 //!   --memcard-path <data>/memcards/Mcd001.ps2 -- -boot -fakeiso
 //! An args.txt that starts with "+" adds the rest to those runtime arguments (before "--").
+//! It also sets the environment variables of <data_dir>/env.txt (KEY=VALUE lines), which a Vita
+//! has no other way to set: the switches of game/goal2c/goal2c_jak1.h (GOAL2C_FINGERPRINT...).
 std::vector<char*> runtime_args(int argc, char** argv);
 
 }  // namespace vita

@@ -58,6 +58,7 @@ u64 load(u32 file_name_in, u32 heap_in);
 u64 loado(u32 file_name_in, u32 heap_in);
 u64 unload(u32 name);
 s64 load_and_link(const char* filename, char* decode_name, kheapinfo* heap, u32 flags);
+u64 make_string(u32 size);
 u64 make_string_from_c(const char* c_str);
 u64 new_pair(u32 heap, u32 type, u32 car, u32 cdr);
 u64 inspect_object(u32 obj);

@@ -9,6 +9,8 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "common/link_types.h"
+
 #include "goalc/compiler/Env.h"
 #include "goalc/compiler/IR.h"
 #include "goalc/compiler/StaticObject.h"
@@ -363,6 +365,9 @@ std::string LLFunctionWriter::mem_ptr(const std::string& goal_addr) {
 }
 
 std::string LLFunctionWriter::symbol(const std::string& name) {
+  if (!m_file->in_debug_segment) {
+    m_file->loaded_symbols.insert(name);
+  }
   auto it = m_file->symbols.find(name);
   int idx;
   if (it == m_file->symbols.end()) {
@@ -938,6 +943,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
     used_names.insert(name);
 
     auto state_backup = state;
+    state.in_debug_segment = location(fe).seg == DEBUG_SEGMENT && func_locs.count(fe);
     try {
       auto tf = translate_function(fe, name, &state, opt);
       functions += fmt::format("; {}\n", one_line(goal_name));
@@ -1007,6 +1013,9 @@ LLFileResult emit_file_llvm(FileEnv* env,
   if (!opt.mixed) {
     out += "declare void @g2c_rt_break() nounwind\n";
   }
+  if (opt.native_check && !opt.mixed) {
+    out += "declare i32 @g2c_rt_symbol_debug(ptr) nounwind\n";
+  }
   out += "declare void @g2c_rt_jr(i32, i64, i64, i64, i64, i64, i64) noreturn nounwind\n";
   out += "declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)\n";
   out += "declare ptr @llvm.frameaddress.p0(i32)\n";
@@ -1055,7 +1064,11 @@ LLFileResult emit_file_llvm(FileEnv* env,
   out += fmt::format("define void @{}_link() nounwind {{\n", file);
   int t = 0;
   for (size_t i = 0; i < sym_names.size(); i++) {
-    out += fmt::format("  %t{} = call i32 @g2c_rt_symbol(ptr {})\n", t, str(sym_names[i]));
+    // a symbol only the debug segment's functions use: in the all-native runtime,
+    // g2c_rt_symbol_debug (goal2c_rt.h)
+    bool debug_only = opt.native_check && !opt.mixed && !state.loaded_symbols.count(sym_names[i]);
+    out += fmt::format("  %t{} = call i32 @{}(ptr {})\n", t,
+                       debug_only ? "g2c_rt_symbol_debug" : "g2c_rt_symbol", str(sym_names[i]));
     out += fmt::format("  %p{} = getelementptr i32, ptr @g2c_sym, i32 {}\n", t, i);
     out += fmt::format("  store i32 %t{}, ptr %p{}\n", t, t);
     t++;

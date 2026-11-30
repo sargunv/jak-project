@@ -186,6 +186,19 @@ static inline void* g2c_native_fn(uint32_t f) {
       a, b, c, d, e, g, h, i))
 #endif
 
+/* A symbol that only the file's debug-segment functions use. goalc's linker interns it only when
+   that segment is loaded (with -debug), so the all-native runtime (the Vita) doesn't intern it
+   otherwise either: interning makes its name string in the global heap, which would move
+   everything allocated after it (and the game-state hashes compared with a desktop). There
+   g2c_rt_symbol_debug returns 0 for a symbol that doesn't exist and isn't needed; elsewhere it's
+   g2c_rt_symbol. */
+#if defined(G2C_NATIVE_PP) && !defined(G2C_PC_MIXED)
+uint32_t g2c_rt_symbol_debug(const char* name);
+#define G2C_RT_SYMBOL_DEBUG(name) g2c_rt_symbol_debug(name)
+#else
+#define G2C_RT_SYMBOL_DEBUG(name) g2c_rt_symbol(name)
+#endif
+
 /* (break): GOAL's exception for the debugger, a breakpoint like goalc's code (brk / int3). The
    all-native runtime (the Vita, G2C_NATIVE_PP) has no debugger to stop in: its g2c_rt_break logs
    the break and execution continues. */

@@ -416,6 +416,16 @@ else()
     add_library(runtime STATIC ${RUNTIME_SOURCE} "../third-party/glad/src/glad.c")
 endif()
 
+# vita/scripts/vita-replay.py compares the game's floats on the desktop with the Vita's, whose
+# Cortex-A9 (VFPv3, NEON) has no fused multiply-add. clang fuses a * b + c in C++ by default on
+# arm64, so OG_NO_FP_CONTRACT builds Jak 1's mips2c code without it, for that comparison. Off by
+# default: the desktop game is unchanged.
+option(OG_NO_FP_CONTRACT "Build Jak 1's mips2c code without fused multiply-adds" OFF)
+if(OG_NO_FP_CONTRACT AND NOT VITA)
+    file(GLOB OG_JAK1_MIPS2C CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/mips2c/jak1_functions/*.cpp")
+    set_source_files_properties(${OG_JAK1_MIPS2C} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 if(VITA)
     target_link_libraries(runtime common fmt SDL3::SDL3 discord-rpc sound stb_image libco)
 else()

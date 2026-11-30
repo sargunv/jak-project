@@ -4,10 +4,11 @@ Work toward Jak 1 on the PS Vita, then Jak 2 and Jak 3, kept in this fork next
 to the Android port. The plan is
 [issue #3](https://github.com/sargunv/jak-project/issues/3): compile GOAL ahead
 of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
-Vita runtime in Vita3K without a display, all of its code native, and reaches a
-level ([the game runtime](#the-game-runtime)), with its sound, the Vita's
-controls and saves on a memory card, but no picture yet. Apart from it, the
-renderer draws a frame captured on the desktop in Vita3K
+Vita runtime in Vita3K without a display, all of its code native (built from
+goal2c's LLVM IR), and reaches every continue point's level; desktop replays
+play the same there frame for frame ([the game runtime](#the-game-runtime)). It
+has sound, the Vita's controls and saves on a memory card, but no picture yet.
+Apart from it, the renderer draws a frame captured on the desktop in Vita3K
 ([the renderer](#the-renderer)); the two aren't joined yet. Also here: the
 toolchain, the emulator set up for unattended runs, the desktop reference on
 macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
@@ -43,10 +44,13 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/goal2c-mixed.py`                                  | Runs goal2c's translation in the desktop game and compares every frame                         |
 | `vita/scripts/goal2c-route.txt`                                 | The pad script that check plays after its level jump                                           |
 | `vita/scripts/replays/`                                         | Recorded play the suite replays from boot (jak-vita's)                                         |
+| `vita/scripts/mechanics/`                                       | Pad scripts that play a mechanic after a jump (the zoomer)                                     |
 | `vita/scripts/llvm-spike.py`                                    | The bench's inputs, its desktop run and the code sizes                                         |
-| `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to C for the Vita runtime                                                  |
+| `vita/scripts/vita-goal2c.py`                                   | All of Jak 1's code to LLVM IR (or C) for the Vita runtime                                     |
 | `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                               |
 | `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                 |
+| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)     |
+| `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's               |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                   |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                      |
 | `vita/scripts/audio-compare.py`                                 | Compares two audio dumps of the same place in the game                                         |
@@ -202,11 +206,14 @@ function.
 
 `desktop:goal2c-suite` (`goal2c-mixed.py --suite`) translates `kernel`,
 `engine`, `levels` and `pc` (the PC port's own files), builds the library and
-runs, two at a time: a jump to a continue point of each of the 21 levels, places
-whose mechanics need progress (the zoomer, the flut flut, the final boss; tasks
-and cells from jak-vita, set right after the jump, though the pad script doesn't
-get Jak onto the vehicles), each compared for 60 s of game time, three places
-booted with `-debug` (`+debug`: the translated inspect methods and `defun-debug`
+runs, two at a time: a jump to a continue point of each of the 21 levels and to
+`demo-start` and `title-start`, `intro-start` without pad input for 120 s (the
+opening cutscene, which loads the intro level), places whose mechanics need
+progress (the zoomer, the flut flut, the final boss; tasks and cells from
+jak-vita, set right after the jump; the route doesn't get Jak onto the vehicles,
+but `misty-bike+zoomer` plays `vita/scripts/mechanics/misty-zoomer.txt`, which
+drives the zoomer), each compared for 60 s of game time, three places booted
+with `-debug` (`+debug`: the translated inspect methods and `defun-debug`
 functions run too, 6521 functions at `village1-hut` against 4896 without), and
 the recorded play from boot in `vita/scripts/replays/` (jak-vita's, 180 s
 compared). res-h and level-h are translated during `(mi)` itself
@@ -456,6 +463,8 @@ mise run desktop:build && mise run desktop:extract jak1 ~/Games/jak1.iso  # once
 mise run vita:runtime   # out/build/Release-vita/game/opengoal.vpk (OGVT00010)
 mise run vita:data      # the data bundle, onto the runtime's Vita3K memory card
 mise run vita:boot      # boots Jak 1 in Vita3K without a display, to the title screen
+mise run vita:suite     # starts play at every continue point, checks each level loads
+mise run vita:replay-check  # a desktop pad script in Vita3K, every frame compared
 ```
 
 `vita:runtime` builds `gk` with VitaSDK from the top-level CMake project (preset
@@ -466,12 +475,21 @@ VitaSDK's toolchain file) or `OG_VITA_NO_RENDERER`.
 
 The Vita runs no code from GOAL memory. `vita:goal2c`
 (`vita/scripts/vita-goal2c.py`, also the first step of `vita:runtime`)
-translates every Jak 1 object the desktop build made to C into
+translates every Jak 1 object the desktop build made to goal2c's LLVM IR into
 `out/goal2c/vita/jak1/` (518 objects, 10076 functions and their top levels;
 `res-h` and `level-h` during `(mi)`), checks that goalc's object for each is the
-game's byte for byte, and writes `registry.c` with each file's table. The C
-builds with `G2C_SEM_ARM64` (the edge cases of goalc's arm64 backend, which
-compiled the objects), `G2C_NATIVE_PP` and `G2C_NATIVE_CHECK`. When the runtime
+game's byte for byte, and writes `registry.c` with each file's table. goalc
+writes only the native IR there (`GOAL2C_LL_VITA=1`), with what the all-native
+runtime needs beyond the desktop's: each file's top level, an empty entry for
+what it can't translate, `(break)` as `g2c_rt_break`, each call checking its
+native pointer, and `g2c_rt_symbol_debug` for symbols only debug-segment
+functions use (goalc's linker interns those only with `-debug`, and interning
+moves the global heap). The pinned clang (mise's `conda:clang`) builds the IR
+for the Cortex-A9 as in [goal2c's LLVM IR](#goal2cs-llvm-ir); all 518 files take
+about 40 s at `-j6`. `--c` on `vita:goal2c` and `vita:runtime` builds goal2c's C
+with VitaSDK's gcc instead (about 3.5 min), with `G2C_SEM_ARM64` (the edge cases
+of goalc's arm64 backend, which compiled the objects), `G2C_NATIVE_PP` and
+`G2C_NATIVE_CHECK`; the build uses whichever the folder holds. When the runtime
 links an object it puts each function's native pointer where its code would be,
 top level included, so a GOAL call reads the first word of the function object
 and calls it (`game/vita/vita_kernel.cpp`). An object without C, or a call to a
@@ -524,7 +542,46 @@ REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 `cmd/out.txt`: `call <function> [args]`, `get <symbol>`, `set <symbol> <value>`,
 `ps`, `level`, `levels`, `start <continue point>`, `pad`, `pos`, `track` and
 `frames` (the file's comment says what each does). It's read every 10 frames.
-`vita:boot --place <point>` uses it to start play at a continue point.
+`vita:boot --place <point>` uses it to start play at a continue point. `start`
+answers `busy` while a level loads (`loading-level` isn't the global heap): the
+title screen loads village1 after it begins, and a start in the middle of that
+load killed the title level and then overran its heap (`misty-start`'s abort).
+`vita:boot --wait <s>` waits at the title first.
+
+`ux0:data/opengoal/env.txt` sets environment variables (`KEY=VALUE` lines),
+which a Vita has no other way to set: the switches of
+`game/goal2c/goal2c_jak1.h` work on the Vita too (deterministic mode, frame and
+state fingerprints, level jumps, pad scripts, stack scrubbing).
+
+`vita:suite` (`vita/scripts/vita-suite.py`) boots the runtime once in Vita3K,
+then for each of Jak 1's continue points (74; `halfpipe` and `test-zone` aren't
+on the disc) sends `start`, waits up to 60 s for the level to be active and the
+player in it, and lets it run 10 s. A place fails on an assert, a heap overrun,
+a call without native code in the game's log, a read or write outside the Vita's
+memory in Vita3K's, or the runtime stopping (Vita3K is started again for the
+next place). Logs per place go to `out/vita/suite/`. Like `vita:data` and
+`vita:boot`, it uses the state folder `$VITA3K_HOME/home-runtime` unless
+`OG_VITA3K_STATE` names another (one per checkout or task, so that runs at the
+same time don't share a memory card).
+
+`vita:replay-check` (`vita/scripts/vita-replay.py --place training-start`)
+compares the Vita with the desktop frame by frame. Both runs are deterministic,
+jump to the same continue point 600 frames after Jak appears and play the same
+pad script (`vita/scripts/goal2c-route.txt` by default; any desktop recording
+with `--replay`), and log the hashes of each frame's DMA chain and game state.
+The desktop's are from `goal2c-mixed.py`'s check, run with a gk of its own
+(`out/build/desktop-nofma`, built by the script) and both runs flushing
+denormals. Two float differences make the runs drift apart otherwise, both
+measured at `training-start` ([ROADMAP](ROADMAP.md)): ARMv7's NEON (and Vita3K
+in all float math) flushes denormals to zero, which shows in `*math-camera*` at
+frame 0; and clang fuses `a * b + c` in the desktop's mips2c C++ on arm64, which
+the Cortex-A9 can't, which moves Jak's velocity in its last bits about 6 s after
+the jump. `GOAL2C_FLUSH_DENORMALS=1` sets FPCR.FZ on the desktop and FPSCR.FZ on
+the Vita, and the CMake option `OG_NO_FP_CONTRACT` builds Jak 1's mips2c code
+with `-ffp-contract=off` (off by default: the desktop game is unchanged). With
+both, every frame matches, so the check allows no difference (`--tolerance N`
+lets N state frames differ; `--plain-floats` compares with the plain desktop
+build to see the drift).
 
 `vita:data` (`vita/scripts/vita-data.py`) puts `out/jak1/iso` on the memory card
 of `$VITA3K_HOME/home-runtime`, a Vita3K state folder of its own
