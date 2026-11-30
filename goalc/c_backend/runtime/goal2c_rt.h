@@ -93,6 +93,12 @@ typedef struct {
   int flags;        /* G2C_FN_* */
   int seg, offset, length; /* function object in goalc's object (segment, offset of the first
                               instruction, code length); seg -1 if unknown */
+  /* goal2c's LLVM IR with the typed calling convention (LLOptions::typed_calls): the entry that
+     takes pointer-like and float arguments and returns as 32 bits, and its signature's code. The
+     all-native runtime puts them in the function object's second and third words. NULL and 0
+     otherwise (and always in the C). */
+  void* fn_typed;
+  uint32_t typed_sig;
 } g2c_func_entry;
 
 /* A generated file: what the runtime needs to link it. */

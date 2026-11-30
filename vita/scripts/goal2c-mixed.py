@@ -747,12 +747,22 @@ def main() -> int:
         help="both runs flush float denormals to zero, as the Vita (GOAL2C_FLUSH_DENORMALS)",
     )
     ap.add_argument(
+        "--narrow",
+        type=int,
+        choices=[0, 1],
+        default=None,
+        help="keep GOAL registers in 32 bits where exact (GOAL2C_NARROW for goalc, "
+        "goalc/c_backend/LLVMNarrow.h; level 2 needs 32-bit pointers, the Vita)",
+    )
+    ap.add_argument(
         "--goalc-kernel",
         action="store_true",
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
     )
     args = ap.parse_args()
     args.llvm = args.backend == "llvm"
+    if args.narrow is not None:
+        os.environ["GOAL2C_NARROW"] = str(args.narrow)
     prune_configs()
     if args.goalc_kernel:
         MIXED.clear()

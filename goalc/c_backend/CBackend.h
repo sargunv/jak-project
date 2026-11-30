@@ -56,6 +56,12 @@ class CFunctionWriter {
     std::set<std::string> loaded_symbols;  // symbols used outside the debug segment
     //! The backend that compiled the IR: its register constraints name its registers.
     emitter::InstructionSet isa = emitter::InstructionSet::X86;
+    //! goal2ll's narrowing (LLVMNarrow.h): GPR registers looked at, narrowed by value, by use
+    //! and by GOAL type.
+    int narrow_stats[4] = {0, 0, 0, 0};
+    //! goal2ll's typed calling convention: the signatures ("pw:p") of this file's typed calls,
+    //! each needing an adapter to the 64-bit convention.
+    std::set<std::string> typed_sigs;
   };
 
   CFunctionWriter(const FunctionEnv* env, FileState* file);

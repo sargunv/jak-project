@@ -25,7 +25,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -35,6 +37,7 @@
 
 #include "game/goal2c/goal2c_jak1.h"
 #include "game/runtime.h"
+#include "goalc/c_backend/LLVMNarrow.h"
 #include "goalc/compiler/Compiler.h"
 #include "gtest/gtest.h"
 #include "test/goalc/framework/test_runner.h"
@@ -724,4 +727,152 @@ TEST_F(Goal2LLMixedTests, TransformqInGame) {
 }
 TEST_F(Goal2LLMixedTests, ResInGame) {
   compare_in_game(shared->compiler, lib_build_output, kGameFiles[12]);
+}
+
+/*!
+ * goal2ll's narrowing (goalc/c_backend/LLVMNarrow.h) on small IR: which registers it keeps in 32
+ * bits, and how it rewrites their loads and stores. The game-wide checks are
+ * desktop:goal2c-suite --narrow 1 and the Vita's replays.
+ */
+namespace {
+struct Narrowed {
+  std::map<int, u8> kinds;
+  std::vector<std::string> lines;
+};
+
+Narrowed narrow_text(const std::string& text,
+                     std::set<int> candidates,
+                     bool ptr32 = false,
+                     std::map<int, u8> assumed = {}) {
+  Narrowed r;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty()) {
+      r.lines.push_back(line);
+    }
+  }
+  goal2c::NarrowInput input;
+  input.lines = &r.lines;
+  input.candidates = std::move(candidates);
+  input.ptr32 = ptr32;
+  input.assumed = std::move(assumed);
+  r.kinds = goal2c::narrow_registers(input);
+  return r;
+}
+}  // namespace
+
+TEST(Goal2LLNarrow, SignExtendedLoads) {
+  // %v0 only ever holds sign-extended 32-bit values: kept in i32, read back with sext
+  auto r = narrow_text(R"(store i64 zeroinitializer, ptr %v0
+%t0 = load i32, ptr %p, align 1
+%t1 = sext i32 %t0 to i64
+store i64 %t1, ptr %v0
+%t2 = load i64, ptr %v0
+%t3 = icmp slt i64 %t2, 10
+ret i64 %t2)",
+                       {0});
+  ASSERT_EQ(r.kinds.size(), 1u);
+  EXPECT_EQ(r.kinds[0], goal2c::kNarrowS);
+  EXPECT_EQ(r.lines[0], "store i32 0, ptr %v0");
+  EXPECT_EQ(r.lines[3], "%n0 = trunc i64 %t1 to i32");
+  EXPECT_EQ(r.lines[4], "store i32 %n0, ptr %v0");
+  EXPECT_EQ(r.lines[5], "%t2.n = load i32, ptr %v0");
+  EXPECT_EQ(r.lines[6], "%t2 = sext i32 %t2.n to i64");
+}
+
+TEST(Goal2LLNarrow, ZeroExtendedAndMixed) {
+  // zero-extended loads and a small constant: zext; a sign-extended value with them: neither
+  auto r = narrow_text(R"(%t0 = load i32, ptr %p, align 1
+%t1 = zext i32 %t0 to i64
+store i64 %t1, ptr %v0
+store i64 16, ptr %v0
+%t2 = load i32, ptr %q, align 1
+%t3 = sext i32 %t2 to i64
+store i64 %t1, ptr %v1
+store i64 %t3, ptr %v1
+%t4 = load i64, ptr %v0
+%t5 = load i64, ptr %v1
+%t6 = icmp eq i64 %t4, %t5
+ret i64 %t5)",
+                       {0, 1});
+  ASSERT_EQ(r.kinds.count(0), 1u);
+  EXPECT_EQ(r.kinds[0], goal2c::kNarrowZ);
+  EXPECT_EQ(r.kinds.count(1), 0u);
+}
+
+TEST(Goal2LLNarrow, OnlyLowBitsUsed) {
+  // a 64-bit sum whose upper half nothing reads (a 32-bit store) is kept in 32 bits; one that a
+  // compare or a right shift reads isn't
+  auto r = narrow_text(R"(store i64 %a0, ptr %v0
+%t0 = load i64, ptr %v0
+%t1 = add i64 %t0, %a1
+store i64 %t1, ptr %v1
+%t2 = load i64, ptr %v1
+%t3 = trunc i64 %t2 to i32
+store i32 %t3, ptr %p, align 1
+store i64 %t1, ptr %v2
+%t4 = load i64, ptr %v2
+%t5 = lshr i64 %t4, 4
+%t6 = trunc i64 %t5 to i32
+store i32 %t6, ptr %p, align 1
+ret i64 0)",
+                       {0, 1, 2});
+  EXPECT_EQ(r.kinds.count(1), 1u);
+  EXPECT_EQ(r.kinds.count(2), 0u);
+  // %v0 feeds %v2 through the add, so its upper half is needed too
+  EXPECT_EQ(r.kinds.count(0), 0u);
+}
+
+TEST(Goal2LLNarrow, AddressesWith32BitPointers) {
+  // an address computed in 64 bits needs its upper half on a 64-bit desktop (goal2c's stack
+  // addresses are C stack - GOAL memory), not on the Vita
+  const char* text = R"(store i64 %a0, ptr %v0
+%t0 = load i64, ptr %v0
+%t1 = add i64 %t0, 16
+%t2 = getelementptr i8, ptr %mem, i64 %t1
+%t3 = load float, ptr %t2, align 1
+ret i64 0)";
+  EXPECT_EQ(narrow_text(text, {0}, false).kinds.count(0), 0u);
+  EXPECT_EQ(narrow_text(text, {0}, true).kinds.count(0), 1u);
+}
+
+TEST(Goal2LLNarrow, AddressTakenAndAssumed) {
+  // a register whose address is taken stays; an assumed type pins a class the values don't prove
+  auto r = narrow_text(
+      R"(store i64 %a0, ptr %v0
+%t0 = ptrtoint ptr %v0 to i64
+store i64 %a1, ptr %v1
+%t1 = load i64, ptr %v1
+%t2 = icmp eq i64 %t1, 0
+ret i64 %t1)",
+      {0, 1}, true,
+      {{0, goal2c::kNarrowS | goal2c::kNarrowZ}, {1, goal2c::kNarrowS | goal2c::kNarrowZ}});
+  EXPECT_EQ(r.kinds.count(0), 0u);
+  ASSERT_EQ(r.kinds.count(1), 1u);
+  EXPECT_EQ(r.kinds[1], goal2c::kNarrowZ);
+}
+
+TEST(Goal2LLNarrow, MasksAndShifts) {
+  // (logand x #xffff) needs only x's low bits; a shift right by 32 of anything is zero-extended
+  auto r = narrow_text(R"(store i64 %a0, ptr %v0
+%t0 = load i64, ptr %v0
+%t1 = and i64 %t0, 65535
+store i64 %t1, ptr %v1
+%t2 = load i64, ptr %v1
+%t3 = icmp eq i64 %t2, 3
+store i64 %a1, ptr %v2
+%t4 = load i64, ptr %v2
+%t5 = lshr i64 %t4, 32
+store i64 %t5, ptr %v3
+%t6 = load i64, ptr %v3
+%t7 = icmp eq i64 %t6, %t2
+ret i64 %t6)",
+                       {0, 1, 2, 3});
+  EXPECT_EQ(r.kinds.count(0), 1u);  // by use
+  ASSERT_EQ(r.kinds.count(1), 1u);
+  EXPECT_EQ(r.kinds[1], goal2c::kNarrowS);  // [0, 65535]: sign and zero extension agree
+  EXPECT_EQ(r.kinds.count(2), 0u);
+  ASSERT_EQ(r.kinds.count(3), 1u);
+  EXPECT_EQ(r.kinds[3], goal2c::kNarrowZ);
 }

@@ -406,6 +406,28 @@ void Compiler::goal2c_object_file(FileEnv* env,
     if (const char* vita = std::getenv("GOAL2C_LL_VITA"); vita && *vita == '1') {
       variants.resize(1);
       variants[0].opt.native_check = true;
+      variants[0].opt.ptr32 = true;  // the Vita's pointers are 32 bits
+    }
+    // GOAL2C_NARROW=1: GPRs kept in 32 bits where that's exact (LLVMNarrow.h); 2: also
+    // registers of pointer-like GOAL types, in the files for a 32-bit target (GOAL2C_LL_VITA)
+    int narrow = 0;
+    if (const char* n = std::getenv("GOAL2C_NARROW"); n && *n) {
+      narrow = std::atoi(n);
+    }
+    // GOAL2C_TYPED_CALLS=1: the typed calling convention in the native files (not mixed mode,
+    // whose calls go through the runtime)
+    const char* typed_env = std::getenv("GOAL2C_TYPED_CALLS");
+    bool typed = typed_env && *typed_env == '1';
+    for (auto& v : variants) {
+      if (narrow >= 1 && v.opt.gpr_bits == 64) {
+        v.opt.narrow = true;
+        v.opt.narrow_types = narrow >= 2 && v.opt.ptr32;
+        v.opt.types = &m_ts;
+      }
+      if (typed && v.opt.gpr_bits == 64 && !v.opt.mixed) {
+        v.opt.typed_calls = true;
+        v.opt.types = &m_ts;
+      }
     }
     for (auto& v : variants) {
       auto res = goal2c::emit_file_llvm(env, obj_name, locs, flocs, data, m_instr_set, v.opt);
@@ -413,6 +435,16 @@ void Compiler::goal2c_object_file(FileEnv* env,
       file_util::write_text_file(v.path, res.ir);
       lg::print("[goal2ll] {}: {} functions translated, {} not translated -> {}\n", obj_name,
                 res.translated.size(), res.skipped.size(), v.path);
+      if (v.opt.typed_calls) {
+        lg::print("[goal2ll]   typed convention: {} functions, {} call signatures\n",
+                  res.typed_functions, res.typed_call_sigs);
+      }
+      if (v.opt.narrow) {
+        lg::print(
+            "[goal2ll]   narrowed {} of {} GPR registers ({} by value, {} by use, {} by type)\n",
+            res.narrow_stats[1] + res.narrow_stats[2] + res.narrow_stats[3], res.narrow_stats[0],
+            res.narrow_stats[1], res.narrow_stats[2], res.narrow_stats[3]);
+      }
       for (auto& s : res.skipped) {
         lg::print("[goal2ll]   not translated: {}\n", s);
       }

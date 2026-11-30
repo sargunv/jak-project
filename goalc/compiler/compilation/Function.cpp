@@ -292,6 +292,7 @@ Val* Compiler::compile_lambda(const goos::Object& form, const goos::Object& rest
       // empty body or returning none, return none
       lambda_ts.add_arg(m_ts.make_typespec("none"));
     }
+    new_func_env->lambda_type = lambda_ts;
     // put null instruction at the end so jumps to the end have somewhere to go.
     func_block_env->end_label.idx = new_func_env->code().size();
     new_func_env->emit_ir<IR_Null>(form);

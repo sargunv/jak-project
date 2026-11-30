@@ -92,8 +92,9 @@ description = "Translate all of Jak 1 with goal2c and compare it with goalc's co
 usage = '''
 flag "--c" help="Build goal2c's C instead of its LLVM IR"
 flag "--seconds <seconds>" default="60" help="Game time to compare after each jump"
+flag "--narrow <level>" default="0" help="GOAL registers in 32 bits where exact: 0 off, 1 on (LLVMNarrow.h)"
 '''
-run = 'python3 vita/scripts/goal2c-mixed.py --suite --objs kernel engine levels pc --seconds "${usage_seconds}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
+run = 'python3 vita/scripts/goal2c-mixed.py --suite --objs kernel engine levels pc --seconds "${usage_seconds}" --narrow "${usage_narrow}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
 
 # ---- android -----------------------------------------------------------------
 
