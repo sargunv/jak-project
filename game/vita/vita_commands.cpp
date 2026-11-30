@@ -29,12 +29,14 @@
  *   padread                          pad 0 as the game last read it (PS2 buttons and sticks)
  *   pos                              the player's position (meters) and state
  *   track <n>                        record the player's height and states for n frames
- *   walk <x> <z> [r] [buttons n [again]] [max f]
+ *   walk <x> <z> [r] [buttons n [again]] [from d] [max f]
  *                                    steer the player toward (x, z) (meters) with the left
  *                                    stick, every frame, until within r meters (default 1), for
  *                                    at most f frames (default 600); buttons are held for the
  *                                    first n frames ("x 12": a jump on the way; "again": once
- *                                    more 8 frames later, a double jump). The stick comes
+ *                                    more for n frames when he stops rising, a double jump, which
+ *                                    the game takes only near the top of the jump), or from when he's
+ *                                    within d meters of the point (a running jump). The stick comes
  *                                    from the direction to the target, turned into the camera's
  *                                    frame as the player's code turns it back (read-pad)
  *   walk off                         stop steering
@@ -391,6 +393,10 @@ struct Walk {
   u16 buttons = 0;
   int button_frames = 0, frames = 0, max_frames = 600;
   bool again = false;  // press the buttons a second time (a double jump)
+  float from = 0;       // the buttons start within this distance of the point (0: at once)
+  int button_start = 0;  // the frame they started (-1: not yet)
+  int again_start = -1;  // the frame of the second press (-1: not yet)
+  float last_y = 0;
   float last_x = 0, last_z = 0, dist = 0;
   int still = 0;
   std::string result = "idle";
@@ -462,11 +468,21 @@ void walk_frame() {
   int lx = std::clamp((int)std::lround(128 + 127 * mag * sx / n), 0, 255);
   int ly = std::clamp((int)std::lround(127 - 127 * mag * sy / n), 0, 255);
   // the buttons for their first frames, and again a little later for a double jump
-  int f = g_walk.frames;
-  u16 held = f < g_walk.button_frames || (g_walk.again && f >= g_walk.button_frames + 8 &&
-                                          f < 2 * g_walk.button_frames + 8)
-                 ? g_walk.buttons
-                 : 0;
+  if (g_walk.button_start < 0 && g_walk.dist <= g_walk.from) {
+    g_walk.button_start = g_walk.frames;
+  }
+  // the double jump (target-jump in target.gc) wants x pressed once he rises slower than 3 m/s:
+  // pressed again when he rose under 4 cm since the last frame, a frame or more after the first
+  const int f = g_walk.frames - g_walk.button_start;
+  if (g_walk.button_start >= 0 && g_walk.again && g_walk.again_start < 0 &&
+      f > g_walk.button_frames && f < g_walk.button_frames + 90 &&
+      trans[1] - g_walk.last_y < 0.04f) {
+    g_walk.again_start = f;
+  }
+  g_walk.last_y = trans[1];
+  const bool first = g_walk.button_start >= 0 && f < g_walk.button_frames;
+  const bool second = g_walk.again_start >= 0 && f < g_walk.again_start + g_walk.button_frames;
+  u16 held = first || second ? g_walk.buttons : 0;
   vita_input::inject(held, lx, ly, 128, 128, 2);
   g_walk.frames++;
 }
@@ -596,7 +612,7 @@ std::string run(const std::string& line) {
     w.x = std::stof(words[1]);
     w.z = std::stof(words[2]);
     size_t i = 3;
-    if (i < words.size() && words[i] != "max" && !vita_input::parse_buttons(words[i], &w.buttons)) {
+    if (i < words.size() && words[i] != "max" && words[i] != "from" && !vita_input::parse_buttons(words[i], &w.buttons)) {
       w.radius = std::stof(words[i++]);
     }
     while (i < words.size()) {
@@ -606,11 +622,15 @@ std::string run(const std::string& line) {
       } else if (words[i] == "max" && i + 1 < words.size()) {
         w.max_frames = std::stoi(words[i + 1]);
         i += 2;
+      } else if (words[i] == "from" && i + 1 < words.size()) {
+        w.from = std::stof(words[i + 1]);
+        w.button_start = -1;
+        i += 2;
       } else if (vita_input::parse_buttons(words[i], &w.buttons) && i + 1 < words.size()) {
         w.button_frames = std::stoi(words[i + 1]);
         i += 2;
       } else {
-        return "error walk <x> <z> [r] [buttons n [again]] [max f]";
+        return "error walk <x> <z> [r] [buttons n [again]] [from d] [max f]";
       }
     }
     float trans[3];
@@ -619,6 +639,7 @@ std::string run(const std::string& line) {
       return "error no target";
     }
     w.last_x = trans[0];
+    w.last_y = trans[1];
     w.last_z = trans[2];
     w.active = true;
     w.result = "walking";
