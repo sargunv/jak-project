@@ -1,0 +1,125 @@
+"""Walk every Jak 1 level with the display: a frame of each in Vita3K next to the desktop's.
+
+    mise run vita:walk                          # one continue point per level
+    mise run vita:walk --places misty-start,sunken-start --frame 1600
+
+For each level's first continue point (level-info.gc's order, as vita:suite), runs vita-frame.py:
+both games jump there deterministically and draw the same frame (--frame), the Vita's in Vita3K
+with the display, the desktop's in render-replay at the Vita's size. Then it puts them side by
+side, desktop on the left, in out/vita/walk/sheet.png, with each pair's mean difference and PSNR,
+and writes walk.json and a Markdown table (walk.md) of the numbers.
+
+A level fails when the Vita didn't draw the frame, logged an OpenGL error, or when there's no
+desktop frame to compare. --sheet-only rebuilds the sheet from the last runs.
+"""
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+OUT = ROOT / "out/vita/walk"
+sys.path.insert(0, str(ROOT / "vita/scripts"))
+suite = __import__("vita-suite")
+
+
+def default_places() -> list[str]:
+    seen: dict[str, str] = {}
+    for place, level, _ in suite.places():
+        seen.setdefault(level, place)
+    return list(seen.values())
+
+
+def run_place(place: str, frame: int, timeout: int) -> dict:
+    log = OUT / f"{place}.log"
+    cmd = [sys.executable, str(ROOT / "vita/scripts/vita-frame.py"), "--place", place]
+    cmd += ["--frame", str(frame), "--timeout", str(timeout)]
+    with open(log, "w") as f:
+        code = subprocess.run(
+            cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, check=False
+        ).returncode
+    report_path = ROOT / "out/vita/frame" / f"{place}-{frame}" / "report.json"
+    report = json.loads(report_path.read_text()) if report_path.exists() else {}
+    report["exit"] = code
+    return report
+
+
+def verdict(report: dict) -> str:
+    vita = report.get("vita", {})
+    if not vita.get("drawn"):
+        return "not drawn"
+    if vita.get("opengl_errors"):
+        return "OpenGL errors"
+    if "vita_vs_desktop" not in report:
+        return "no desktop frame"
+    return "ok"
+
+
+def sheet(places: list[str], frame: int, reports: dict) -> None:
+    from PIL import Image, ImageDraw
+
+    w, h, label = 480, 272, 22
+    img = Image.new("RGB", (2 * w, len(places) * (h + label)), (24, 24, 24))
+    draw = ImageDraw.Draw(img)
+    for row, place in enumerate(places):
+        y = row * (h + label)
+        d = ROOT / "out/vita/frame" / f"{place}-{frame}"
+        for col, name in enumerate(["desktop.png", "vita.png"]):
+            p = d / name
+            if p.exists():
+                img.paste(
+                    Image.open(p).convert("RGB").resize((w, h)), (col * w, y + label)
+                )
+        r = reports.get(place, {})
+        m = r.get("vita_vs_desktop", {})
+        text = f"{place}: desktop | Vita3K   {verdict(r)}"
+        if m:
+            text += f"   mean {m['mean']}, PSNR {m['psnr']} dB, over 32 {100 * m['over32']:.1f}%"
+        draw.text((6, y + 5), text, fill=(235, 235, 235))
+    img.save(OUT / "sheet.png")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--places", default="", help="comma-separated continue points")
+    ap.add_argument("--frame", type=int, default=1600)
+    ap.add_argument(
+        "--timeout", type=int, default=500, help="seconds Vita3K may run per level"
+    )
+    ap.add_argument("--sheet-only", action="store_true")
+    args = ap.parse_args()
+    places = [p for p in args.places.split(",") if p] or default_places()
+    OUT.mkdir(parents=True, exist_ok=True)
+    walk_json = OUT / "walk.json"
+    reports = json.loads(walk_json.read_text()) if walk_json.exists() else {}
+    if not args.sheet_only:
+        for place in places:
+            reports[place] = run_place(place, args.frame, args.timeout)
+            r = reports[place]
+            m = r.get("vita_vs_desktop", {})
+            print(f"{place:24} {verdict(r):16} {m.get('psnr', '-')} dB", flush=True)
+            walk_json.write_text(json.dumps(reports, indent=2) + "\n")
+    sheet(places, args.frame, reports)
+    lines = [
+        "| Place | Result | Mean | PSNR | > 32 | Vita3K s |",
+        "| --- | --- | --: | --: | --: | --: |",
+    ]
+    for place in places:
+        r = reports.get(place, {})
+        m = r.get("vita_vs_desktop", {})
+        over = f"{100 * m['over32']:.1f}%" if m else "-"
+        secs = r.get("vita", {}).get("vita3k_seconds", "-")
+        lines.append(
+            f"| `{place}` | {verdict(r)} | {m.get('mean', '-')} | {m.get('psnr', '-')} "
+            f"| {over} | {secs} |"
+        )
+    (OUT / "walk.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    print(f"Sheet: {(OUT / 'sheet.png').relative_to(ROOT)}")
+    return 0 if all(verdict(reports.get(p, {})) == "ok" for p in places) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
