@@ -148,8 +148,10 @@ void Shrub::update_load(const LevelData* loader_data) {
     glGenBuffers(1, &m_trees[l_tree].single_draw_index_buffer);
     glGenBuffers(1, &m_trees[l_tree].index_buffer);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_trees[l_tree].index_buffer);
+#ifndef __vita__  // the Vita draws from the index list made each frame (no_multidraw), not this
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, tree.indices.size() * sizeof(u32), tree.indices.data(),
                  GL_STATIC_DRAW);
+#endif
 
     glActiveTexture(GL_TEXTURE10);
     glGenTextures(1, &m_trees[l_tree].time_of_day_texture);
@@ -283,6 +285,11 @@ void Shrub::render_tree(int idx,
   if (!m_has_level) {
     return;
   }
+#ifdef __vita__
+  if (!tree.vertex_buffer) {
+    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  }
+#endif
 
   if (m_color_result.size() < tree.colors->color_count) {
     m_color_result.resize(tree.colors->color_count);

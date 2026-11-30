@@ -5,6 +5,7 @@
 
 #include "vita_display.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -155,7 +156,19 @@ void log_gl_memory(const char* when) {
 // vita/patches/vitagl-alloc-failures.patch: an allocation vitaGL couldn't make. Stage 0: the first
 // try failed, and vitaGL now waits for the GPU and collects garbage (up to a second each time);
 // stage 1: it gave up, and the buffer or texture is left without data.
+namespace {
+std::atomic<unsigned> g_vitagl_gave_up{0};
+}  // namespace
+
+//! Allocations vitaGL gave up on so far (the loader checks its big buffers with it).
+extern "C" unsigned og_vitagl_failed_allocations() {
+  return g_vitagl_gave_up.load();
+}
+
 extern "C" void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) {
+  if (stage) {
+    g_vitagl_gave_up++;
+  }
   static int logged = 0;
   if (logged >= 40) {
     return;

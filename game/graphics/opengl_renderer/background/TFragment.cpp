@@ -334,8 +334,10 @@ void TFragment::update_load(const std::vector<tfrag3::TFragmentTreeKind>& tree_k
         glGenBuffers(1, &tree_cache.single_draw_index_buffer);
         glGenBuffers(1, &tree_cache.index_buffer);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree_cache.index_buffer);
+#ifndef __vita__  // the Vita draws from the index list made each frame (no_multidraw), not this
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, tree.unpacked.indices.size() * sizeof(u32),
                      tree.unpacked.indices.data(), GL_STREAM_DRAW);
+#endif
 
         glGenTextures(1, &tree_cache.time_of_day_texture);
         glBindTexture(GL_TEXTURE_1D, tree_cache.time_of_day_texture);
@@ -410,6 +412,11 @@ void TFragment::render_tree(int geom,
     return;
   }
   auto& tree = m_cached_trees.at(geom).at(settings.tree_idx);
+#ifdef __vita__
+  if (!tree.vertex_buffer) {
+    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  }
+#endif
   [[maybe_unused]] const auto* itimes = settings.camera.itimes;
 
   if (tree.freeze_itimes) {

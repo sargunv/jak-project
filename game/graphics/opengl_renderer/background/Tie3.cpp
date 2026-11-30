@@ -431,6 +431,11 @@ void Tie3::setup_tree(int idx,
   if (!m_has_level) {
     return;
   }
+#ifdef __vita__
+  if (!tree.vertex_buffer) {
+    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  }
+#endif
 
   // update time of day
   if (m_color_result.size() < tree.colors->color_count) {
@@ -544,6 +549,11 @@ void Tie3::draw_matching_draws_for_tree(int idx,
   if (!m_has_level) {
     return;
   }
+#ifdef __vita__
+  if (!tree.vertex_buffer) {
+    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  }
+#endif
   bool use_envmap = tfrag3::is_envmap_first_draw_category(category);
   auto shader_id = use_envmap ? ShaderId::ETIE_BASE : ShaderId::TFRAG3;
 
@@ -893,6 +903,12 @@ void Tie3::render_tree_wind(int idx,
   if (tree.wind_draws->empty()) {
     return;
   }
+#ifdef __vita__
+  if (!tree.vertex_buffer) {
+    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  }
+#endif
+
 
   // note: this isn't the most efficient because we might compute wind matrices for invisible
   // instances. TODO: add vis ids to the instance info to avoid this

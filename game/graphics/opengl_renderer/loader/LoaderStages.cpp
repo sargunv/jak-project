@@ -6,6 +6,9 @@
 #include "Loader.h"
 
 #include "common/global_profiler/GlobalProfiler.h"
+#ifdef __vita__
+#include "common/log/log.h"
+#endif
 
 constexpr float LOAD_BUDGET = 4.5f;
 
@@ -55,6 +58,34 @@ void upload_dxt5_with_mips(const tfrag3::Texture& tex) {
   }
 }
 }  // namespace
+
+// vita_display.cpp: allocations vitaGL gave up on so far
+extern "C" unsigned og_vitagl_failed_allocations();
+
+/*!
+ * glBufferData into buffer (bound to target here) that tells whether vitaGL got the memory. When it
+ * can't find size bytes in one piece (video memory, its main memory pool, then the heap), it
+ * leaves the buffer without memory (vita/patches/vitagl-alloc-failures.patch). The buffer is then
+ * deleted and its name set to 0, which the renderers (Tie3, Shrub, TFragment) take as "don't draw
+ * this tree": the level plays without that geometry instead of the GPU reading from address 0.
+ */
+void vita_buffer_data(GLenum target,
+                      GLuint& buffer,
+                      size_t size,
+                      const void* data,
+                      GLenum usage,
+                      const char* what) {
+  const unsigned failed = og_vitagl_failed_allocations();
+  glBindBuffer(target, buffer);
+  glBufferData(target, size, data, usage);
+  if (og_vitagl_failed_allocations() != failed) {
+    glGetError();  // a GL_OUT_OF_MEMORY, if vitaGL set one: the renderers' check needn't report it
+    lg::error("[vita] loader: no memory in one piece for a {} buffer of {:.1f} MB, not drawn",
+              what, size / (1024.0 * 1024.0));
+    glDeleteBuffers(1, &buffer);
+    buffer = 0;
+  }
+}
 #endif
 
 u64 add_texture(TexturePool& pool, const tfrag3::Texture& tex, bool is_common) {
@@ -143,10 +174,16 @@ class TfragLoadStage : public LoaderStage {
         for (auto& in_tree : in_trees) {
           GLuint& tree_out = data.lev_data->tfrag_vertex_data[geo].emplace_back();
           glGenBuffers(1, &tree_out);
+#ifdef __vita__
+          vita_buffer_data(GL_ARRAY_BUFFER, tree_out,
+                           in_tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex),
+                           nullptr, GL_STATIC_DRAW, "tfrag vertex");
+#else
           glBindBuffer(GL_ARRAY_BUFFER, tree_out);
           glBufferData(GL_ARRAY_BUFFER,
                        in_tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex), nullptr,
                        GL_STATIC_DRAW);
+#endif
         }
       }
       m_opengl_created = true;
@@ -186,8 +223,11 @@ class TfragLoadStage : public LoaderStage {
         glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->tfrag_vertex_data[m_next_geo][m_next_tree]);
         u32 upload_size =
             (end_vert_for_chunk - start_vert_for_chunk) * sizeof(tfrag3::PreloadedVertex);
-        glBufferSubData(GL_ARRAY_BUFFER, start_vert_for_chunk * sizeof(tfrag3::PreloadedVertex),
-                        upload_size, tree.unpacked.vertices.data() + start_vert_for_chunk);
+#ifdef __vita__
+        if (data.lev_data->tfrag_vertex_data[m_next_geo][m_next_tree])  // 0: no memory for it
+#endif
+          glBufferSubData(GL_ARRAY_BUFFER, start_vert_for_chunk * sizeof(tfrag3::PreloadedVertex),
+                          upload_size, tree.unpacked.vertices.data() + start_vert_for_chunk);
         uploaded_bytes += upload_size;
       }
 
@@ -250,10 +290,16 @@ class ShrubLoadStage : public LoaderStage {
       for (auto& in_tree : data.lev_data->level->shrub_trees) {
         GLuint& tree_out = data.lev_data->shrub_vertex_data.emplace_back();
         glGenBuffers(1, &tree_out);
+#ifdef __vita__
+        vita_buffer_data(GL_ARRAY_BUFFER, tree_out,
+                         in_tree.unpacked.vertices.size() * sizeof(tfrag3::ShrubGpuVertex), nullptr,
+                         GL_STATIC_DRAW, "shrub vertex");
+#else
         glBindBuffer(GL_ARRAY_BUFFER, tree_out);
         glBufferData(GL_ARRAY_BUFFER,
                      in_tree.unpacked.vertices.size() * sizeof(tfrag3::ShrubGpuVertex), nullptr,
                      GL_STATIC_DRAW);
+#endif
       }
       m_opengl_created = true;
       return false;
@@ -288,8 +334,11 @@ class ShrubLoadStage : public LoaderStage {
       glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->shrub_vertex_data[m_next_tree]);
       u32 upload_size =
           (end_vert_for_chunk - start_vert_for_chunk) * sizeof(tfrag3::ShrubGpuVertex);
-      glBufferSubData(GL_ARRAY_BUFFER, start_vert_for_chunk * sizeof(tfrag3::ShrubGpuVertex),
-                      upload_size, tree.unpacked.vertices.data() + start_vert_for_chunk);
+#ifdef __vita__
+      if (data.lev_data->shrub_vertex_data[m_next_tree])  // 0: no memory for it
+#endif
+        glBufferSubData(GL_ARRAY_BUFFER, start_vert_for_chunk * sizeof(tfrag3::ShrubGpuVertex),
+                        upload_size, tree.unpacked.vertices.data() + start_vert_for_chunk);
       uploaded_bytes += upload_size;
 
       if (complete_tree) {
@@ -351,14 +400,11 @@ class TieLoadStage : public LoaderStage {
         in_tree.unpack();
         LevelData::TieOpenGL& tree_out = data.lev_data->tie_data[m_next_geo].emplace_back();
         glGenBuffers(1, &tree_out.vertex_buffer);
-        glBindBuffer(GL_ARRAY_BUFFER, tree_out.vertex_buffer);
-        glBufferData(GL_ARRAY_BUFFER,
-                     in_tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex),
-                     in_tree.unpacked.vertices.data(), GL_STATIC_DRAW);
-        glGenBuffers(1, &tree_out.index_buffer);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree_out.index_buffer);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, in_tree.unpacked.indices.size() * sizeof(u32),
-                     in_tree.unpacked.indices.data(), GL_STATIC_DRAW);
+        vita_buffer_data(GL_ARRAY_BUFFER, tree_out.vertex_buffer,
+                         in_tree.unpacked.vertices.size() * sizeof(tfrag3::PreloadedVertex),
+                         in_tree.unpacked.vertices.data(), GL_STATIC_DRAW, "tie vertex");
+        // no index buffer: Tie3 draws from the index list it makes each frame (no_multidraw)
+        tree_out.index_buffer = 0;
         std::vector<tfrag3::PreloadedVertex>().swap(in_tree.unpacked.vertices);
         in_tree.packed_vertices = {};
         m_next_tree++;
