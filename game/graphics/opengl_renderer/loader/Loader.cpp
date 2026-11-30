@@ -339,6 +339,14 @@ void Loader::loader_thread() {
       prof().begin_event("read-file");
       Timer import_timer;
       auto result = std::make_unique<tfrag3::Level>();
+      // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
+      // others are two thirds of its vertices. Changing the setting needs the level loaded again.
+      // The others are read a tree at a time and dropped, not kept until the level is read.
+      result->load_only_tie_geo = Gfx::g_global_settings.lod_tie;
+      result->load_only_tfrag_geo = Gfx::g_global_settings.lod_tfrag;
+      // The collision mesh is only drawn by the collision debug view, whose shader libshacccg
+      // can't compile: 5 to 10 MB a level, twice (here and in a GPU buffer).
+      result->load_collision = false;
       {
         ZstdFileSource source((m_base_path / fmt::format("{}.fr3", lev)).string());
         Serializer ser(&source);
@@ -347,21 +355,6 @@ void Loader::loader_thread() {
       double import_time = import_timer.getSeconds();
       double disk_load_time = 0, decomp_time = 0;
       prof().end_event();
-      // Only the level of detail the renderers draw (Gfx settings lod_tie, lod_tfrag): tie's
-      // others are two thirds of its vertices. Changing the setting needs the level loaded again.
-      for (int geo = 0; geo < tfrag3::TIE_GEOS; geo++) {
-        if (geo != Gfx::g_global_settings.lod_tie) {
-          result->tie_trees[geo].clear();
-        }
-      }
-      for (int geo = 0; geo < tfrag3::TFRAG_GEOS; geo++) {
-        if (geo != Gfx::g_global_settings.lod_tfrag) {
-          result->tfrag_trees[geo].clear();
-        }
-      }
-      // The collision mesh is only drawn by the collision debug view, whose shader libshacccg
-      // can't compile: 5 to 10 MB a level, twice (here and in a GPU buffer).
-      std::vector<tfrag3::CollisionMesh::Vertex>().swap(result->collision.vertices);
 #else
       // load the fr3 file
       prof().begin_event("read-file");

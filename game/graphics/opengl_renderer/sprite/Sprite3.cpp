@@ -34,7 +34,14 @@ u32 process_sprite_chunk_header(DmaFollower& dma) {
   return header[0];
 }
 
+#ifdef __vita__
+// Jak 1's sprite arrays hold 1920 2D and 256 3D sprites (sprite.gc), so a frame of them fits; a
+// full batch only draws sooner. At the desktop's size the batch is 5.6 MB of main memory and as
+// much in vitaGL's video memory.
+constexpr int SPRITE_RENDERER_MAX_SPRITES = 1920 + 256;
+#else
 constexpr int SPRITE_RENDERER_MAX_SPRITES = 1920 * 12;
+#endif
 }  // namespace
 
 Sprite3::Sprite3(const std::string& name, int my_id)
@@ -57,7 +64,13 @@ void Sprite3::opengl_setup_normal() {
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
   auto verts = SPRITE_RENDERER_MAX_SPRITES * 4;
   auto bytes = verts * sizeof(SpriteVertex3D);
+#ifdef __vita__
+  // flush_sprites() hands the buffer its vertices with glBufferData every time
+  (void)bytes;
+  glBufferData(GL_ARRAY_BUFFER, sizeof(SpriteVertex3D) * 4, nullptr, GL_STREAM_DRAW);
+#else
   glBufferData(GL_ARRAY_BUFFER, bytes, nullptr, GL_STREAM_DRAW);
+#endif
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(
       0,                                       // location 0 in the shader

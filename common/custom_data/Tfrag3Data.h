@@ -644,6 +644,14 @@ struct Level {
   CollisionMesh collision;
   MercModelGroup merc_data;
   u16 version2 = TFRAG3_VERSION;
+#ifdef __vita__
+  // Loading only, not in the file: read just this level of detail of tfrag and tie (-1: all) and
+  // no collision mesh. The others' trees are read one at a time and dropped, so they never add
+  // to the peak of a load.
+  int load_only_tfrag_geo = -1;
+  int load_only_tie_geo = -1;
+  bool load_collision = true;
+#endif
   void serialize(Serializer& ser);
   void memory_usage(MemoryUsageTracker* tracker) const;
 };

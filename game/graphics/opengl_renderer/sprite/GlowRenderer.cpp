@@ -57,8 +57,13 @@ GlowRenderer::GlowRenderer() {
     glGenVertexArrays(1, &m_ogl.vao);
     glBindVertexArray(m_ogl.vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+#ifdef __vita__
+    // setup_buffers_for_draws() hands the buffer its vertices with glBufferData every time
+    glBufferData(GL_ARRAY_BUFFER, 4 * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
+#else
     auto bytes = kMaxVertices * sizeof(Vertex);
     glBufferData(GL_ARRAY_BUFFER, bytes, nullptr, GL_STREAM_DRAW);
+#endif
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0,                          // location 0 in the shader
                           4,                          // 4 floats per vert

@@ -14,7 +14,12 @@ void Generic2::opengl_setup(ShaderLibrary& shaders) {
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ogl.index_buffer);
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, m_indices.size() * sizeof(u32), nullptr, GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+#ifdef __vita__
+  // the draws hand the buffer its vertices with glBufferData every time
+  glBufferData(GL_ARRAY_BUFFER, 4 * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
+#else
   glBufferData(GL_ARRAY_BUFFER, m_verts.size() * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
+#endif
 
   // xyz
   glEnableVertexAttribArray(0);

@@ -21,8 +21,15 @@ DirectRenderer::DirectRenderer(const std::string& name, int my_id, int batch_siz
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
   m_ogl.vertex_buffer_max_verts = batch_size * 3 * 2;
   m_ogl.vertex_buffer_bytes = m_ogl.vertex_buffer_max_verts * sizeof(Vertex);
+#ifdef __vita__
+  // flush() hands the buffer its vertices with glBufferData every time, so it needs no storage
+  // until then. At the batch's size it would hold twice the batch in vitaGL's video memory for
+  // each of these renderers, most of which (debug, subtitles) seldom draw.
+  glBufferData(GL_ARRAY_BUFFER, sizeof(Vertex) * 3, nullptr, GL_STREAM_DRAW);
+#else
   glBufferData(GL_ARRAY_BUFFER, m_ogl.vertex_buffer_bytes, nullptr,
                GL_STREAM_DRAW);  // todo stream?
+#endif
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0,                             // location 0 in the shader
                         4,                             // 4 floats per vert (w unused)

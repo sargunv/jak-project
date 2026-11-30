@@ -881,17 +881,18 @@ void OpenGLRenderer::init_bucket_renderers_jak1() {
 
 #ifdef __vita__
   // Debug drawing is rare, and these batches cost 30 MB at the desktop's sizes. A full batch just
-  // draws sooner.
-  constexpr int debug_batch = 0x2000, debug_no_zbuf_batch = 0x1000;
+  // draws sooner. Subtitles are a few lines of text.
+  constexpr int debug_batch = 0x800, debug_no_zbuf_batch = 0x400, subtitle_batch = 2000;
 #else
-  constexpr int debug_batch = 0x20000, debug_no_zbuf_batch = 0x8000;
+  constexpr int debug_batch = 0x20000, debug_no_zbuf_batch = 0x8000, subtitle_batch = 6000;
 #endif
   init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG,
                                        debug_batch);
   init_bucket_renderer<DirectRenderer>("debug-no-zbuf", BucketCategory::OTHER,
                                        BucketId::DEBUG_NO_ZBUF, debug_no_zbuf_batch);
   // an extra custom bucket!
-  init_bucket_renderer<DirectRenderer>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE, 6000);
+  init_bucket_renderer<DirectRenderer>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE,
+                                       subtitle_batch);
 
   // for now, for any unset renderers, just set them to an EmptyBucketRenderer.
   for (size_t i = 0; i < m_bucket_renderers.size(); i++) {

@@ -611,6 +611,14 @@ void Level::serialize(Serializer& ser) {
   }
 
   for (int geom = 0; geom < 3; ++geom) {
+#ifdef __vita__
+    if (ser.is_loading() && load_only_tfrag_geo >= 0 && geom != load_only_tfrag_geo) {
+      for (size_t i = 0, n = (size_t)ser.load<u64>(); i < n; i++) {
+        TfragTree().serialize(ser);
+      }
+      continue;
+    }
+#endif
     if (ser.is_saving()) {
       ser.save<u64>(tfrag_trees[geom].size());
     } else {
@@ -622,6 +630,14 @@ void Level::serialize(Serializer& ser) {
   }
 
   for (int geom = 0; geom < 4; ++geom) {
+#ifdef __vita__
+    if (ser.is_loading() && load_only_tie_geo >= 0 && geom != load_only_tie_geo) {
+      for (size_t i = 0, n = (size_t)ser.load<u64>(); i < n; i++) {
+        TieTree().serialize(ser);
+      }
+      continue;
+    }
+#endif
     if (ser.is_saving()) {
       ser.save<u64>(tie_trees[geom].size());
     } else {
@@ -643,7 +659,15 @@ void Level::serialize(Serializer& ser) {
 
   hfrag.serialize(ser);
 
+#ifdef __vita__
+  if (ser.is_loading() && !load_collision) {
+    CollisionMesh().serialize(ser);
+  } else {
+    collision.serialize(ser);
+  }
+#else
   collision.serialize(ser);
+#endif
   merc_data.serialize(ser);
 
   ser.from_ptr(&version2);
