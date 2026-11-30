@@ -351,6 +351,11 @@ void Loader::loader_thread() {
       prof().begin_event("read-file");
       Timer import_timer;
       auto result = std::make_unique<tfrag3::Level>();
+      // only the level of detail drawn, and no collision mesh (below), dropped as they're read:
+      // with every one at once, Jak 2's atoll ran newlib's heap out
+      result->load_tie_geo = Gfx::g_global_settings.lod_tie;
+      result->load_tfrag_geo = Gfx::g_global_settings.lod_tfrag;
+      result->load_collision = false;
       {
         ZstdFileSource source((m_base_path / fmt::format("{}.fr3", lev)).string());
         Serializer ser(&source);
@@ -451,6 +456,20 @@ void Loader::loader_thread() {
  * Load a "common" FR3 file that has non-level textures.
  * This should be called during initialization, before any threaded loading goes on.
  */
+#ifdef __vita__
+void Loader::free_common_texture_pixels() {
+  // They're on the GPU; Jak 2's texture animator copies the ones it animates at its setup, and
+  // keeps only the index textures (for its CLUT blends). 12 MB in Jak 2.
+  size_t freed = 0;
+  for (auto& tex : m_common_level.level->textures) {
+    freed += tex.data.capacity() * sizeof(tex.data[0]);
+    std::vector<u32>().swap(tex.data);
+  }
+  lg::info("[vita] loader: common level's textures uploaded, {:.1f} MB freed",
+           freed / (1024. * 1024.));
+}
+#endif
+
 const tfrag3::Level& Loader::load_common(TexturePool& tex_pool, const std::string& name) {
   auto data = file_util::read_binary_file(m_base_path / fmt::format("{}.fr3", name));
 

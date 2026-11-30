@@ -163,6 +163,10 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
   }
 
 #ifdef __vita__
+  if (m_texture_animator) {
+    // (Jak 1 keeps them: its CPU sky blend reads the sky's)
+    m_render_state.loader->free_common_texture_pixels();
+  }
   vita::log_gl_memory("texture animator created");
   if (GLenum error = glGetError(); error != GL_NO_ERROR) {
     lg::error("[vita] OpenGL error 0x{:x} before: texture animator created", (unsigned)error);

@@ -642,6 +642,13 @@ struct Level {
   std::vector<ShrubTree> shrub_trees;
   Hfragment hfrag;
   CollisionMesh collision;
+#ifdef __vita__
+  // Loading only: the tie and tfrag level of detail to keep (-1: all), and whether to keep the
+  // collision mesh. The others are read and dropped one tree at a time, so a big level's peak
+  // isn't every level of detail at once (game/graphics/opengl_renderer/loader/Loader.cpp).
+  int load_tie_geo = -1, load_tfrag_geo = -1;
+  bool load_collision = true;
+#endif
   MercModelGroup merc_data;
   u16 version2 = TFRAG3_VERSION;
   void serialize(Serializer& ser);

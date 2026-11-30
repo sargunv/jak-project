@@ -242,14 +242,16 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-data.py --game "${usage_game}" ${usage_dest:+--dest "$usage_dest"} ${usage_args:+--args "$usage_args"}'
 
 [tasks."vita:boot"]
-description = "Boot Jak 1 on the Vita runtime in Vita3K (with the display unless args.txt says otherwise) and check that it reaches a level"
+description = "Boot Jak 1 or 2 on the Vita runtime in Vita3K (with the display unless args.txt says otherwise) and check that it reaches a level"
 usage = '''
 flag "--timeout <seconds>" default="300" help="How long to let it run"
 flag "--place <point>" help="Also start play at this continue point through the command channel"
-flag "--game <game>" default="jak1" help="jak1 or jak2 (Jak 2: no --place yet)"
+flag "--game <game>" default="jak1" help="jak1 or jak2"
+flag "--audio" help="Dump the sound mixer's output and fail if it's silent at the place"
+flag "--walk" help="With --place: hold the Vita's left stick up and fail unless the player moved"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
-run = 'python3 vita/scripts/vita-boot.py --game "${usage_game}" --timeout "${usage_timeout}" ${usage_place:+--place "$usage_place"}'
+run = 'python3 vita/scripts/vita-boot.py --game "${usage_game}" --timeout "${usage_timeout}" ${usage_place:+--place "$usage_place"} $([[ ${usage_audio:-false} == true ]] && echo --audio) $([[ ${usage_walk:-false} == true ]] && echo --walk)'
 
 [tasks."vita:frame"]
 description = "Draw a frame of Jak 1 at a continue point in the Vita runtime with the display, and compare it with the desktop's"

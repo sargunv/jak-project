@@ -23,6 +23,11 @@ class Loader {
   const LevelData* get_tfrag3_level(const std::string& level_name);
   std::optional<MercRef> get_merc_model(const char* model_name);
   const tfrag3::Level& load_common(TexturePool& tex_pool, const std::string& name);
+#ifdef __vita__
+  //! Drops the common level's RGBA texture pixels once the texture animator has read what it
+  //! needs of them (Loader.cpp).
+  void free_common_texture_pixels();
+#endif
   void set_want_levels(const std::vector<std::string>& levels);
   void set_active_levels(const std::vector<std::string>& levels);
   std::vector<LevelData*> get_in_use_levels();
