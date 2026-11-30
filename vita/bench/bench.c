@@ -6,10 +6,10 @@
  * (vector math through 128-bit registers) and engine/entity/res.gc (the call-heavy one: methods
  * called through type objects, 64-bit integer work on names and tag pairs, 128-bit arguments and
  * returns, and a bubble sort). Each is linked four times: C (gcc), LLVM IR (clang) with 64-bit
- * GPRs, the IR narrowed where exact (GOAL2C_NARROW=1), and the IR narrowed by GOAL type too with
- * the typed calling convention (GOAL2C_NARROW=2, GOAL2C_TYPED_CALLS=1, 32-bit pointers: the
- * Vita's). On a 64-bit desktop that last one is built without the 32-bit pointer assumption,
- * which goal2c's stack addresses there break (goalc/c_backend/LLVMNarrow.h).
+ * GPRs, the IR narrowed where exact (GOAL2C_NARROW=1), and the narrowed IR with the typed calling
+ * convention (GOAL2C_TYPED_CALLS=1), as the Vita runtime is built. The narrowed IR is for 32-bit
+ * pointers on the Vita; on a 64-bit desktop it's translated without them, since goal2c's stack
+ * addresses need 64 bits there (goalc/c_backend/LLVMNarrow.h).
  *
  * Each variant gets its own fake GOAL memory with the same layout, so every GOAL address is the
  * same in all four:

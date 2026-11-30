@@ -1,21 +1,22 @@
 """The bench VPK's inputs (vita/bench): goal2c's C against its LLVM IR, and narrowing.
 
 Variants: c64 (the C, gcc), ll64 (the IR, clang), lln (the IR narrowed where exact,
-GOAL2C_NARROW=1) and llt (narrowed by GOAL type too, with the typed calling convention and 32-bit
-pointers, as the Vita runtime: GOAL2C_NARROW=2 GOAL2C_TYPED_CALLS=1 GOAL2C_PTR32=1). See
-goalc/c_backend/LLVMNarrow.h.
+GOAL2C_NARROW=1) and llt (narrowed, with the typed calling convention: GOAL2C_TYPED_CALLS=1, as
+the Vita runtime builds by default). See goalc/c_backend/LLVMNarrow.h. The Vita's lln and llt
+are translated for 32-bit pointers (GOAL2C_PTR32=1), this machine's without (*-host).
 
 Steps, all by default (run them one at a time with --steps):
 
 - translate: compile the game ((mi)), then translate math.gc, vector.gc and res.gc with
   (asm-file <src> :goal2c <obj>.c :goal2ll <obj>.ll) into out/goal2c/vita-bench/, and again with
-  the narrowing switches into lln/, llt/ and llt-host/ there (llt without 32-bit pointers, for
-  this 64-bit machine, where goal2c's stack addresses need 64 bits). goalc's object for each
+  the narrowing switches into lln/, lln-host/, llt/ and llt-host/ there (the -host ones without
+  32-bit pointers, for this 64-bit machine, where goal2c's stack addresses need 64 bits). goalc's
+  object for each
   (<obj>.ll.o) must match the game's out/jak1/obj/<obj>.o byte for byte.
 - gen: the bench's generated inputs there: bench_data.h (the objects' segments, so statics hold
   their constants, and math.gc's cases with goalc's results from goalc-test when they exist) and
-  each variant's IR with its symbols renamed (<obj>.ll64.ll, <obj>.lln.ll, <obj>.llt.ll and
-  <obj>.llt-host.ll; the C is renamed with -D). See vita/bench/bench.c.
+  each variant's IR with its symbols renamed (<obj>.ll64.ll, <obj>.lln.ll, <obj>.llt.ll and their
+  -host twins; the C is renamed with -D). See vita/bench/bench.c.
 - host: build the bench for this machine (C and IR with cc) and run it: every check must pass.
 - sizes: compile each file for ARMv7 with VitaSDK's gcc and with clang, in Thumb-2 and ARM, and
   count the bytes of code (the sizes of the function symbols, from nm). Writes bench_sizes.h
@@ -53,8 +54,9 @@ RUNTIME_NAMES = ["g2c_mem", "g2c_pp_ptr", "g2c_rt_symbol", "g2c_rt_static"]
 VARIANTS = ["c64", "ll64", "lln", "llt"]
 # the narrowed variants' translations: folder under OUT, goalc's switches
 NARROWED = {
-    "lln": {"GOAL2C_NARROW": "1"},
-    "llt": {"GOAL2C_NARROW": "2", "GOAL2C_TYPED_CALLS": "1", "GOAL2C_PTR32": "1"},
+    "lln": {"GOAL2C_NARROW": "1", "GOAL2C_PTR32": "1"},
+    "lln-host": {"GOAL2C_NARROW": "1"},
+    "llt": {"GOAL2C_NARROW": "1", "GOAL2C_TYPED_CALLS": "1", "GOAL2C_PTR32": "1"},
     "llt-host": {"GOAL2C_NARROW": "1", "GOAL2C_TYPED_CALLS": "1"},
 }
 ARM = ["-mcpu=cortex-a9", "-mfpu=neon", "-mfloat-abi=hard"]
@@ -199,6 +201,7 @@ def gen() -> None:
         for sfx, src, name in (
             ("ll64", f"{obj}.ll", "ll64"),
             ("lln", f"lln/{obj}.ll", "lln"),
+            ("lln", f"lln-host/{obj}.ll", "lln-host"),
             ("llt", f"llt/{obj}.ll", "llt"),
             ("llt", f"llt-host/{obj}.ll", "llt-host"),
         ):
@@ -226,8 +229,8 @@ def host_compile(cc: list[str], obj: str, sfx: str, src: pathlib.Path | None = N
     if sfx.startswith("c"):
         run([*cc, *c_flags(sfx), "-c", str(OUT / f"{obj}.c"), "-o", str(o)])
     else:
-        # this 64-bit machine gets llt without the 32-bit pointer assumption (llt-host)
-        ll = src or OUT / f"{obj}.{'llt-host' if sfx == 'llt' else sfx}.ll"
+        # this 64-bit machine gets lln and llt without 32-bit pointers (*-host)
+        ll = src or OUT / f"{obj}.{sfx + '-host' if sfx in ('lln', 'llt') else sfx}.ll"
         run([*cc, "-O2", "-Wno-override-module", "-c", "-x", "ir", str(ll), "-o", str(o)])
     return str(o)
 

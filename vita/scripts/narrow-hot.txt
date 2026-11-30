@@ -17,14 +17,12 @@ quaternion-normalize!
 atan
 sin
 cos
-cspace<-parented-transformq-joint!
 cspace<-transformq!
 joint-control-channel-eval
 ja-post
 draw-bones
 draw-bones-mtx-calc
 sp-process-block
-sp-launch-particles-var
 process-particles
 update-time-of-day
 find-ground-point
