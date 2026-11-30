@@ -19,15 +19,24 @@ namespace {
  * RGBA8 (docs/vita/ROADMAP.md, "Memory"). vitaGL compresses each level as it's given (stb_dxt);
  * it can't make mipmaps of a compressed texture, so they're made here with a 2x2 box filter, as
  * glGenerateMipmap does.
+ *
+ * The chain stops at the last level that's 4 texels or more each way: vitaGL compresses whole 4x4
+ * blocks only, so it writes nothing for a 2x2 or 1x1 level (whatever was in that memory gets
+ * sampled: the pink and black lines along the edges of background polygons, where the GPU picks
+ * the smallest level) and reads past the rows of a 4x2 one. sce_gxm then samples the last level
+ * given for anything smaller. Returns false for a texture too small for one block.
  */
-void upload_dxt5_with_mips(const tfrag3::Texture& tex) {
+bool upload_dxt5_with_mips(const tfrag3::Texture& tex) {
   int w = tex.w, h = tex.h;
+  if (w < 4 || h < 4) {
+    return false;
+  }
   std::vector<u32> level(tex.data.begin(), tex.data.end());
   std::vector<u32> next;
   for (int mip = 0;; mip++) {
     glTexImage2D(GL_TEXTURE_2D, mip, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, w, h, 0, GL_RGBA,
                  GL_UNSIGNED_BYTE, level.data());
-    if (w == 1 && h == 1) {
+    if (w < 8 || h < 8) {
       break;
     }
     const int nw = std::max(1, w / 2), nh = std::max(1, h / 2);
@@ -53,6 +62,7 @@ void upload_dxt5_with_mips(const tfrag3::Texture& tex) {
     w = nw;
     h = nh;
   }
+  return true;
 }
 }  // namespace
 #endif
@@ -65,9 +75,7 @@ u64 add_texture(TexturePool& pool, const tfrag3::Texture& tex, bool is_common) {
 #ifdef __vita__
   // OG_VITA_DXT=0: RGBA8, as on the desktop
   static const bool dxt = !getenv("OG_VITA_DXT") || getenv("OG_VITA_DXT")[0] != '0';
-  if (dxt) {
-    upload_dxt5_with_mips(tex);
-  } else {
+  if (!dxt || !upload_dxt5_with_mips(tex)) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex.w, tex.h, 0, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV,
                  tex.data.data());
     glGenerateMipmap(GL_TEXTURE_2D);
