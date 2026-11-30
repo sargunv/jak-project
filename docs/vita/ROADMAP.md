@@ -90,12 +90,13 @@ come after Jak 1.
    when an allocation fails (`glBufferData` copies into the null pointer; built
    with `-DOG_VITAGL_LOG_ERRORS=ON` it logs some of them). Its video memory pool
    holds less than it seems: the 32 MB circular pool for per-frame data spills
-   two thirds into it ("Circular pool spilled into VRAM"), next to 15 MB of the
-   renderers' per-frame buffers, so only 36-56 MB of a level's static buffers
-   fit and the rest goes to newlib's heap, in blocks of up to a few MB. Every
-   main memory pool size tried above 24 MB, and `vglUseExtraMem(GL_FALSE)`, made
-   it stop earlier, while Sandover loads (not understood). Next: smaller
-   per-frame buffers (sprite, debug, subtitle), the circular pool's size
+   two thirds into it ("Circular pool spilled into VRAM"; it's 15 MB now, which
+   raised the levels' buffers there from 36 to 48 MB), next to 15 MB of the
+   renderers' per-frame buffers, so only part of the levels' static buffers fit
+   and the rest goes to newlib's heap, in blocks of up to a few MB. Every main
+   memory pool size tried above 24 MB, and `vglUseExtraMem(GL_FALSE)`, made it
+   stop earlier, while Sandover loads (not understood). Next: smaller per-frame
+   buffers (sprite, debug, subtitle), the circular pool's size
    (`vglSetCircularPoolSize`), tie's 32-byte vertices, and one level's data
    fewer at a time. Fixed on the way: per-frame index buffers stay in main
    memory, GL names are deleted once. Then sound (sceAudioOut) and input.
