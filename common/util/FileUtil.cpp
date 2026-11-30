@@ -67,7 +67,7 @@ struct {
   fs::path user_config_dir_override = "";
   // by default - if the config dir is overridden, we don't use the default save location
   bool use_overridden_config_dir_for_saves = true;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   // Every game's saves, as folders on one PS2 folder memory card, which frontends sync
   fs::path memcard_dir_override = "";
 #endif
@@ -106,7 +106,7 @@ fs::path get_user_settings_dir(GameVersion game_version) {
 }
 
 fs::path get_user_memcard_dir(GameVersion game_version) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   if (!g_file_path_info.memcard_dir_override.empty()) {
     return g_file_path_info.memcard_dir_override;
   }
@@ -277,7 +277,7 @@ void override_user_config_dir(fs::path user_config_dir_override,
   g_file_path_info.use_overridden_config_dir_for_saves = use_overridden_config_dir_for_saves;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
 void override_user_memcard_dir(fs::path memcard_dir) {
   g_file_path_info.memcard_dir_override = memcard_dir;
 }

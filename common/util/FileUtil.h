@@ -55,7 +55,7 @@ std::optional<std::string> try_get_project_path_from_path(const std::string& pat
 bool setup_project_path(std::optional<fs::path> project_path_override, bool skip_logs = false);
 void override_user_config_dir(fs::path user_config_dir_override,
                               bool use_overridden_config_dir_for_saves);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
 void override_user_memcard_dir(fs::path memcard_dir);
 #endif
 std::string get_file_path(const std::vector<std::string>& path);

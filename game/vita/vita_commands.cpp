@@ -16,6 +16,13 @@
  *   ps                               the process tree: name, pid, status, state
  *   level                            the level the player is in, and the player's state
  *   start <continue point>           (start 'play (get-continue-by-name *game-info* "<point>"))
+ *   pad <buttons> [lx ly [rx ry]] [for <n>]
+ *                                    hold buttons ("x+square", "-" for none) and sticks (0-255,
+ *                                    128 centered, y 0 up) on pad 0 for n pad reads (one a frame;
+ *                                    without "for", until "pad off"), instead of the Vita's
+ * controls pad off                          back to the Vita's controls pos the player's position
+ * (meters) and state frames                           kernel dispatches (game frames) since boot
+ *   levels                           each level slot's name, status, display? and all-visible?
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -35,6 +42,7 @@
 #include "game/kernel/common/kscheme.h"
 #include "game/kernel/jak1/kscheme.h"
 #include "game/runtime.h"
+#include "game/vita/vita_input.h"
 #include "game/vita/vita_kernel.h"
 #include "game/vita/vita_platform.h"
 
@@ -45,6 +53,7 @@ namespace {
 
 u64 g_last = 0;
 int g_poll = 0;
+u64 g_dispatches = 0;  // kernel dispatches (frames) since boot
 
 u8* host(u32 a) {
   return g_ee_main_mem + a;
@@ -278,8 +287,8 @@ std::string run(const std::string& line) {
     if (type_name(sym_value(lev.offset)) != "level-group") {
       return "error the game isn't up";
     }
-    u64 l = call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside),
-                 {sym_value(lev.offset)});
+    u64 l =
+        call(method_of(sym_value(lev.offset), kLevelGroupGetTargetInside), {sym_value(lev.offset)});
     std::string level = "#f";
     if (type_name(l) == "level") {
       level = describe(*(u32*)host((u32)l + 4 - 4));  // level name, offset 4
@@ -308,13 +317,79 @@ std::string run(const std::string& line) {
     g_last = call(sym_value(start.offset), {(u64)jak1::intern_from_c("play").offset, point});
     return "ok " + describe(g_last);
   }
+  if (cmd == "pad" && words.size() == 2 && words[1] == "off") {
+    vita_input::release();
+    return "ok pad off";
+  }
+  if (cmd == "pad" && words.size() >= 2) {
+    u16 buttons;
+    if (!vita_input::parse_buttons(words[1], &buttons)) {
+      return "error unknown button in " + words[1];
+    }
+    int frames = -1;
+    std::vector<int> sticks;
+    for (size_t i = 2; i < words.size(); i++) {
+      if (words[i] == "for" && i + 1 < words.size()) {
+        frames = std::stoi(words[++i]);
+      } else {
+        sticks.push_back(std::stoi(words[i]));
+      }
+    }
+    if (sticks.size() != 0 && sticks.size() != 2 && sticks.size() != 4) {
+      return "error pad takes 0, 2 or 4 stick values";
+    }
+    while (sticks.size() < 4) {
+      sticks.push_back(128);
+    }
+    vita_input::inject(buttons, sticks[0], sticks[1], sticks[2], sticks[3], frames);
+    return "ok pad " + vita_input::describe();
+  }
+  if (cmd == "levels") {
+    u32 lg = sym_value(symbol("*level*").offset);
+    if (type_name(lg) != "level-group") {
+      return "error the game isn't up";
+    }
+    auto sym_text = [&](u32 v) { return type_name(v) == "symbol" ? symbol_name(v) : describe(v); };
+    std::string out = fmt::format("ok vis? {}", sym_text(*(u32*)host(lg + 24 - 4)));
+    for (int i = 0; i < 3; i++) {
+      u32 lev = lg + 96 + i * 2608;  // level-group's inline levels, #xa30 bytes each
+      out +=
+          fmt::format("\n{} status {} display? {} all-visible? {}",
+                      sym_text(*(u32*)host(lev + 4 - 4)), sym_text(*(u32*)host(lev + 20 - 4)),
+                      sym_text(*(u32*)host(lev + 376 - 4)), sym_text(*(u32*)host(lev + 396 - 4)));
+    }
+    return out;
+  }
+  if (cmd == "frames") {
+    return fmt::format("ok frames {}", g_dispatches);
+  }
+  if (cmd == "pos") {
+    u32 t = sym_value(symbol("*target*").offset);
+    if (type_name(t) != "target") {
+      return "error no target";
+    }
+    u32 root = *(u32*)host(t + 112 - 4);  // process-drawable root (trsqv)
+    if (type_name(root).empty()) {
+      return "error target has no root";
+    }
+    float trans[3];
+    memcpy(trans, host(root + 16 - 4), sizeof(trans));  // trs trans
+    u32 state = *(u32*)host(t + 56 - 4);
+    std::string state_name = "#f";
+    if (state && state != (u32)s7.offset) {
+      state_name = describe(*(u32*)host(state + 4 - 4));
+    }
+    return fmt::format("ok pos {:.3f} {:.3f} {:.3f} target-state {}", trans[0] / 4096.f,
+                       trans[1] / 4096.f, trans[2] / 4096.f, state_name);
+  }
   return "error unknown command: " + line;
 }
 
 }  // namespace
 
 void poll() {
-  if (++g_poll < 30) {
+  g_dispatches++;
+  if (++g_poll < 10) {  // six times a second at 60 fps
     return;
   }
   g_poll = 0;
@@ -347,7 +422,12 @@ void poll() {
     if (line.empty()) {
       continue;
     }
-    std::string result = run(line);
+    std::string result;
+    try {
+      result = run(line);
+    } catch (const std::exception& e) {
+      result = std::string("error ") + e.what();
+    }
     lg::info("[cmd] {} -> {}", line, result);
     if (out) {
       fprintf(out, "> %s\n%s\n", line.c_str(), result.c_str());

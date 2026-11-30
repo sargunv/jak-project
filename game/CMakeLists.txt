@@ -401,6 +401,7 @@ if(VITA)
     list(FILTER RUNTIME_SOURCE EXCLUDE REGEX "^graphics/(opengl_renderer|pipelines)/|^graphics/gfx_test.cpp$|^tools/")
     add_library(runtime STATIC ${RUNTIME_SOURCE}
         vita/vita_commands.cpp
+        vita/vita_input.cpp
         vita/vita_kernel.cpp
         vita/vita_mips2c.cpp
         vita/vita_platform.cpp
@@ -460,7 +461,8 @@ if(VITA)
     # libstdc++ only sees pthreads (std::thread, mutexes) with all of libpthread linked in
     target_link_libraries(gk runtime -Wl,--whole-archive pthread -Wl,--no-whole-archive
         SceIofilemgr_stub SceLibKernel_stub SceKernelThreadMgr_stub SceSysmodule_stub
-        SceAppMgr_stub SceAppUtil_stub ScePower_stub SceCtrl_stub SceNet_stub SceNetCtl_stub
+        SceAppMgr_stub SceAppUtil_stub ScePower_stub SceCtrl_stub SceTouch_stub SceAudio_stub
+        SceNet_stub SceNetCtl_stub
         m z)
     # Extended memory mode (ATTRIBUTE2 = 12): GOAL memory and two levels need more than the 256 MB
     # of a normal app (docs/vita/ROADMAP.md)

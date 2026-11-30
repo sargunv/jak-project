@@ -37,8 +37,11 @@ void start_watchdog();
 
 //! The runtime's command line. A Vita app gets none, so it's read from <data_dir>/args.txt
 //! (arguments separated by spaces or newlines, as after "gk" on a desktop), and without that
-//! file Jak 1 boots without a display:
-//!   --no-display -g jak1 --proj-path <data> --config-path <data>/user -- -boot -fakeiso
+//! file Jak 1 boots without a display, with settings in <data>/config and saves on a PS2 folder
+//! memory card in <data>/memcards/Mcd001.ps2:
+//!   --no-display --disable-ansi -g jak1 --proj-path <data> --config-path <data>/config
+//!   --memcard-path <data>/memcards/Mcd001.ps2 -- -boot -fakeiso
+//! An args.txt that starts with "+" adds the rest to those runtime arguments (before "--").
 std::vector<char*> runtime_args(int argc, char** argv);
 
 }  // namespace vita
