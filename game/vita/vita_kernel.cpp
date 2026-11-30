@@ -672,24 +672,38 @@ void* g2c_rt_bad_call(uint32_t fn) {
         "[vita] call to #x{:x} ({}) without native code (word #x{:08x}), from {}; returning 0", fn,
         where, *(u32*)host(fn), __builtin_return_address(0));
   }
-  // A call to 0 is a call through a symbol that has no value yet: the first time, name the
-  // symbols without one (the function is one of them)
-  static bool listed = false;
-  if (fn == 0 && !listed && g_jak2) {
-    listed = true;
-    std::string names;
-    int n = 0;
-    for (u32 s = SymbolTable2.offset; s < LastSymbol.offset; s += 4) {
-      if (s == (u32)s7.offset || sym_value(s) != 0) {
+  // A call to 0 is a call through a symbol (or a method) that has no value yet. With
+  // OG_VITA_BAD_CALL_WATCH=<name>,<name>... (env.txt), the first one logs those symbols' values,
+  // and for those that hold a type, its methods that are 0: list what the calling function uses.
+  static bool watched = false;
+  const char* watch = std::getenv("OG_VITA_BAD_CALL_WATCH");
+  if (fn == 0 && !watched && watch) {
+    watched = true;
+    std::string out, list = watch;
+    for (size_t pos = 0; pos <= list.size();) {
+      size_t comma = list.find(',', pos);
+      std::string name =
+          list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+      pos = comma == std::string::npos ? list.size() + 1 : comma + 1;
+      u32 s = find_symbol(name.c_str());
+      if (!s) {
+        out += fmt::format(" {}=(no symbol)", name);
         continue;
       }
-      const char* name = jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(s));
-      if (name && (const u8*)name > g_ee_main_mem + 4 && *name) {
-        names += fmt::format(" {}", name);
-        n++;
+      u32 v = sym_value(s);
+      out += fmt::format(" {}=#x{:x}", name, v);
+      if (v >= 0x1000 && v < (u32)EE_MAIN_MEM_SIZE && (v & 7) == 4 &&
+          *(u32*)host(v - 4) == sym_value(s7.offset + (g_jak2 ? jak2_symbols::FIX_SYM_TYPE_TYPE
+                                                              : jak1_symbols::FIX_SYM_TYPE_TYPE))) {
+        u32 count = *(u16*)host(v + 14);
+        for (u32 m = 0; m < count && m < 512; m++) {
+          if (*(u32*)host(v + 16 + 4 * m) == 0) {
+            out += fmt::format(" (method {} is 0)", m);
+          }
+        }
       }
     }
-    lg::error("[vita] {} symbols have no value:{}", n, names);
+    lg::error("[vita] at the first call to 0:{}", out);
   }
   return (void*)&k_untranslated;
 }

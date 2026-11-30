@@ -56,6 +56,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
+| `vita/scripts/vita-jumps.py`                                    | Boots the Vita runtime once per continue point and jumps there (Jak 2, no command channel yet)       |
 | `vita/scripts/audio-compare.py`                                 | Compares two audio dumps of the same place in the game                                               |
 | `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                                |
 | `vita/scripts/vita-frame.py`                                    | A frame of the game runtime with the display, against the desktop's (`vita:frame`)                   |
@@ -790,6 +791,74 @@ Rock, the warp, Sandover) is silent in the sound mixer's output
 each step (`NN-<step>.png`, `vita3k-run.sh --screenshot-trigger`), `play.wav`
 and `play.events.txt` (the sounds started), and each boot's logs in `vita3k/`
 and `vita3k-restore/`.
+
+## Jak 2
+
+```sh
+mise run desktop:extract jak2 ~/Games/jak2.iso   # iso_data/jak2, out/jak2 (about 3 minutes)
+mise run desktop:goal2c-suite --game jak2         # translate, build, compare (about 12 minutes)
+mise run vita:runtime --game jak2                 # out/build/Release-vita-jak2/game/opengoal.vpk
+export OG_VITA3K_STATE=$VITA3K_HOME/home-jak2     # a Vita3K state of its own (a clone of home-runtime)
+mise run vita:data --game jak2                    # out/jak2's bundle, 5 GB, beside Jak 1's
+mise run vita:boot --game jak2                    # to the title (no --place yet)
+python3 vita/scripts/vita-jumps.py                # every suite place, one boot each
+```
+
+Jak 2 goes through the same steps as Jak 1, with `--game jak2` (default `jak1`)
+on `goal2c-mixed.py`, `vita-goal2c.py`, `vita-data.py`, `vita-boot.py`,
+`vita-replay.py` and their mise tasks. What differs:
+
+- goal2c: a Jak 2 symbol's address is odd and its value is the word before it
+  (klink's `LINK_SYM_NO_OFFSET_FLAG`), so loads and stores of a symbol's value
+  go to `symbol - 1` (`FileState::sym_value_offset`). Jak 2's strings have bytes
+  outside ASCII (the game's font encoding); comments escape them as `\xNN`.
+  `bounding-box`, `geometry` and `pckernel-common` join res-h and level-h among
+  the objects translated during `(mi)`, and Jak 2 builds `pckernel-h`,
+  `pckernel-common` and `pc-debug-common` from Jak 1's sources. All 840 objects
+  translate (17638 functions, plus the kernel's 8 asm functions as the native
+  kernel), and every object goalc writes is the game's.
+- A function that returns nothing (`none`) returns, in goalc's code, whatever
+  its last instruction left in the return register, and callers use it:
+  `enemy-method-77` of the metalmonk takes `metalmonk-method-179`'s matrix
+  (`quaternion->matrix`'s result, still in `x0`) as a vector. goal2c used to
+  return 0 there (a crash at `atoll-start`). Now the C and the IR keep a copy of
+  the return register (`g2c_x0`, `%x0`): the first argument at entry, and each
+  value the register allocator put in that register when it's written. Jak 1 is
+  unchanged by it (its suite passes).
+- Mixed mode (`game/goal2c/goal2c_jak1.cpp`): the game's `Layout` (symbols, the
+  kernel's process fields, process-drawable, joint-control, game-info,
+  `*display*`'s frames, the merc packet) and Jak 2's kernel hooks (`klink`,
+  `kboot`). Jak 2 has lambdas of 12 bytes, patched with a single `b` to their C
+  entry (GOAL code and the entry zone are both in GOAL memory's executable view,
+  less than 128 MB apart).
+- Two changes to Jak 2's GOAL sources, both for the translated code and neutral
+  for the game: `PROCESS_STACK_SIZE` goes from `#x4000` to `#x6000` as in Jak
+  1's PC port (temporary threads are made that far below the top of the stack
+  they run on, and a trans hook's C frames overwrote its own `cpu-thread`), and
+  `pc-draw-bones` zeroes its 40 blend shape weights as Jak 1's `draw-bones`.
+- The masked DMA hash also zeroes the `w` of `(S, T, 1.0, w)` vectors in Jak 2's
+  pc-port camera packet (`add-pc-camera-data` leaves 6 of its 25 qwords as the
+  buffer held them) and in `texture-anim`'s pc-port packets.
+- The suite (`JAK2_SUITE_PLACES` in `goal2c-mixed.py`): a jump to the `-start`
+  continue point of every level on the disc (52), `intro-start` without input
+  for 120 s, and `ctysluma-start`, `sewer-start`, `castle-start` with `-debug`.
+  Left out: `title-start` (goalc's code dies too: the title's menu links
+  `progress-minimap`, read as a GOAL 0.0 file in deterministic mode) and
+  `demo-start` (the jump leaves ctywide's `traffic-manager` alive after its
+  level is gone, and the kernel runs its trans hook in freed memory: goalc's
+  code survives it by luck). No mechanics or recorded play yet:
+  `GOAL2C_PROGRESS` is Jak 1's.
+
+The Vita runtime builds one game per VPK, since the two games' translated files
+share names: CMake's `OG_VITA_GAME` (`jak1` or `jak2`, preset
+`Release-vita-jak2`, title `OGVT00020`). Jak 2's kernel makes its C functions'
+function objects through `GOAL_C_FN` as Jak 1's does, links native code in
+`klink`, and the native kernel (`vita_kernel.cpp`) follows Jak 2's process
+fields and symbols. Its bundle sits beside Jak 1's in `ux0:data/opengoal`
+(`out/jak2/`), its command line is `args-jak2.txt` and its log `log/jak2.log`.
+The command channel is still Jak 1's, so `vita-jumps.py` boots once per place,
+in deterministic mode with `GOAL2C_JUMP`, and plays the pad route there as the
+desktop suite does.
 
 ## Develop
 

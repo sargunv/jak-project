@@ -27,6 +27,9 @@ plain desktop build instead, to see the difference; --tolerance N lets N differi
 frames pass.
 
     python3 vita/scripts/vita-replay.py [--place training-start] [--replay script] [--seconds 60]
+    python3 vita/scripts/vita-replay.py --game jak2 --place ctysluma-start
+
+--game jak2 runs the Jak 2 VPK (Release-vita-jak2) against goal2c-mixed.py --game jak2.
 
 Logs go to out/vita/replay/<place>/.
 """
@@ -44,6 +47,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 VPK = ROOT / "out/build/Release-vita/game/opengoal.vpk"
 CHECK = ROOT / "out/goal2c/jak1/check"
+GAME = "jak1"
 FINGERPRINT = re.compile(r"\[fingerprint\] (\d+) ([0-9a-f]+) strict ([0-9a-f]+)")
 STATE = re.compile(r"\[state\] (\d+) ([0-9a-f]+) \((\d+) nodes, (\d+) processes")
 JUMP = re.compile(r"\[jump\] frame (\d+)")
@@ -83,6 +87,7 @@ def desktop(args, tag: str) -> pathlib.Path | None:
     if gk is None and not args.plain_floats:
         return None
     cmd = [sys.executable, str(ROOT / "vita/scripts/goal2c-mixed.py"), "--steps", "check"]
+    cmd += ["--game", GAME]
     cmd += ["--jump", args.place, "--seconds", str(args.seconds), "--tag", tag]
     cmd += ["--replay", args.replay]
     if not args.plain_floats:
@@ -106,7 +111,7 @@ def vita(args, until: int, out: pathlib.Path) -> str:
         sys.exit("error: VITA3K_HOME isn't set (mise sets it)")
     state = pathlib.Path(os.environ.get("OG_VITA3K_STATE", os.path.join(home, "home-runtime")))
     data = state / "Library/Application Support/Vita3K/Vita3K/fs/ux0/data/opengoal"
-    if not (data / "out/jak1/iso/KERNEL.CGO").exists():
+    if not (data / f"out/{GAME}/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
     shutil.rmtree(data / "user", ignore_errors=True)  # as the desktop's fresh config folder
     for f in (data / "cmd/in.txt", data / "cmd/out.txt"):
@@ -125,13 +130,13 @@ def vita(args, until: int, out: pathlib.Path) -> str:
     env_txt.update(kv.split("=", 1) for kv in args.env)
     (data / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in env_txt.items()))
     # without a display, as the desktop's check runs (its DMA chains are compared)
-    (data / "args.txt").write_text("+ --no-display\n")
+    (data / ("args.txt" if GAME == "jak1" else f"args-{GAME}.txt")).write_text("+ --no-display\n")
     # a copy of the VPK, so stopping this Vita3K (by its VPK's path) leaves others running
     vpk = out / "opengoal.vpk"
     shutil.copy(args.vpk, vpk)
     cmd = [str(ROOT / "vita/tools/vita3k-run.sh"), str(vpk), "--timeout", str(args.timeout)]
-    cmd += ["--out", str(out / "vita3k"), "--log", "ux0:data/opengoal/log/jak1.log"]
-    live = data / "log/jak1.log"
+    cmd += ["--out", str(out / "vita3k"), "--log", f"ux0:data/opengoal/log/{GAME}.log"]
+    live = data / f"log/{GAME}.log"
     start = time.monotonic()
     try:
         with open(out / "vita3k-run.txt", "w") as run_log:
@@ -153,7 +158,7 @@ def vita(args, until: int, out: pathlib.Path) -> str:
     finally:
         (data / "env.txt").unlink(missing_ok=True)
     took = time.monotonic() - start
-    log = out / "vita3k/jak1.log"
+    log = out / f"vita3k/{GAME}.log"
     text = log.read_text(errors="replace") if log.exists() else ""
     print(f"vita: Vita3K ran {took:.0f} s, to frame {last}")
     return text
@@ -173,7 +178,8 @@ def main() -> int:
     )
     ap.add_argument("--seconds", type=float, default=60, help="game time compared after the jump")
     ap.add_argument("--timeout", type=float, default=900, help="real seconds for Vita3K")
-    ap.add_argument("--vpk", default=str(VPK))
+    ap.add_argument("--vpk", default="", help="default: the game's opengoal.vpk")
+    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
     ap.add_argument(
         "--tolerance", type=int, default=0, help="differing state frames that still pass"
     )
@@ -190,6 +196,11 @@ def main() -> int:
         help="another switch for the Vita run (GOAL2C_STATE_DETAIL=<frame>...)",
     )
     args = ap.parse_args()
+    global GAME, CHECK
+    GAME = args.game
+    CHECK = ROOT / f"out/goal2c/{GAME}/check"
+    preset = "Release-vita" if GAME == "jak1" else f"Release-vita-{GAME}"
+    args.vpk = args.vpk or str(ROOT / f"out/build/{preset}/game/opengoal.vpk")
     args.replay = str(pathlib.Path(args.replay).resolve())
     name = args.place or "boot-" + pathlib.Path(args.replay).stem
     out = ROOT / "out/vita/replay" / name
