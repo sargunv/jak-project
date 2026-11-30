@@ -241,8 +241,9 @@ inline void og_glDebugMessageControl(GLenum, GLenum, GLenum, GLsizei, const GLui
 // What vitaGL can't do, as no-ops instead of GL errors:
 // - GL_TEXTURE_MAX_LEVEL (a texture's mip count follows what's uploaded),
 // - depth textures (GlowRenderer's probes of the depth buffer; TODO: glow sprites aren't tested
-//   against depth on the Vita),
-// - 10-bit normals (etie's, TODO: decode them from bytes in the shader).
+//   against depth on the Vita).
+// And 10-bit normals (etie's), which sce_gxm lacks: read as two unsigned 16-bit halves, which
+// etie.vert unpacks.
 inline void og_glTexParameteri(GLenum target, GLenum pname, GLint param) {
   if (pname != GL_TEXTURE_MAX_LEVEL) {
     glTexParameteri(target, pname, param);
@@ -265,7 +266,10 @@ inline void og_glVertexAttribPointer(GLuint index,
                                      GLboolean normalized,
                                      GLsizei stride,
                                      const void* pointer) {
-  if (type != GL_INT_2_10_10_10_REV) {
+  if (type == GL_INT_2_10_10_10_REV) {
+    // normalized, like the integer attributes above (the shader scales them back by 65535)
+    glVertexAttribPointer(index, 2, GL_UNSIGNED_SHORT, GL_TRUE, stride, pointer);
+  } else {
     glVertexAttribPointer(index, size, type, normalized, stride, pointer);
   }
 }

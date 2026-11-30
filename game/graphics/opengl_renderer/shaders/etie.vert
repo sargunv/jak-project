@@ -3,7 +3,13 @@
 layout (location = 0) in vec3 position_in;
 layout (location = 1) in vec3 tex_coord_in;
 layout (location = 2) in int time_of_day_index;  // u16: the Vita reads it normalized
+#ifdef VITA
+// sce_gxm has no GL_INT_2_10_10_10_REV: the Vita reads the packed normal as two 16-bit halves
+// (vitagl_compat.h), and main() unpacks it
+layout (location = 3) in ivec2 normal_bits;  // u16
+#else
 layout (location = 3) in vec3 normal;
+#endif
 layout (location = 4) in vec4 proto_tint;
 
 uniform vec4 hvdf_offset;
@@ -26,6 +32,15 @@ uniform mat4 cam_no_persp;
 
 void main() {
   fogginess = 0.0;
+#ifdef VITA
+  // signed x, y, z in bits 0-9, 10-19 and 20-29, normalized as OpenGL does: max(c / 511, -1)
+  float lo = float(normal_bits.x);
+  float hi = float(normal_bits.y);
+  vec3 raw = vec3(mod(lo, 1024.0), floor(lo / 1024.0) + mod(hi, 16.0) * 64.0,
+                  mod(floor(hi / 16.0), 1024.0));
+  raw -= step(512.0, raw) * 1024.0;
+  vec3 normal = max(raw / 511.0, -1.0);
+#endif
 
   // rotate the normal
   vec3 nrm_vf23 = cam_no_persp[0].xyz * normal.x
