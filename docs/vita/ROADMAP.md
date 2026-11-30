@@ -722,12 +722,16 @@ memory card (run of 2026-11-29):
 | saved in Sandover                       | 545 s          |
 | second boot: the save loaded, Sandover  | 49 s from boot |
 
-Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 22 m (he
-starts against a slope), x jumped 3.1 to 3.5 m, square ran into an attack. The
-game ran at 40 to 54 frames a second (kernel dispatches over each minute;
-Vita3K's speed, not a Vita's). The sound mixer's output, by phase (RMS): title
--28.8 dBFS, menu -48.9, intro -28.0, Geyser Rock -33.4, the warp -31.9, Sandover
--34.4; 9670 sounds and 19 streams started. No OpenGL errors.
+Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
+four runs (where "forward" points depends on the camera when the intro ends), x
+jumped 3.1 to 3.5 m, square ran into an attack. One run's steering pushed Jak
+into rocks on the straight way back and never reached the switch; it now walks
+back the way he ran, jumping and stepping aside when he doesn't move, and the
+next full run passed. The game ran at 40 to 54 frames a second (kernel
+dispatches over each minute; Vita3K's speed, not a Vita's). The sound mixer's
+output, by phase (RMS): title -28.8 dBFS, menu -48.9, intro -28.0, Geyser Rock
+-33.4, the warp -31.9, Sandover -34.4; 9670 sounds and 19 streams started. No
+OpenGL errors.
 
 newlib's heap ([vita] memory lines, used of the arena): first frame 85 MB, title
 94, village1 126, village1 and misty 193 of 214, the intro's second village1

@@ -772,12 +772,15 @@ stands in Sandover.
 Geyser Rock's warp gate opens only once its four power cells are collected.
 `vita:play` doesn't play the training course: it gives the cells through the
 command channel as their pickups do (`(adjust *game-info* 'fuel-cell <task>)`,
-`method *game-info* 10`). Jak walks onto the gate's switch and to the gate under
-the left stick, steered from his position (`pos`) to the switch's and the gate's
-(`where`): two probes, forward and right, give the angle from the stick to the
-world (the camera's) and whether one is mirrored, and each step corrects that
-angle from how Jak moved. Circle uses the gate, circle again picks Sandover (a
-press the gate didn't take is made again, as its state shows).
+`method *game-info* 10`). Jak walks back the way he ran, onto the gate's switch
+and to the gate under the left stick, steered from his position (`pos`) to those
+points and to the switch's and the gate's (`where`): two probes, forward and
+right, give the angle from the stick to the world (the camera's) and whether one
+is mirrored, and each step corrects that angle from how Jak moved. When a step
+doesn't move him he jumps toward the point, then steps aside. Once he ran into
+rocks on the way straight back, hence the way he came. Circle uses the gate,
+circle again picks Sandover (a press the gate didn't take is made again, as its
+state shows).
 
 It fails when a step doesn't happen, on OpenGL errors, on a call without native
 code or a heap overrun in the log, or when a phase (title, menu, intro, Geyser

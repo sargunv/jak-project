@@ -59,6 +59,7 @@ class Play:
         self.marks: list[tuple[str, float]] = []  # phase name, seconds of audio at its start
         self.failures: list[str] = []
         self.saved = False
+        self.steer = None  # (phi, hand) once learned: see steer_to
 
     def say(self, text: str):
         print(f"{self.s.elapsed():6.0f} s: {text}", flush=True)
@@ -116,12 +117,12 @@ class Play:
             return None
         return float(m.group(1)), float(m.group(2)), float(m.group(3)), m.group(4) or ""
 
-    def stick_step(self, angle: float, frames: int, mag: int = 127):
+    def stick_step(self, angle: float, frames: int, mag: int = 127, buttons: str = "-"):
         """Holds the left stick at angle (0 forward, pi/2 right) for frames; Jak's movement."""
         p = self.pos()
         lx = round(128 + mag * math.sin(angle))
         ly = round(128 - mag * math.cos(angle))
-        self.cmd(f"pad - {lx} {ly} for {frames}")
+        self.cmd(f"pad {buttons} {lx} {ly} for {frames}")
         self.wait_frames(frames + 2)
         q = self.pos()
         if not p or not q:
@@ -135,16 +136,18 @@ class Play:
         turns."""
         log = open(self.s.out.parent / "steer.txt", "a")  # noqa: SIM115
         log.write(f"to {x:.2f} {z:.2f} within {radius}\n")
-        fwd, _ = self.stick_step(0.0, 12)
-        right, _ = self.stick_step(math.pi / 2, 12)
-        if not fwd or not right or math.hypot(*fwd) < 0.1 or math.hypot(*right) < 0.1:
-            log.write(f"probes didn't move him: {fwd} {right}\n")
-            return False
-        a_fwd, a_right = math.atan2(*fwd), math.atan2(*right)
-        # world angle = phi + hand * stick angle
-        hand = 1 if math.sin(a_right - a_fwd) > 0 else -1
-        phi = a_fwd
-        log.write(f"probes: forward {a_fwd:.2f}, right {a_right:.2f}, hand {hand}\n")
+        if self.steer is None:
+            fwd, _ = self.stick_step(0.0, 12)
+            right, _ = self.stick_step(math.pi / 2, 12)
+            if not fwd or not right or math.hypot(*fwd) < 0.1 or math.hypot(*right) < 0.1:
+                log.write(f"probes didn't move him: {fwd} {right}\n")
+                return False
+            a_fwd, a_right = math.atan2(*fwd), math.atan2(*right)
+            # world angle = phi + hand * stick angle
+            self.steer = (a_fwd, 1 if math.sin(a_right - a_fwd) > 0 else -1)
+            log.write(f"probes: forward {a_fwd:.2f}, right {a_right:.2f}\n")
+        phi, hand = self.steer
+        stuck = 0
         for _ in range(max_steps):
             p = self.pos()
             if not p:
@@ -154,15 +157,31 @@ class Play:
             log.write(f"at {p[0]:.2f} {p[1]:.2f} {p[2]:.2f} {p[3]} dist {dist:.2f}\n")
             if dist < radius:
                 self.cmd("pad off")
+                self.steer = (phi, hand)
                 log.close()
                 return True
             stick = hand * (math.atan2(dx, dz) - phi)
             # shorter, slower steps when close, so he doesn't overshoot
             frames = max(4, min(20, int(dist / 0.25)))
-            moved, _ = self.stick_step(stick, frames, 127 if dist > 2 else 70)
-            if moved and math.hypot(*moved) > 0.2:
-                phi = math.atan2(*moved) - hand * stick
+            if stuck == 0:
+                moved, _ = self.stick_step(stick, frames, 127 if dist > 2 else 70)
+            elif stuck % 2 == 1:
+                # against something: jump over it, the stick still toward the target
+                log.write("stuck: jump\n")
+                moved, _ = self.stick_step(stick, 30, 127, "x")
+            else:
+                # still: a step to one side, then the other
+                side = math.pi / 2 if stuck % 4 == 2 else -math.pi / 2
+                log.write("stuck: step aside\n")
+                moved, _ = self.stick_step(stick + side, 20)
+            if moved and math.hypot(*moved) > 0.3:
+                if stuck == 0:
+                    phi = math.atan2(*moved) - hand * stick
+                stuck = 0
+            else:
+                stuck += 1
         self.cmd("pad off")
+        self.steer = (phi, hand)
         log.close()
         return False
 
@@ -364,11 +383,17 @@ def play(p: Play, args):
     # 4. Jak moves under pad input
     p.mark("geyser-rock")
     start = p.pos()
-    p.cmd("pad - 128 0 for 60")  # left stick forward, one second
-    p.wait_frames(70)
+    # left stick forward, 3/4 of a second; where he went, to come back the same way
+    trail = [start]
+    p.cmd("pad - 128 0 for 45")
+    end = time.monotonic() + 10
+    f0 = p.frames()
+    while time.monotonic() < end and p.frames() - f0 < 50:
+        trail.append(p.pos())
     after = p.pos()
+    trail = [t for t in trail if t]
     moved = math.dist((start[0], start[2]), (after[0], after[2]))
-    p.say(f"stick forward 60 frames: moved {moved:.1f} m")
+    p.say(f"stick forward 45 frames: moved {moved:.1f} m")
     if moved < 3:
         p.fail(f"Jak didn't run ({moved:.1f} m)")
     p.shot("geyser-rock-ran")
@@ -402,6 +427,9 @@ def play(p: Play, args):
         p.fail("no warp-gate-switch")
         return
     p.say(f"switch at {sw[0]:.1f} {sw[1]:.1f} {sw[2]:.1f} ({sw[3]})")
+    # back the way he came, then onto the switch
+    for t in reversed(trail[:-1]):
+        p.steer_to(t[0], t[2], 1.5, max_steps=15)
     p.steer_to(sw[0], sw[2], 0.8)
     p.wait_frames(60)
     sw = p.where("warp-gate-switch*")
