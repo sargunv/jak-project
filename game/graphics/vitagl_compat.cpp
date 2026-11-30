@@ -161,6 +161,9 @@ struct CopyStats {
   uint64_t draws = 0;
 };
 std::unordered_map<std::string, CopyStats> g_copy_frame;
+// and glBufferData calls of 128 KB or more since the last log, by renderer: vitaGL allocates new
+// storage at each, and frees the old a few frames later
+std::unordered_map<std::string, std::pair<uint32_t, uint64_t>> g_uploads;
 
 // the bytes a vertex copies: vitaGL gives each enabled attribute a stream of its own (interleaved
 // ones all point at the same data), and Vita3K copies each stream with its stride
@@ -563,6 +566,11 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
     a.bytes = size > 0 ? (size_t)size : 0;
     a.stream = usage != GL_STATIC_DRAW;
     a.where = size > 0 ? where_is(reinterpret_cast<const og_vitagl_vbo_head*>(name)->ptr) : 0;
+    if (size >= 128 * 1024 && copy_stats()) {
+      auto& u = g_uploads[g_current_renderer];
+      u.first++;
+      u.second += (uint64_t)size;
+    }
     if (size >= 1024 * 1024 && a.stream) {
       // the renderers' big per-frame buffers, by renderer (OpenGLRenderer.cpp), when one is bigger
       // than that renderer's before (Jak 2's particles size theirs to each frame's sprites)
@@ -769,6 +777,14 @@ void og_vita_gl_copy_stats_frame(uint64_t frame) {
         "[vita] vertex copies in frame {}: {:.1f} MB ({:.1f} MB of vertices drawn) in {} "
         "draws:{}",
         frame, total / 1048576.0, used / 1048576.0, draws, top);
+    std::string uploads;
+    for (auto& [name, u] : g_uploads) {
+      uploads += fmt::format(" {} {}x/{:.1f} MB", name, u.first, u.second / 1048576.0);
+    }
+    if (!uploads.empty()) {
+      lg::info("[vita] uploads of 128 KB or more in the last 60 frames:{}", uploads);
+    }
+    g_uploads.clear();
   }
   g_copy_frame.clear();
 }
