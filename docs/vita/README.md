@@ -7,12 +7,12 @@ of time to 32-bit ARM, port the runtime, and draw with vitaGL. Jak 1 runs on the
 Vita runtime in Vita3K, all of its code native (built from goal2c's LLVM IR),
 and reaches every continue point's level without a display; desktop replays play
 the same there frame for frame ([the game runtime](#the-game-runtime)). With the
-display, Geyser Rock draws in play; Sandover doesn't yet (ROADMAP, Next). The
-renderer draws frames captured on the desktop in Vita3K close to the desktop's
-([the renderer](#the-renderer)). No sound or input yet. Also here: the
-toolchain, the emulator set up for unattended runs, the desktop reference on
-macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
-mode, and the phase 0 spikes and bench, run in Vita3K.
+display, Geyser Rock, Sandover and beach draw in play, close to the desktop's
+frame ([the display](#the-display)), and the renderer's replay app draws frames
+captured on the desktop ([the renderer](#the-renderer)). No sound or input yet.
+Also here: the toolchain, the emulator set up for unattended runs, the desktop
+reference on macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop
+game in mixed mode, and the phase 0 spikes and bench, run in Vita3K.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -52,6 +52,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-suite.py`                                    | Starts play at every continue point in one Vita3K run and checks each level (`vita:suite`)     |
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's               |
 | `vita/scripts/replay.py`                                        | Capture, desktop reference, Vita3K run and comparison (`vita:replay`)                          |
+| `vita/scripts/vita-frame.py`                                    | A frame of the game runtime with the display, against the desktop's (`vita:frame`)             |
 | `vita/scripts/check-vita-shaders.py`                            | Translates the shaders as the Vita does, and compiles the Cg with NVIDIA's cgc                 |
 | `vita/scripts/image-diff.py`                                    | Mean difference and PSNR of two screenshots                                                    |
 | `game/vita/`                                                    | The Vita runtime: native GOAL kernel, ARMv7 assembly, platform, command channel, vitaGL setup  |
@@ -603,9 +604,11 @@ The game draws with the renderer on vitaGL (`game/vita/vita_display.cpp`,
 `game/graphics/pipelines/opengl.cpp`'s `__vita__` parts): vitaGL at 960x544
 without MSAA, where the desktop has an SDL OpenGL context. The SDL window stays,
 without OpenGL, for the display and input managers. No ImGui windows, no splash
-screen. Frames are paced by the display: with vsync, each swap waits for 60 /
-the target frame rate vertical blanks (`set-frame-rate!` 30 waits for two).
-Shaders are in the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
+screen. Frames are paced by the display, whatever the vsync setting: each swap
+waits for 60 / the target frame rate vertical blanks (30 fps waits for two). The
+game sees a borderless window and would turn vsync off at 30 fps, leaving the
+CPU frame limiter and tearing, so the Vita doesn't use either. Shaders are in
+the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
 `ux0:data/opengoal/shader-cache` (a minute in Vita3K the first time, seconds
 after).
 
@@ -619,13 +622,40 @@ the log names). `--env NAME=VALUE` writes `env.txt`, `--vita3k-config` passes a
 Vita3K setting. `OG_RENDER_ONLY=tfrag,tie` (in `env.txt`) turns on only those
 kinds of bucket renderers, and `OG_VITA_DXT=0` uploads level textures as RGBA8.
 
+`vita:frame --place <point> --frame <n>` (`vita/scripts/vita-frame.py`) checks
+the game's picture against the desktop's at the same frame. Both run
+deterministically and jump to the continue point (`GOAL2C_FINGERPRINT`,
+`GOAL2C_JUMP`), so frame n is the same frame. The desktop's reference is
+`render-replay` of its capture of frame n at 960x544 with every loaded level
+(`out/vita/replay/<point>-<n>/desktop-all.png`). The Vita draws frame n at
+960x544 (`OG_SCREENSHOT_FRAMES`), holds it on the screen for
+`OG_VITA_FRAME_HOLD` seconds after writing `frame-<n>.shown`, and Vita3K's
+window is captured then: the game's own PNG, read back with `glReadPixels`, is
+black in Vita3K on macOS (below, "How Vita3K runs unattended"), though it should
+work on a Vita. The Vita's capture of the frame, drawn by `render-replay`, tells
+a frame the Vita's game code built differently from one its renderer drew
+differently. Output and `report.json` in `out/vita/frame/<point>-<n>/`. Where
+the continue point's music differs from Sandover's (`beach-start`,
+`jungle-start`...), the deterministic game stops right after `Load music`, on
+the desktop with a window as on the Vita: the EE waits for the music load's RPC
+(`RpcBusy` waits for the IOP in deterministic mode) and the IOP never finishes
+it. Without deterministic mode (`vita:boot`) those places play.
+
 What the Vita does to fit, measured in the ROADMAP: level textures are DXT5 with
-their mipmaps (vitaGL compresses each level), the loader keeps only the level of
-detail the renderers draw, unpacks tie trees one at a time as it uploads them
-and frees uploaded vertices, `Generic2` holds 150,000 vertices, and GOAL memory
-is 64 MB. The log's `[vita] memory` lines (after each level's upload, the first
-frame and every 1800 frames) give newlib's heap and what vitaGL holds, by where
-it put it.
+their mipmaps (vitaGL compresses each level), the loader reads a level's
+decompressed file in place (the compressed one freed first: no copy of 40 MB
+next to the level being built), unloads the levels the game no longer wants
+before it loads another (the desktop keeps up to three and unloads one only when
+it hasn't been drawn for 3 s), keeps only the level of detail the renderers
+draw, unpacks tie trees one at a time as it uploads them and frees uploaded
+vertices, `Generic2` holds 150,000 vertices, and GOAL memory is 64 MB. The log's
+`[vita] memory` lines (after each level's upload, the first frame and every 1800
+frames) give newlib's heap and what vitaGL holds, by where it put it. A failed
+vitaGL allocation is logged (`vitaGL couldn't allocate`), and so is a copy to
+address 0 by `sceClibMemcpy` or `sceDmacMemcpy` (the link wraps both): the copy
+is skipped and its caller logged as an offset from `og_vitagl_alloc_failed`,
+which `arm-vita-eabi-addr2line -e game/gk` maps. Such a copy made Vita3K fault
+host side with no word on who made it.
 
 ## Develop
 
@@ -667,6 +697,10 @@ can share the machine.
   when a trigger file appears (`OG_VK_SCREENSHOT_TRIGGER`) or at given presents
   (`OG_VK_SCREENSHOT_FRAMES`). Screenshots work with the window hidden.
 - Vita3K's timing isn't the Vita's, so it measures nothing about speed.
+- `OG_VITA3K_LLDB=1` runs Vita3K under lldb, which prints every thread's
+  backtrace into `stdout.txt` when Vita3K crashes (macOS rate-limits its crash
+  reports). lldb lets through the memory faults Vita3K handles itself and stops
+  on the `SIGTRAP` Vita3K raises for one it can't.
 - `OG_VITA3K_STATE` names another state folder instead of `$VITA3K_HOME/home`,
   so two runs at once don't share Vita3K's log and memory card. The game
   runtime's tasks use `$VITA3K_HOME/home-runtime`.
@@ -753,8 +787,11 @@ one draw per tfrag, tie or shrub draw instead of a loop of small ones.
 vitaGL is built with patches (`vita/patches/`, applied by `apply.sh`): one keeps
 a framebuffer's depth when another framebuffer is drawn to in between (sce_gxm
 drops depth at the end of a scene, and the ocean, sky and eyes render to
-textures mid-frame); the other makes vitaGL's shader cache keep a shader's
-uniform blocks (merc's bones), so the cache can be on.
+textures mid-frame); one makes vitaGL's shader cache keep a shader's uniform
+blocks (merc's bones), so the cache can be on; one skips copies into allocations
+that failed (`glBufferData`, a compressed texture's grown mip chain) and reports
+each failed allocation to the runtime (`og_vitagl_alloc_failed`). The patches'
+hash is in the patch step's command, so a new patch rebuilds vitaGL.
 
 `vitagl_compat` also deletes only GL names it made and hasn't deleted (vitaGL's
 names are pointers, and the loader deletes some twice), keeps element buffers

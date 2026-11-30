@@ -13,9 +13,11 @@ game state matches frame by frame).
    and OG_FRAME_CAPTURE_FRAMES), which draws frame N at 960x544 and holds it on the screen
    (OG_VITA_FRAME_HOLD) for a screenshot of Vita3K's window (vita.png), and saves the frame's
    capture (vita.fcap). The run fails on OpenGL errors in its log.
-3. compare: vita.png against desktop-all.png (mean difference and PSNR), and render-replay of
-   the Vita's own capture on the desktop (desktop-of-vita.png) against desktop-all.png, which
-   tells a frame the Vita's game code built differently from one its renderer drew differently.
+3. compare: vita.png against the desktop's render of the Vita's own capture (desktop-of-vita.png:
+   the same frame, so the renderers alone), and against desktop-all.png (mean difference and
+   PSNR); desktop-of-vita.png against desktop-all.png tells whether the Vita's game code built
+   the same frame. At some places the desktop game with a window stops after "Load music" in
+   deterministic mode, so there's no desktop capture; the first comparison still runs.
 
 Output in out/vita/frame/<place>-<frame>/ and report.json there. Uses the Vita3K state folder of
 vita:data and vita:boot ($VITA3K_HOME/home-runtime, or OG_VITA3K_STATE).
@@ -131,24 +133,37 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     report: dict = {"place": args.place, "frame": args.frame}
     if "desktop" in steps:
-        ref_dir = desktop(args.place, args.frame)
-        shutil.copy(ref_dir / "desktop-all.png", out / "desktop.png")
-        shutil.copy(ref_dir / "capture.fcap", out / "desktop.fcap")
+        try:
+            ref_dir = desktop(args.place, args.frame)
+            shutil.copy(ref_dir / "desktop-all.png", out / "desktop.png")
+            shutil.copy(ref_dir / "capture.fcap", out / "desktop.fcap")
+        except SystemExit as e:
+            # (the desktop game with a window stops after "Load music" at some places in
+            # deterministic mode; the comparison with the Vita's own frame still runs)
+            report["desktop"] = str(e)
+            (out / "desktop.png").unlink(missing_ok=True)
     if "vita" in steps:
         report["vita"] = vita(args, out)
     if "compare" in steps and (out / "vita.png").exists():
-        report["vita_vs_desktop"] = replay.compare(
-            out / "desktop.png", out / "vita.png", out / "diff.png"
-        )
         if (out / "vita.fcap").exists():
-            # the Vita's capture, drawn on the desktop: did its game code build the same frame?
+            # the Vita's capture of the frame, drawn on the desktop: the same frame, so this
+            # compares the renderers alone
             (out / "capture.fcap").unlink(missing_ok=True)
             shutil.copy(out / "vita.fcap", out / "capture.fcap")
             replay.render_replay(out, "desktop-of-vita.png", replay.VITA_RES)
             (out / "capture.fcap").unlink()
-            report["vita_frame_on_desktop_vs_desktop"] = replay.compare(
-                out / "desktop.png", out / "desktop-of-vita.png", out / "diff-frame.png"
+            report["vita_vs_desktop_render_of_vita_frame"] = replay.compare(
+                out / "desktop-of-vita.png", out / "vita.png", out / "diff-render.png"
             )
+        if (out / "desktop.png").exists():
+            report["vita_vs_desktop"] = replay.compare(
+                out / "desktop.png", out / "vita.png", out / "diff.png"
+            )
+            if (out / "desktop-of-vita.png").exists():
+                # did the Vita's game code build the same frame as the desktop's?
+                report["vita_frame_on_desktop_vs_desktop"] = replay.compare(
+                    out / "desktop.png", out / "desktop-of-vita.png", out / "diff-frame.png"
+                )
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     print(f"Output in {out.relative_to(ROOT)}")

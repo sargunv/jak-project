@@ -967,17 +967,19 @@ void GLDisplay::render() {
   android_set_frame_rate(Gfx::g_global_settings.target_fps);
 #endif
 #ifdef __vita__
-  // the display waits for vertical blanks instead of a CPU timer, when vsync is on
-  vita::set_frame_pacing(Gfx::g_global_settings.vsync, Gfx::g_global_settings.target_fps);
-  if (Gfx::g_global_settings.framelimiter && !Gfx::g_global_settings.vsync) {
+  // The display paces frames, waiting for vertical blanks, instead of a CPU timer, whatever the
+  // vsync setting: the Vita's screen is always 60 Hz and "fullscreen", but the game sees a
+  // borderless window and turns vsync off for a frame rate other than the refresh rate
+  // (set-frame-rate! 30), which would leave tearing and the frame limiter.
+  vita::set_frame_pacing(true, Gfx::g_global_settings.target_fps);
 #else
   if (Gfx::g_global_settings.framelimiter) {
-#endif
     auto p = scoped_prof("frame-limiter");
     g_gfx_data->frame_limiter.run(
         Gfx::g_global_settings.target_fps, Gfx::g_global_settings.experimental_accurate_lag,
         Gfx::g_global_settings.sleep_in_frame_limiter, g_gfx_data->last_engine_time);
   }
+#endif
 
   {
     auto p = scoped_prof("swap-buffers");

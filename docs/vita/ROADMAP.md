@@ -51,11 +51,12 @@ come after Jak 1.
   matches too. Not run on a Vita.
 - The game runtime draws with that renderer: `vita:runtime` builds it in, and
   the game boots on the screen in Vita3K, with compiled shaders cached across
-  runs. `vita:boot --place training-start` reaches play at Geyser Rock with the
-  display, no OpenGL errors and a screenshot that looks like the desktop's (3 of
-  3 runs). `village1-hut` doesn't yet: Vita3K stops while Sandover's neighbor
-  (beach) loads (below, "Next"). Without the display (`--no-display`) both
-  places are reached as before.
+  runs. `vita:boot` reaches play with the display at `training-start` (Geyser
+  Rock) and `village1-hut` (Sandover, with beach loaded next to it), with no
+  OpenGL errors. `vita:frame` draws the same frame as the desktop at a continue
+  point and compares the two: PSNR 24.7 dB at Geyser Rock and 24.4 dB at
+  Sandover (below). Without the display (`--no-display`) both places are reached
+  as before.
 - The Android build still compiles with the goal2c hooks: `android:native`
   builds arm64 in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at
   the NDK's yasm, an x86-64 binary that needs Rosetta 2, so there only the files
@@ -84,21 +85,16 @@ come after Jak 1.
    frames.
 5. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
    costs; replays compared with ARM traces from the desktop.
-6. The renderer in the game runtime: `village1-hut` stops while beach.fr3 loads,
-   Vita3K faulting host side in a memcpy to address 0, which is what vitaGL does
-   when an allocation fails (`glBufferData` copies into the null pointer; built
-   with `-DOG_VITAGL_LOG_ERRORS=ON` it logs some of them). Its video memory pool
-   holds less than it seems: the 32 MB circular pool for per-frame data spills
-   two thirds into it ("Circular pool spilled into VRAM"; it's 15 MB now, which
-   raised the levels' buffers there from 36 to 48 MB), next to 15 MB of the
-   renderers' per-frame buffers, so only part of the levels' static buffers fit
-   and the rest goes to newlib's heap, in blocks of up to a few MB. Every main
-   memory pool size tried above 24 MB, and `vglUseExtraMem(GL_FALSE)`, made it
-   stop earlier, while Sandover loads (not understood). Next: smaller per-frame
-   buffers (sprite, debug, subtitle), the circular pool's size
-   (`vglSetCircularPoolSize`), tie's 32-byte vertices, and one level's data
-   fewer at a time. Fixed on the way: per-frame index buffers stay in main
-   memory, GL names are deleted once. Then sound (sceAudioOut) and input.
+6. The renderer in the game runtime: more places with `vita:frame` (below), the
+   cracks between background polygons (pink and black lines on the ground at
+   Geyser Rock, not on the desktop; Vita3K or the port, a Vita would tell), the
+   treasure chests' purple metal in `vita:boot` screenshots (grey in
+   `vita:frame`'s deterministic run and on the desktop), `vita:frame` where the
+   music changes (the deterministic game waits forever for the music load, on
+   the desktop too), 30 fps in the game (the display now always paces by
+   vertical blanks, but a `pc-settings.gc` with `(fps 30)` didn't change the
+   target in Vita3K: not found why), and the render thread. Then sound
+   (sceAudioOut) and input.
 7. Renderer: run `replay.vpk` on a Vita (README's
    [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame time.
    More captures (beach, a cutscene, the HUD and text), then: the PS2's
@@ -384,8 +380,12 @@ Vita runtime (phase 3):
 - [x] Every continue point on the disc (74) in one Vita3K run (`vita:suite`).
 - [x] Desktop pad scripts replayed in Vita3K, every frame's game state and DMA
       chain compared with the desktop's (`vita:replay-check`).
-- [ ] Sound output (sceAudioOut), input, the renderer (only in the replay app so
-      far).
+- [x] The renderer in the runtime, on vitaGL: Geyser Rock and Sandover draw in
+      play in Vita3K. Sandover had stopped Vita3K while beach loaded: the loader
+      held a level's compressed file, its decompressed data and a copy of that
+      at once (about 90 MB for beach), the copy's allocation failed and it was
+      copied to address 0. Now the file is read in place.
+- [ ] Sound output (sceAudioOut), input.
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -413,8 +413,9 @@ Phase 0 spikes:
   - [x] Every shader Jak 1 draws compiles with libshacccg (Vita3K).
   - [x] A replayed Geyser Rock frame in Vita3K matches the desktop's.
   - [ ] The same on a Vita.
-  - [ ] In the game runtime: Geyser Rock draws in play; Sandover stops while
-        beach loads (Next, 7).
+  - [x] In the game runtime: Geyser Rock and Sandover draw in play, close to the
+        desktop's frame (`vita:frame`), in Vita3K.
+  - [ ] Every level and renderer Jak 1 uses, checked the same way.
 - [ ] Phase 6: audio and input.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
@@ -548,24 +549,50 @@ DXT costs about 2.4 dB of PSNR in the replay (Geyser Rock 28.7 to 26.3 dB).
 
 ### The game with the display (Vita3K)
 
-Method: `vita:boot --place <point> --shot-after 10` (Vita3K 4477, shader cache
-warm), then `render-replay` at 960x544 of a frame capture the Vita game made at
-the same place
-(`--env OG_FRAME_CAPTURE_FRAMES=1300 --env OG_SCREENSHOT_DIR=ux0:data/opengoal/capture`)
-against the Vita's screenshot.
+`vita:boot --place <point>` (Vita3K 4477, shader cache warm), after the fr3 read
+fix:
 
-| Place            | Result                                                         |
-| ---------------- | -------------------------------------------------------------- |
-| title            | draws; boot to the title 7 s                                   |
-| `training-start` | play at 15 s, 0 OpenGL errors, 3 of 3 runs                     |
-|                  | screenshot against the desktop's render of the Vita's capture: |
-|                  | mean 19.8, PSNR 19.1 dB (same view, frames about 10 s apart)   |
-| `village1-hut`   | Vita3K stops while beach.fr3 loads (2 of 2 runs)               |
+| Place            | Result                                                 |
+| ---------------- | ------------------------------------------------------ |
+| title            | draws; boot to the title 7 s                           |
+| `training-start` | play at 15 s, 0 OpenGL errors, 5 of 5 runs             |
+| `village1-hut`   | play at 15 s, 0 OpenGL errors, 5 of 6 runs (beach too) |
 
-The Vita game's own frame, drawn by the desktop renderer, has the same view as
-the Vita's screenshot, so the Vita's GOAL code builds the right frame. The rest
-of the difference is the frames' timing (Jak's idle animation, time of day),
-texture filtering, DXT and the chests' color.
+| `beach-start` | play at 15 s, 0 OpenGL errors, 1 of 1 | | `jungle-start` |
+play at 15 s, 0 OpenGL errors, 1 of 1 | | `misty-start` | play at 15 s, 0 OpenGL
+errors, 1 of 1 | | `village2-start` | play at 15 s, 0 OpenGL errors, 1 of 1 | |
+`firecanyon-end` | play at 15 s, 0 OpenGL errors, 1 of 1 | | `sunken-start` |
+play at 15 s, 0 OpenGL errors, 1 of 1 |
+
+The last three first failed: starting there from the title made the renderer
+load village2 and firecanyon or sunken while Sandover and the title were still
+loaded, and the heap ran out (a 20 MB allocation for firecanyon failed with 241
+of 252 MB used). The loader now unloads the levels the game no longer wants
+before it loads another (Loader.cpp, `__vita__`); with that, firecanyon's upload
+ends at 182 MB of heap. The screenshots (`vita:boot`'s `screenshot.png`) look
+right: lava, fog, the ocean, water, eco sprites, Jak's shadow.
+
+The sixth `village1-hut` run's check found the title screen's Jak 6 s after
+`start` and stopped (the screenshot shows the title); `vita:boot` now waits for
+a target state other than the title's, and it hasn't happened since.
+
+`vita:frame --place <point> --frame 1400`: the Vita's frame 1400 against
+`render-replay` at 960x544 of the same frame, from the Vita's own capture (the
+renderers alone) and from the desktop game's capture (deterministic runs, same
+jump). The last column compares the two captures, both drawn on the desktop: how
+far the Vita's game code built a different frame.
+
+| Place            | Vita vs. its frame on desktop | Vita vs. desktop game's frame | the two frames |
+| ---------------- | ----------------------------- | ----------------------------- | -------------- |
+| `training-start` | mean 6.26, PSNR 25.9 dB       | mean 6.79, PSNR 24.7 dB       | 30.5 dB        |
+| `village1-hut`   | mean 4.45, PSNR 25.9 dB       | mean 5.34, PSNR 24.4 dB       | 29.5 dB        |
+
+The views match (side by side in `out/vita/frame/<place>-1400/`). The rest is
+DXT textures (2.4 dB in the replay app), texture filtering, fine cracks between
+background polygons that the desktop doesn't have (pink and black lines on the
+ground, clearest at Geyser Rock), and small details: a patch of sky through the
+trees, grass. The treasure chests' metal is purple in `vita:boot` screenshots,
+grey in these frames and on the desktop (not explained).
 
 ### Executable memory (Vita3K, provisional)
 
