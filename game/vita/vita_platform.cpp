@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <malloc.h>
 #include <reent.h>
@@ -21,8 +22,13 @@
 
 #include "game/vita/vita_commands.h"
 #include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+
+// the bucket renderer running (OpenGLRenderer.cpp), for the heap growth log; weak, as the runtime
+// can be built without the renderer
+extern std::string g_current_renderer __attribute__((weak));
 
 // newlib's heap (malloc, new) is a fixed block taken at startup. The app runs in extended memory
 // mode (ATTRIBUTE2 = 12 in param.sfo, 365 MB in Vita3K): GOAL memory is its own block, and the
@@ -76,9 +82,12 @@ u32 g_big_logged = 0;
 // long session in an abort (docs/vita/ROADMAP.md, Next). Allocations inside newlib (stdio) don't go
 // through the wrapped malloc, so their growth is put on the next allocation that does.
 std::atomic<u32> g_sbrk_grew{0};  // bytes since the last allocation looked at
+std::atomic<u32> g_sbrk_trimmed{0};  // bytes malloc gave back (free trims the heap's top)
 struct Growth {
   u32 grew, size;
   const void* caller;
+  SceUID thread;
+  char renderer[16];  // the bucket renderer running when it grew (the renderer's thread)
 };
 constexpr u32 kGrowths = 1024;
 Growth g_growth[kGrowths];
@@ -92,7 +101,12 @@ void note_growth(size_t size, const void* caller) {
     return;
   }
   u32 i = g_growth_count.fetch_add(1);
-  g_growth[i % kGrowths] = {grew, (u32)size, caller};
+  Growth& g = g_growth[i % kGrowths];
+  g = {grew, (u32)size, caller, sceKernelGetThreadId(), {}};
+  // its name is short, so in the string's own storage: a stale read is garbage, not a fault
+  if (&g_current_renderer) {
+    strncpy(g.renderer, g_current_renderer.c_str(), sizeof(g.renderer) - 1);
+  }
 }
 
 void note_big(size_t size, const void* caller, const void* ptr) {
@@ -114,6 +128,8 @@ void* __wrap__sbrk_r(struct _reent* r, ptrdiff_t incr) {
   void* p = __real__sbrk_r(r, incr);
   if (incr > 0 && p != (void*)-1) {
     g_sbrk_grew.fetch_add((u32)incr, std::memory_order_relaxed);
+  } else if (incr < 0 && p != (void*)-1) {
+    g_sbrk_trimmed.fetch_add((u32)-incr, std::memory_order_relaxed);
   }
   return p;
 }
@@ -256,13 +272,19 @@ void start_watchdog() {
               (unsigned)(mi.uordblks >> 20), (unsigned)(mi.arena >> 20));
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
       console("[vita]   EE: %s", vita_commands::status().c_str());
+      if (const u32 trimmed = g_sbrk_trimmed.exchange(0); trimmed >= 256 * 1024) {
+        console("[vita] heap trimmed %u KB", trimmed >> 10);
+      }
       const u32 grown = g_growth_count.load();
       g_growth_logged = std::max(g_growth_logged, grown > kGrowths ? grown - kGrowths : 0);
       for (; g_growth_logged < grown; g_growth_logged++) {
         const Growth& g = g_growth[g_growth_logged % kGrowths];
-        console("[vita] heap grew %u KB (arena now %u MB), last for %u KB from free_main_memory%+d",
-                g.grew >> 10, (unsigned)(mi.arena >> 20), g.size >> 10,
-                (int)((intptr_t)g.caller - (intptr_t)&free_main_memory));
+        console(
+            "[vita] heap grew %u KB (arena now %u MB), last for %u KB from free_main_memory%+d, "
+            "thread %x, renderer %s",
+            g.grew >> 10, (unsigned)(mi.arena >> 20), g.size >> 10,
+            (int)((intptr_t)g.caller - (intptr_t)&free_main_memory), (unsigned)g.thread,
+            g.renderer[0] ? g.renderer : "-");
       }
       for (u32 n = std::min(g_big_count.load(), kBigAllocs); g_big_logged < n; g_big_logged++) {
         const BigAlloc& b = g_big[g_big_logged];
