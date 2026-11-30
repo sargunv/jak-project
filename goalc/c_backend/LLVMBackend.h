@@ -126,6 +126,10 @@ class LLFunctionWriter {
   std::vector<const RegVal*> params;
 
   std::string finish(const std::string& name);
+  //! As the C's (CFunctionWriter::track_return_reg): a function without a return value returns
+  //! what goalc leaves in the return register, kept in %x0.
+  void track_return_reg(int ireg_id);
+  bool tracks_return_reg = false;
   std::vector<bool> param_is_q;
   bool ret_is_q = false;
   bool has_q_signature() const;

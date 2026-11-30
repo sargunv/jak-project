@@ -675,10 +675,25 @@ std::string LLFunctionWriter::finish(const std::string& name) {
   if (return_reg) {
     out += fmt::format("  ret {} {}\n", ret_is_q ? kQ : gpr(), ret_val);
   } else {
-    out += fmt::format("  ret {} 0\n", gpr());
+    out += fmt::format("  %x0.ret = load {}, ptr %x0\n  ret {} %x0.ret\n", gpr(), gpr());
   }
   out += "}\n";
+  if (!return_reg) {
+    // %x0 (see track_return_reg): GOAL's first argument register at entry
+    std::string init = !params.empty() && !param_is_q[0] ? "%a0" : "0";
+    auto at = out.find("entry:\n");
+    out.insert(at + 7, fmt::format("  %x0 = alloca {}, align 8\n  store {} {}, ptr %x0\n", gpr(),
+                                   gpr(), init));
+  }
   return out;
+}
+
+void LLFunctionWriter::track_return_reg(int ireg_id) {
+  auto it = m_vars.find(ireg_id);
+  if (it != m_vars.end() && it->second == gpr()) {
+    auto v = emit(fmt::format("load {}, ptr %v{}", gpr(), ireg_id));
+    line(fmt::format("store {} {}, ptr %x0", gpr(), v));
+  }
 }
 
 ///////////////////////////
@@ -706,10 +721,16 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   }
   LLFunctionWriter w(fe, file, opt);
   w.check_constraints();
+  w.tracks_return_reg = !has_return_value(fe);
   auto& code = fe->code();
   for (size_t i = 0; i < code.size(); i++) {
     w.begin_ir((int)i);
     code[i]->do_codegen_llvm(w);
+    if (w.tracks_return_reg) {
+      for (int id : return_reg_writes(fe, (int)i, file->isa)) {
+        w.track_return_reg(id);
+      }
+    }
   }
   TranslatedFunction r;
   r.text = w.finish(name);

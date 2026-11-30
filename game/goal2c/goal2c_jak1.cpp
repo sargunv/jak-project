@@ -2511,6 +2511,15 @@ void frame_fingerprint(u32 chain) {
                 mask_merc_packet(masked.data(), t.size_bytes, merc_ctrl_type))) {
       // pc-port merc packet: padding the game doesn't set
       mix_one(h, masked.data(), t.size_bytes);
+    } else if (g_jak2 && t.size_bytes &&
+               ((vif1_cmd == 0x08 && t.size_bytes == 400) ||
+                (vif1_cmd == 0 && ((t.transferred_tag >> 24) & 0x7f) == 0x08))) {
+      // Jak 2's pc-port camera packet (background.gc, add-pc-camera-data, 25 qwords) leaves
+      // qwords 4-7 and 23-24 as the buffer held them, and texture-anim's pc-port packets (vif0
+      // pc-port) carry (S, T, Q=1.0, w) vectors: the same garbage w as in UNPACK data
+      masked.assign(t.data, t.data + t.size_bytes);
+      mask_unpack_stq_w(masked.data(), t.size_bytes);
+      mix_one(h, masked.data(), t.size_bytes);
     } else if ((vif1_cmd & 0x6f) == 0x6c && t.size_bytes) {
       // UNPACK V4-32 to VU1: the same garbage in the w of (S, T, Q=1.0, w) vectors
       masked.assign(t.data, t.data + t.size_bytes);

@@ -230,6 +230,10 @@ std::string read_file(const std::string& path, bool* found) {
 }
 }  // namespace
 
+#ifndef OG_VITA_GAME
+#define OG_VITA_GAME "jak1"  // the game this runtime runs (game/CMakeLists.txt)
+#endif
+
 std::vector<char*> runtime_args(int argc, char** argv) {
   bool have_env;
   std::string env = read_file(std::string(data_dir()) + "/env.txt", &have_env);
@@ -256,7 +260,7 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   // the runtime's arguments, then the game's (after "--")
   std::vector<std::string> defaults = {"--disable-ansi",
                                        "-g",
-                                       "jak1",
+                                       OG_VITA_GAME,
                                        "--proj-path",
                                        data,
                                        "--config-path",
@@ -271,7 +275,9 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   defaults.insert(defaults.begin(), "--no-display");
 #endif
   std::vector<std::string> words;
-  std::string path = data + "/args.txt";
+  // args.txt for Jak 1, args-<game>.txt for the others (their bundles can share the folder)
+  const std::string game = OG_VITA_GAME;
+  std::string path = data + (game == "jak1" ? "/args.txt" : "/args-" + game + ".txt");
   bool have_file = false;
   if (FILE* f = fopen(path.c_str(), "rb")) {
     have_file = true;

@@ -1,4 +1,4 @@
-"""Boot Jak 1 on the Vita runtime in Vita3K, and check how far it got.
+"""Boot Jak 1 (or Jak 2) on the Vita runtime in Vita3K, and check how far it got.
 
 Runs out/build/Release-vita/game/opengoal.vpk (mise run vita:runtime) with the data bundle
 (mise run vita:data) in Vita3K, with its own state folder ($VITA3K_HOME/home-runtime, so it
@@ -13,6 +13,11 @@ the place was reached (or the title, without --place), as screenshot.png in the 
 the run fails on OpenGL errors in the game's log.
 
     python3 vita/scripts/vita-boot.py [--timeout 300] [--place training-start] [--no-display]
+
+--game jak2 runs out/build/Release-vita-jak2/game/opengoal.vpk (OGVT00020) with its bundle
+(vita:data --game jak2), its args-jak2.txt and log/jak2.log. --place isn't there yet for Jak 2
+(the command channel is Jak 1's); --env GOAL2C_FINGERPRINT=1 --env GOAL2C_JUMP=<place> jumps
+instead (from deterministic mode, as the desktop checks).
 """
 
 import argparse
@@ -26,6 +31,11 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 VPK = ROOT / "out/build/Release-vita/game/opengoal.vpk"
 OUT = ROOT / "out/vita/run/OGVT00010"
+# --game: the VPK, its output folder, its args file and its log
+GAMES = {
+    "jak1": ("Release-vita", "OGVT00010", "args.txt"),
+    "jak2": ("Release-vita-jak2", "OGVT00020", "args-jak2.txt"),
+}
 
 
 def state_dir() -> pathlib.Path:
@@ -40,7 +50,8 @@ def state_dir() -> pathlib.Path:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--timeout", type=int, default=300, help="seconds to let it run")
-    ap.add_argument("--vpk", default=str(VPK))
+    ap.add_argument("--game", choices=list(GAMES), default="jak1")
+    ap.add_argument("--vpk", default="", help="default: the game's opengoal.vpk")
     ap.add_argument(
         "--place", help="then start play at this continue point (command channel)"
     )
@@ -88,24 +99,34 @@ def main() -> int:
         help="seconds to wait at the title before starting play",
     )
     args = ap.parse_args()
+    global OUT
+    preset, title, args_name = GAMES[args.game]
+    game = args.game
+    OUT = ROOT / "out/vita/run" / title
+    args.vpk = args.vpk or str(ROOT / f"out/build/{preset}/game/opengoal.vpk")
+    if game != "jak1" and args.place:
+        sys.exit("error: --place is Jak 1's (command channel); use --env GOAL2C_JUMP=<place>")
+    if game != "jak1" and args.settle == ap.get_default("settle"):
+        args.settle = ""
     state = state_dir()
     env = dict(os.environ, OG_VITA3K_STATE=str(state))
     ux0 = state / "Library/Application Support/Vita3K/Vita3K/fs/ux0"
     data = ux0 / "data/opengoal"
-    if not (data / "out/jak1/iso/KERNEL.CGO").exists():
+    if not (data / f"out/{game}/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
     vpk = pathlib.Path(args.vpk).resolve()
     for f in (data / "cmd/in.txt", data / "cmd/out.txt", data / "cmd/shot.txt"):
         f.unlink(missing_ok=True)
+    args_file = data / args_name
     if args.no_display:
-        (data / "args.txt").write_text("+ --no-display\n")
-    elif (data / "args.txt").exists() and "--no-display" in (data / "args.txt").read_text().split():
-        (data / "args.txt").unlink()  # with the display (another script's args.txt said without)
+        args_file.write_text("+ --no-display\n")
+    elif args_file.exists() and "--no-display" in args_file.read_text().split():
+        args_file.unlink()  # with the display (another script's args file said without)
     if args.env:
         (data / "env.txt").write_text("".join(e + "\n" for e in args.env))
     else:
         (data / "env.txt").unlink(missing_ok=True)
-    args_txt = (data / "args.txt").read_text() if (data / "args.txt").exists() else ""
+    args_txt = args_file.read_text() if args_file.exists() else ""
     display = "--no-display" not in args_txt.split()
     cmd = [
         str(ROOT / "vita/tools/vita3k-run.sh"),
@@ -123,18 +144,18 @@ def main() -> int:
         "--log",
         "ux0:data/opengoal/log/boot.log",
         "--log",
-        "ux0:data/opengoal/log/jak1.log",
+        f"ux0:data/opengoal/log/{game}.log",
     ]
     start = time.monotonic()
     OUT.mkdir(parents=True, exist_ok=True)
     # a file, not a pipe: vita3k-run.sh prints the logs, more than a pipe holds
     run_log = os.open(
-        OUT.parent / "OGVT00010-run.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        OUT.parent / f"{title}-run.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC
     )
     proc = subprocess.Popen(
         cmd, env=env, stdout=run_log, stderr=subprocess.STDOUT, text=True
     )
-    live = data / "log/jak1.log"
+    live = data / f"log/{game}.log"
     booted_at = None
     level = None
     sent = 0.0
@@ -215,9 +236,9 @@ def main() -> int:
         subprocess.run(["pkill", "-TERM", "-f", f"Vita3K.*{vpk}"])
     proc.wait()
     os.close(run_log)
-    run_out = (OUT.parent / "OGVT00010-run.txt").read_text(errors="replace")
+    run_out = (OUT.parent / f"{title}-run.txt").read_text(errors="replace")
     took = time.monotonic() - start
-    log = OUT / "jak1.log"
+    log = OUT / f"{game}.log"
     text = log.read_text(errors="replace") if log.exists() else ""
     boot = (
         (OUT / "boot.log").read_text(errors="replace")

@@ -108,6 +108,14 @@ class CFunctionWriter {
   //! Generates the full text of the function.
   std::string finish(const std::string& c_name);
 
+  //! A function without a return value (none) returns what goalc's code leaves in the return
+  //! register (x0 or rax): callers sometimes use it (Jak 2's metalmonk-method-179 leaves the
+  //! matrix quaternion->matrix returned, which enemy-method-77 reads as a vector). The C keeps
+  //! it in g2c_x0: its first GPR parameter at entry, then each GPR the allocator put in that
+  //! register when an instruction writes it (see return_reg_writes).
+  void track_return_reg(int ireg_id);
+  bool tracks_return_reg = false;
+
   //! Signature (after finish): which parameters are 128-bit, and whether the return is.
   std::vector<bool> param_is_q;
   bool ret_is_q = false;
@@ -176,6 +184,12 @@ FileResult emit_file(FileEnv* env,
                      const std::vector<u8>& object_data,
                      emitter::InstructionSet isa,
                      int sym_value_offset = 0);
+
+//! The GPR virtual registers that IR instruction ir_idx of fe writes into the return register
+//! (as goalc's register allocator placed them there).
+std::vector<int> return_reg_writes(FunctionEnv* fe, int ir_idx, emitter::InstructionSet isa);
+//! Does fe return a value (an IR_Return)?
+bool has_return_value(const FunctionEnv* fe);
 
 //! Turns a GOAL name into a valid C identifier.
 std::string mangle(const std::string& goal_name);

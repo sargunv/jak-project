@@ -480,10 +480,54 @@ std::string CFunctionWriter::finish(const std::string& c_name) {
   if (return_reg) {
     out += fmt::format("  return {};\n", var(return_reg));
   } else {
-    out += "  return 0;\n";
+    out += "  return g2c_x0;\n";
   }
   out += "}\n";
+  if (!return_reg) {
+    // g2c_x0 (see track_return_reg): GOAL's first argument register at entry
+    std::string init = "0";
+    if (!params.empty() && !param_is_q[0]) {
+      init = "a0";
+    }
+    auto body = out.find(") {\n");
+    out.insert(body + 4, fmt::format("  g2c_gpr g2c_x0 = {};\n", init));
+  }
   return out;
+}
+
+void CFunctionWriter::track_return_reg(int ireg_id) {
+  auto it = m_vars.find(ireg_id);
+  if (it != m_vars.end() && it->second == "g2c_gpr" && !m_addr_taken.count(ireg_id)) {
+    line(fmt::format("g2c_x0 = {}{};", var_prefix(it->second), ireg_id));
+  }
+}
+
+std::vector<int> return_reg_writes(FunctionEnv* fe, int ir_idx, emitter::InstructionSet isa) {
+  std::vector<int> out;
+  const auto& alloc = fe->alloc_result();
+  const auto ret = emitter::reg_info(isa).get_gpr_ret_reg();
+  for (auto& w : fe->code().at(ir_idx)->to_rai().write) {
+    if (w.reg_class != RegClass::GPR_64 || w.id < 0 || w.id >= (int)alloc.ass_as_ranges.size()) {
+      continue;
+    }
+    auto& range = alloc.ass_as_ranges.at(w.id);
+    if (range.has_info_at(ir_idx)) {
+      auto& a = range.get(ir_idx);
+      if (a.kind == Assignment::Kind::REGISTER && a.reg == ret) {
+        out.push_back(w.id);
+      }
+    }
+  }
+  return out;
+}
+
+bool has_return_value(const FunctionEnv* fe) {
+  for (auto& ir : fe->code()) {
+    if (dynamic_cast<const IR_Return*>(ir.get())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 ///////////////////////////
@@ -523,10 +567,16 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   }
   CFunctionWriter w(fe, file);
   w.check_constraints();
+  w.tracks_return_reg = !has_return_value(fe);
   auto& code = fe->code();
   for (size_t i = 0; i < code.size(); i++) {
     w.begin_ir((int)i);
     code[i]->do_codegen_c(w);
+    if (w.tracks_return_reg) {
+      for (int id : return_reg_writes(fe, (int)i, file->isa)) {
+        w.track_return_reg(id);
+      }
+    }
   }
   TranslatedFunction r;
   r.text = w.finish(c_name);
