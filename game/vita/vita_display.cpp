@@ -101,6 +101,7 @@ void swap_buffers() {
     lg::error("[vita] OpenGL error 0x{:x} in frame {}", (unsigned)error, frame);
   }
   vglSwapBuffers(GL_FALSE);
+  og_vita_gl_copy_stats_frame(frame);
   if (!g_hold_marker.empty()) {
     const char* env = std::getenv("OG_VITA_FRAME_HOLD");
     const int seconds = env ? std::atoi(env) : 0;

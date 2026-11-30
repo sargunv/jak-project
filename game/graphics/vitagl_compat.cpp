@@ -22,6 +22,7 @@
 
 #ifdef __vita__
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +37,8 @@
 
 #include "game/graphics/index_lowering.h"
 #include <psp2/kernel/sysmem.h>
+
+#include "fmt/format.h"
 
 #ifdef OG_VITA_GL_TRACE
 void og_vita_gl_trace(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -140,6 +143,91 @@ uint32_t batch_span() {
     return v > 0 && v <= 0xFFFF ? (uint32_t)v : 0xFFFFu;
   }();
   return span;
+}
+
+// OG_VITA_COPY_STATS=1: what Vita3K copies into its vertex ring a frame, by renderer, logged every
+// 60 frames (og_vita_gl_copy_stats_frame). A draw copies, for each vertex stream, the vertices from
+// its lowest index to its highest (Vita3K rebases the indices on the lowest one).
+bool copy_stats() {
+  static const bool on = [] {
+    const char* env = std::getenv("OG_VITA_COPY_STATS");
+    return env && env[0] == '1';
+  }();
+  return on;
+}
+struct CopyStats {
+  uint64_t bytes = 0;  // copied
+  uint64_t used = 0;   // of them, in vertices the draws name
+  uint64_t draws = 0;
+};
+std::unordered_map<std::string, CopyStats> g_copy_frame;
+
+// the bytes a vertex copies: vitaGL gives each enabled attribute a stream of its own (interleaved
+// ones all point at the same data), and Vita3K copies each stream with its stride
+uint32_t vertex_copy_bytes() {
+  uint32_t total = 0;
+  for (GLuint i = 0; i < 16; i++) {
+    GLint enabled = 0;
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+    if (!enabled) {
+      continue;
+    }
+    GLint buffer = 0, stride = 0, size = 0, type = 0;
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+    if (!stride) {
+      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+      glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+      stride = size * (type == GL_FLOAT || type == GL_UNSIGNED_INT || type == GL_INT ? 4
+                       : type == GL_SHORT || type == GL_UNSIGNED_SHORT               ? 2
+                                                                                     : 1);
+    }
+    (void)buffer;
+    total += (uint32_t)stride;
+  }
+  return total;
+}
+
+void count_copy(uint32_t vertices, uint32_t used) {
+  auto& s = g_copy_frame[g_current_renderer];
+  const uint32_t bytes = vertex_copy_bytes();
+  s.bytes += (uint64_t)vertices * bytes;
+  s.used += (uint64_t)used * bytes;
+  s.draws++;
+}
+
+// the distinct vertices among `count` indices, all in lo..lo + span
+std::vector<uint8_t> g_seen;
+template <typename T>
+uint32_t distinct(const T* indices, size_t count, uint32_t lo, uint32_t span) {
+  g_seen.assign(span + 1, 0);
+  uint32_t n = 0;
+  for (size_t i = 0; i < count; i++) {
+    uint8_t& s = g_seen[indices[i] - lo];
+    n += !s;
+    s = 1;
+  }
+  return n;
+}
+
+// the vertices a draw of `count` indices (of `type`) at `indices` copies
+void count_copy_indices(GLenum type, const void* indices, GLsizei count) {
+  uint32_t lo = UINT32_MAX, hi = 0;
+  for (GLsizei i = 0; i < count; i++) {
+    const uint32_t v = type == GL_UNSIGNED_INT     ? static_cast<const uint32_t*>(indices)[i]
+                       : type == GL_UNSIGNED_SHORT ? static_cast<const uint16_t*>(indices)[i]
+                                                   : static_cast<const uint8_t*>(indices)[i];
+    lo = v < lo ? v : lo;
+    hi = v > hi ? v : hi;
+  }
+  if (lo <= hi) {
+    const uint32_t used = type == GL_UNSIGNED_INT
+                              ? distinct(static_cast<const uint32_t*>(indices), count, lo, hi - lo)
+                          : type == GL_UNSIGNED_SHORT
+                              ? distinct(static_cast<const uint16_t*>(indices), count, lo, hi - lo)
+                              : distinct(static_cast<const uint8_t*>(indices), count, lo, hi - lo);
+    count_copy(hi - lo + 1, used);
+  }
 }
 
 // Whether the indices need lowering: a restart, or an index past the batch span.
@@ -254,6 +342,12 @@ void draw_batches(const std::vector<Batch>& batches, const uint16_t* indices) {
       move_attribs(b.base);
     }
     const void* src = indices ? (const void*)(indices + b.first) : (const void*)(b.first * 2);
+    if (copy_stats()) {
+      // a batch drawn from a buffer (indices null) was lowered from g_u16 when it was made: its
+      // indices are only in the GPU's copy, so count the span as used
+      count_copy(b.span + 1,
+                 indices ? distinct(indices + b.first, b.count, 0, b.span) : b.span + 1);
+    }
     glDrawElements(GL_TRIANGLES, (GLsizei)b.count, GL_UNSIGNED_SHORT, src);
   }
   if (moved) {
@@ -513,6 +607,12 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   if (type != GL_UNSIGNED_INT || !index_lowering::can_lower((int)mode)) {
     auto it = buffer ? g_buffers.find(buffer) : g_buffers.end();
     if (it == g_buffers.end() || !it->second.dynamic) {
+      if (copy_stats()) {
+        const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(buffer);
+        count_copy_indices(
+            type, buffer ? static_cast<const uint8_t*>(head->ptr) + (uintptr_t)indices : indices,
+            count);
+      }
       glDrawElements(mode, count, type, indices);
       return;
     }
@@ -524,6 +624,9 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
     if (needs_lowering(src, count)) {
       draw_lowered_client(mode, src, count);
     } else {
+      if (copy_stats()) {
+        count_copy_indices(type, indices, count);
+      }
       glDrawElements(mode, count, type, indices);
     }
     return;
@@ -539,8 +642,8 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
         static int n = 0;
         if (n++ < 20) {
           lg::error("[vita] glDrawElements: indices {}..{} outside the {}-byte client copy in {}",
-                    (unsigned)offset, (unsigned)(offset + count * bytes),
-                    it->second.cpu.size(), g_current_renderer);
+                    (unsigned)offset, (unsigned)(offset + count * bytes), it->second.cpu.size(),
+                    g_current_renderer);
         }
         return;
       }
@@ -550,6 +653,9 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
         draw_lowered_client(mode, reinterpret_cast<const uint32_t*>(src), count);
       } else {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        if (copy_stats()) {
+          count_copy_indices(type, src, count);
+        }
         glDrawElements(mode, count, type, src);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
       }
@@ -578,6 +684,9 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
     if (needs_lowering(src, count)) {
       draw_lowered_client(mode, src, count);
     } else {
+      if (copy_stats()) {
+        count_copy_indices(type, src, count);
+      }
       glDrawElements(mode, count, type, indices);
     }
     return;
@@ -622,6 +731,9 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
 
   const LoweredRange& range = it->second;
   if (range.as_is) {
+    if (copy_stats()) {
+      count_copy_indices(type, src, count);
+    }
     glDrawElements(mode, count, type, indices);
     return;
   }
@@ -631,6 +743,34 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, range.buffer);
   draw_batches(range.batches, nullptr);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+}
+
+// vita_display.cpp, after each frame: OG_VITA_COPY_STATS's log
+void og_vita_gl_copy_stats_frame(uint64_t frame) {
+  if (!copy_stats()) {
+    return;
+  }
+  if (frame % 60 == 0 && !g_copy_frame.empty()) {
+    std::vector<std::pair<std::string, CopyStats>> rows(g_copy_frame.begin(), g_copy_frame.end());
+    std::sort(rows.begin(), rows.end(),
+              [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+    uint64_t total = 0, used = 0, draws = 0;
+    std::string top;
+    for (auto& [name, st] : rows) {
+      total += st.bytes;
+      used += st.used;
+      draws += st.draws;
+      if (st.bytes >= 256 * 1024) {
+        top += fmt::format(" {} {:.1f} MB ({:.1f} used)/{}", name, st.bytes / 1048576.0,
+                           st.used / 1048576.0, st.draws);
+      }
+    }
+    lg::info(
+        "[vita] vertex copies in frame {}: {:.1f} MB ({:.1f} MB of vertices drawn) in {} "
+        "draws:{}",
+        frame, total / 1048576.0, used / 1048576.0, draws, top);
+  }
+  g_copy_frame.clear();
 }
 
 #ifndef GL_CONSTANT_COLOR

@@ -348,6 +348,8 @@ inline void og_glTexImage2D(GLenum target,
 void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum usage);
 void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void* data);
 void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices);
+// OG_VITA_COPY_STATS=1: logs what Vita3K copies into its vertex ring, every 60 frames
+void og_vita_gl_copy_stats_frame(uint64_t frame);
 
 inline void og_glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
   OG_VITA_TRACE("glBufferData 0x%x %d bytes data %p", target, (int)size, data);
