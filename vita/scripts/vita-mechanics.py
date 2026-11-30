@@ -12,9 +12,15 @@ the game's own functions (`call`, `method`), as vita-play.py does:
   closes the second's first stage (as playing those levels would), steers Jak to the bird, presses
   circle (the game's "press circle to use"), and checks he rides it (target-flut-*); it reports
   what x and the stick do then.
-- klaww (ogre-start), gol-and-maia (finalboss-fight): the boss's process runs in its arena for
-  --seconds of real time while Jak stands there, punching now and then. The fights wait for Jak
-  (see BOSSES): this covers the bosses' setup and waiting states, not the fights.
+- klaww (ogre-start): the fight starts when Jak is within 150 m of Klaww (ogreboss-wait-for-player)
+  at the end of a platforming trail, so Jak is put on the ledge in front of the boss (`poke` on his
+  root's position). The check passes when Klaww starts stage 1 (boulders); then the bridge is
+  marked assembled, which stage 2 waits for along with Jak, and what follows is reported.
+- gol-and-maia (finalboss-fight): the robot counts down yellow eco hits in each stage (took-hit,
+  set by its event handler when a shot touches it). Each stage's last hit is given that way, so
+  the blue stage runs as in the fight; the check passes when it ends in the dark eco bomb. Jak
+  would escape the bomb on a launcher for the green stage; standing there, he dies and the blue
+  stage starts over.
 
 A check passes when that happens and the game's log shows no assert, heap overrun or call to a
 function without native code (vita-suite.py's checks). Logs and screenshots go to
@@ -51,9 +57,15 @@ BOSSES = {
     "klaww": ("ogre-start", "ogreboss"),
     "gol-and-maia": ("finalboss-fight", "robotboss"),
 }
-# Klaww's far-pos (all-types.gc: ogreboss, :offset-assert 272) and the range that starts the fight
+# fields (all-types.gc's :offset-assert): Klaww's far-pos, near-pos, z-plane and bridge-assembled,
+# the robot's took-hit, Jak's root and a root's trans
 KLAWW_FAR_POS = 272
-KLAWW_RANGE_M = 150
+KLAWW_NEAR_POS = 288
+KLAWW_Z_PLANE = 256
+KLAWW_BRIDGE_ASSEMBLED = 428
+ROBOT_HITS_TO_GO = 296  # took-hit follows it, at 300
+TARGET_ROOT = 112
+TRANS = 16
 CHECKS = ["flutflut", *BOSSES]
 
 
@@ -140,20 +152,96 @@ def flutflut(p) -> None:
         )
 
 
-def boss(p, place: str, name: str, seconds: float) -> None:
-    if not start_play(p, place):
+def peek_floats(p, obj: str, offset: int, n: int = 3) -> list[float] | None:
+    m = re.search(r"floats((?: \S+){" + str(n) + "})", p.cmd(f"peek {obj} {offset} {n}"))
+    return [float(v) for v in m.group(1).split()] if m else None
+
+
+def teleport(p, x: float, y: float, z: float) -> bool:
+    """Puts Jak at x, y, z (game units) by writing his root's trans (peek/poke)."""
+    m = re.search(r"words #x([0-9a-f]+)", p.cmd(f"peek target {TARGET_ROOT} 1"))
+    if not m:
+        return False
+    root = int(m.group(1), 16)
+    return p.cmd(f"poke #x{root:x} {TRANS} {x:.1f}f {y:.1f}f {z:.1f}f").startswith("ok")
+
+
+def klaww(p, seconds: float, states: list[str]) -> None:
+    """The fight starts when Jak is within 150 m of Klaww's far-pos (ogreboss-wait-for-player);
+    the trail up to it is a platforming section, so Jak is put on the ledge in front of the boss
+    (near-pos, moved toward Jak along z-plane). Stage 1 throws boulders; stage 2 comes once the
+    bridge is assembled (blue eco boulders, here the field set) and Jak is close."""
+    # after its intro (which holds Jak, target-grab)
+    end = time.monotonic() + 60
+    while time.monotonic() < end and p.s.alive():
+        w = p.where("ogreboss")
+        if w and w[3] == "ogreboss-wait-for-player" and p.level()[1] == "target-stance":
+            break
+        time.sleep(1)
+    far = peek_floats(p, "ogreboss", KLAWW_FAR_POS)
+    near = peek_floats(p, "ogreboss", KLAWW_NEAR_POS)
+    zplane = peek_floats(p, "ogreboss", KLAWW_Z_PLANE)
+    if not (far and near and zplane):
+        p.fail("can't read Klaww's positions")
         return
-    states: list[str] = []
-    if name == "ogreboss":
-        m = re.search(
-            r"floats (\S+) (\S+) (\S+)", p.cmd(f"peek ogreboss {KLAWW_FAR_POS} 3")
+    p.say(
+        "Klaww far-pos {:.1f} {:.1f} {:.1f}, near-pos {:.1f} {:.1f} {:.1f}".format(
+            *[v / 4096 for v in far + near]
         )
-        if m:
-            far = [float(v) / 4096 for v in m.groups()]
-            p.say(
-                f"Klaww's far-pos {far[0]:.1f} {far[1]:.1f} {far[2]:.1f}; walking toward it"
-            )
-            p.steer_to(far[0], far[2], KLAWW_RANGE_M - 20, max_steps=60)
+    )
+    # Jak's side of the lava is somewhere between the start and 150 m from far-pos, along
+    # z-plane; spots are tried from the far end until he lands without dying
+    placed = False
+    for metres in (148, 140, 130, 120, 110, 100):
+        spot = [far[i] + zplane[i] * metres * 4096 for i in range(3)]
+        spot[1] = far[1] + 30 * 4096
+        if not teleport(p, *spot):
+            p.fail("couldn't move Jak")
+            return
+        p.wait_frames(120)
+        pos = p.pos()
+        p.say(f"Jak put {metres} m from far-pos: {pos}")
+        near_spot = pos and math.dist((pos[0], pos[2]), (spot[0] / 4096, spot[2] / 4096)) < 15
+        if near_spot and pos[3].startswith("target-") and "death" not in pos[3]:
+            placed = True
+            break
+        p.wait_frames(300)  # back at the continue point
+    if not placed:
+        p.fail("no spot found for Jak in front of Klaww")
+        return
+    watch(p, "ogreboss", seconds / 2, states)
+    p.say("bridge assembled: " + p.cmd(f"poke ogreboss {KLAWW_BRIDGE_ASSEMBLED} #t"))
+    watch(p, "ogreboss", seconds / 2, states)
+    for stage in ("ogreboss-stage1",):
+        if stage not in states:
+            p.fail(f"Klaww never reached {stage}")
+
+
+def gol_and_maia(p, seconds: float, states: list[str]) -> None:
+    """The robot takes yellow eco hits in each of its stages: robotboss-handler counts hits-to-go
+    down and sets took-hit when a shot touches it, and the stage moves on at zero. Each stage's
+    last hit is given that way, so the stages, their attacks and the movies between them run as
+    in a fight."""
+    end = time.monotonic() + seconds
+    hits = 0
+    while time.monotonic() < end and p.s.alive():
+        # the stage's last hit, as robotboss-handler lands one: hits-to-go to zero, took-hit set
+        # (one at a time, the dark eco bombs came between and the stage started its count over)
+        m = re.search(r"words #x([0-9a-f]+)", p.cmd(f"peek robotboss {ROBOT_HITS_TO_GO} 1"))
+        left = int(m.group(1), 16) if m else 0
+        if 0 < left < 0x80000000:
+            p.cmd(f"poke robotboss {ROBOT_HITS_TO_GO} 0 #t")
+            hits += 1
+        watch(p, "robotboss", 2, states)
+    p.say(f"hits given: {hits}")
+    # The blue stage ends in the dark eco bomb (robotboss-blue-dark-bomb), which Jak must
+    # escape on a launcher for the green stage to start; standing there, he dies and the blue
+    # stage starts over (made invulnerable, the bomb never finished). So the check stops there.
+    if "robotboss-blue-dark-bomb" not in states:
+        p.fail("the robot's blue stage never ended in its dark eco bomb")
+
+
+def watch(p, name: str, seconds: float, states: list[str]) -> int:
     end = time.monotonic() + seconds
     seen = 0
     while time.monotonic() < end and p.s.alive():
@@ -163,15 +251,23 @@ def boss(p, place: str, name: str, seconds: float) -> None:
             if not states or states[-1] != w[3]:
                 states.append(w[3])
                 p.say(f"{name}: {w[3]} at {w[0]:.1f} {w[1]:.1f} {w[2]:.1f}")
-        # Jak attacks now and then, toward nothing in particular
-        p.press("square", frames=4, wait=20)
         time.sleep(1)
-    p.shot(name)
-    p.say(
-        f"{name}: seen {seen} times, states {' '.join(states) or '-'}; Jak: {p.level()[1]}"
-    )
-    if not seen:
+    return seen
+
+
+def boss(p, place: str, name: str, seconds: float) -> None:
+    if not start_play(p, place):
+        return
+    states: list[str] = []
+    if not watch(p, name, 5, states):
         p.fail(f"no {name} process at {place}")
+        return
+    if name == "ogreboss":
+        klaww(p, seconds, states)
+    else:
+        gol_and_maia(p, seconds, states)
+    p.shot(name)
+    p.say(f"{name}: states {' '.join(states) or '-'}; Jak: {p.level()[1]}")
 
 
 def run(check: str, args) -> bool:

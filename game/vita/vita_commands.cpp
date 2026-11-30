@@ -39,6 +39,8 @@
  *   peek <object> <offset> [n]       n words (default 4, up to 16) of an object at a field's
  *                                    offset (all-types.gc's :offset-assert), as floats and hex;
  *                                    the object is a process's name or type, or a value
+ *   poke <object> <offset> <word>... write words there (an integer, a value as below, or a float
+ *                                    written 1.5f)
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -558,6 +560,42 @@ std::string run(const std::string& line) {
       hex += fmt::format(" #x{:x}", w);
     }
     return fmt::format("ok peek #x{:x} floats{} words{}", addr, floats, hex);
+  }
+  if (cmd == "poke" && words.size() >= 4) {
+    // peek's counterpart: writes words at a field's offset ("1.5f" is a float, else an integer or
+    // a value such as #t or 'symbol), to set what the game's code then acts on (a boss's hits)
+    u32 base = find_process(sym_value(symbol("*active-pool*").offset), words[1]);
+    u64 v = 0;
+    std::string ignored;
+    if (!base && parse_value(words[1], &v, &ignored) && !type_name(v).empty()) {
+      base = (u32)v;
+    }
+    if (!base) {
+      return "error no object " + words[1];
+    }
+    u32 offset = (u32)std::stoul(words[2], nullptr, 0);
+    const int n = (int)std::min<size_t>(words.size() - 3, 16);
+    u32 addr = base + offset - 4;  // offsets count from the basic's type word
+    if (addr < 0x100000 || addr + 4 * n > EE_MAIN_MEM_SIZE) {
+      return "error address out of GOAL memory";
+    }
+    for (int i = 0; i < n; i++) {
+      const std::string& w = words[3 + i];
+      u32 word;
+      if (!w.empty() && (w.back() == 'f' || w.back() == 'F') && w.find('.') != std::string::npos) {
+        const float f = std::stof(w.substr(0, w.size() - 1));
+        std::memcpy(&word, &f, 4);
+      } else {
+        u64 value = 0;
+        std::string what;
+        if (!parse_value(w, &value, &what)) {
+          return "error bad value " + w;
+        }
+        word = (u32)value;
+      }
+      *(u32*)host(addr + 4 * i) = word;
+    }
+    return fmt::format("ok poke #x{:x} {} words", addr, n);
   }
   if (cmd == "where" && words.size() == 2) {
     u32 proc = find_process(sym_value(symbol("*active-pool*").offset), words[1]);
