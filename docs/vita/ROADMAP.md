@@ -68,9 +68,10 @@ come after Jak 1; Jak 2's work has started (its own section below).
   second boot that loads it from the title's menu. Pad input comes through the
   command channel, not deterministic mode. Geyser Rock's training course isn't
   played: its four power cells, which open the warp gate, are given through the
-  command channel. Jak rides the flut flut (`vita:mechanics`), and desktop pad
-  scripts replay frame for frame at Klaww's, the dark eco plant's and Gol and
-  Maia's continue points too, though no boss is fought yet.
+  command channel. Jak rides the flut flut (`vita:mechanics`), Klaww starts his
+  fight and Gol and Maia's robot goes through its blue stage to the dark eco
+  bomb, and desktop pad scripts replay frame for frame at Klaww's, the dark eco
+  plant's and Gol and Maia's continue points too. No boss is beaten yet.
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the renderer and platform merges): the desktop
   `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
@@ -154,26 +155,30 @@ Jak 1:
    only its own Vita3K). Not shown to be what stopped those two runs. Not the
    DECI2 listener: the Vita never opens it (it waits for the REPL's protocol,
    which no code registers), so nothing on the host can reach it.
-6. The bosses aren't fought, only visited (`vita:mechanics`) and replayed
-   (`vita:replay-check`): Klaww waits until Jak is within 150 m of a point up
-   the trail (its `far-pos`, which `where` doesn't show), the robot until yellow
-   eco hits it, and the dark eco plant isn't spawned at jungleb's only continue
-   point, the top of the tower. Next: a command that reads an object's field,
-   Jak steered along the trail, yellow eco aimed at the robot.
+6. The bosses' fights are started, not won (`vita:mechanics`): Klaww starts
+   stage 1 (boulders) once Jak is put on his side of the lava (`poke`), but Jak
+   then goes back to the continue point and Klaww to waiting (stage 2, after the
+   bridge, isn't reached); the robot's blue stage ends in its dark eco bomb when
+   it's given its last hit, and the green stage needs Jak to escape the bomb on
+   a launcher. The dark eco plant isn't spawned at jungleb's only continue
+   point, the top of the tower. Next: Jak kept in Klaww's range (where he stands
+   in the fight), the launcher jump, the plant by teleporting Jak down the
+   tower.
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
 8. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
    costs; replays compared with ARM traces from the desktop.
-9. The renderer in the game runtime: what `vita:walk` shows (below: rolling
-   hills' background missing, a lime sky at Rock Village and the mountain pass,
-   Klaww and a snow lurker not drawn, parts of the citadel missing), the glow
-   sprites' depth probes (no depth textures; left out), the PS2's constant-alpha
-   blends in the shaders (`vitagl_compat.cpp` picks the nearest factors sce_gxm
-   has), 32-bit integer attributes (`FullScreenDraw`), DXT pre-encoding in
-   `vita:data` (load time), and the render thread. With the display the
-   deterministic game's frame N isn't quite the same frame on both sides where
-   the camera moves (the renderer's loader runs at the machine's speed), so
+9. The renderer in the game runtime: the distort sprites (heat haze) are off on
+   the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
+   `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
+   Vita3K (the lime and orange skies). They need a copy that keeps the frame,
+   and a look on a Vita. Glows are drawn unoccluded (no depth textures for the
+   probes). Also left: the PS2's constant-alpha blends in the shaders
+   (`vitagl_compat.cpp` picks the nearest factors sce_gxm has), 32-bit integer
+   attributes (`FullScreenDraw`), DXT pre-encoding in `vita:data` (load time),
+   and the render thread. With the display the deterministic game's frame N
+   isn't quite the same frame on both sides where the camera moves, so
    `vita:frame` compares renderers on the Vita's own frame.
 10. Audio and input on a Vita: the audio thread's load on its core (989snd's
     mixer is per sample, in C++), underruns, and the controls by hand (README's
@@ -199,6 +204,12 @@ Jak 1:
   recording drifts here), so the cells are given; the gate, the warp and
   everything after are played.
 
+- **Vita3K's limits shape the Vita's draws, behind a switch.** Without memory
+  mapping (MoltenVK), Vita3K copies each draw's vertices into a ring per scene
+  and skips draws once it's full, which hid actors and shrubs. The fix that
+  suits Vita3K, batches spanning 1024 vertices, costs a Vita six times the
+  draws, so it's in Vita3K's `emulator-env.txt` only and a Vita keeps 16-bit
+  batches. Likewise the distort sprites are off until they're seen on a Vita.
 - **Textures compressed on load first, pre-encoding later.** The plan has
   `vita:data` pre-encode DXT1/DXT5. Measured, textures are a small part of a
   level (12-14 MB with mipmaps, against 46-54 MB of unpacked tie), so the first
@@ -557,9 +568,9 @@ Phase 0 spikes:
   - [ ] The same on a Vita.
   - [x] In the game runtime: Geyser Rock and Sandover draw in play, close to the
         desktop's frame (`vita:frame`), in Vita3K.
-  - [ ] Every level and renderer Jak 1 uses, checked the same way. Every level
-        draws in `vita:walk`; rolling hills, two skies, two actors and the
-        citadel still differ.
+  - [x] Every level and renderer Jak 1 uses, checked the same way: every level
+        draws in `vita:walk` with the renderers alone at 26 to 44 dB, except the
+        distort sprites (off on the Vita) and glow occlusion.
 - [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
       thread's load still need a Vita.
 - [x] Jak 1 playable in Vita3K from boot through Geyser Rock into Sandover, with
@@ -587,6 +598,7 @@ startup included), the runtime built from goal2c's LLVM IR.
 | `start training-start`, `level` answers       | `training`, `target-stance` after 11 s                    |
 | `start misty-start` (was a heap overrun)      | `misty`, `target-stance` after 13 s, 3 runs of 3          |
 | `vita:suite`: 74 continue points, one session | 74 pass in 977 s; level active 3 s after `start` (72)     |
+| `vita:suite` after Jak 2's merge              | 74 pass in 1017 s, one session                            |
 | Asserts, overruns, invalid accesses there     | 0                                                         |
 | Calls to function objects without native code | 0                                                         |
 | Main memory left (extended mode)              | 13 MB after GOAL memory (64), heap (280), vitaGL (8)      |
@@ -620,17 +632,23 @@ from boot to the end, each frame's game-state and DMA hashes compared.
 | After M2: `ogre-start` (Klaww), 60 s        |   4203 | all equal              | all equal             |   61 s |
 | After M2: `jungle-tower` (jungleb), 60 s    |   4203 | all equal              | all equal             |  115 s |
 | After M2: `finalboss-fight`, 60 s           |   4203 | all equal              | all equal             |   83 s |
+| With Jak 2's merge: `training-start`, 60 s  |   4203 | all equal              | all equal             |   63 s |
+| With Jak 2's merge: `village1-hut`, 60 s    |   4203 | all equal              | all equal             |   41 s |
+| With Jak 2's merge: `ogre-start`, 60 s      |   4203 | all equal              | all equal             |  111 s |
+| With Jak 2's merge: `finalboss-fight`, 60 s |   4203 | all equal              | all equal             |   57 s |
 
 The "after M2" rows ran on `vita/polish` with goal2c-route after the renderer,
-platform and playable merges (and the level jump's fix); Vita3K's column is real
-time for the whole run. The bosses there wait for Jak, so the fights themselves
-aren't in those frames. The drift row is the drift without the float settings
-(denormals already flushed): from frame 967 Jak's velocity differs by about 6
-units in the last place, from the desktop mips2c code's fused multiply-adds.
-Before that, with denormals kept, frame 0 already differed (`*math-camera*`
-holds a denormal the Vita reads as -0). The one DMA frame of the recording isn't
-explained yet (the game state is equal there). Vita3K runs the game headless at
-about 3 times real time.
+platform and playable merges (and the level jump's fix), the "with Jak 2's
+merge" rows after `vita/port`'s Jak 2 work (goal2c's copy of the return
+register) was merged into it, with the renderer fixes below; Vita3K's column is
+real time for the whole run. The bosses there wait for Jak, so the fights
+themselves aren't in those frames. The drift row is the drift without the float
+settings (denormals already flushed): from frame 967 Jak's velocity differs by
+about 6 units in the last place, from the desktop mips2c code's fused
+multiply-adds. Before that, with denormals kept, frame 0 already differed
+(`*math-camera*` holds a denormal the Vita reads as -0). The one DMA frame of
+the recording isn't explained yet (the game state is equal there). Vita3K runs
+the game headless at about 3 times real time.
 
 ### Audio, input and saves in Vita3K
 
@@ -817,60 +835,68 @@ match.
 
 ### Every level (Vita3K, `vita:walk`)
 
-`vita:walk` on `vita/polish`: `vita:frame` at frame 1600 at the first continue
-point of each level, Vita3K 4477, warm shader cache. "Mean", "PSNR" and "> 32"
-compare the Vita's frame with the desktop game's frame N; "renderers alone"
-compares it with the Vita's own capture drawn by `render-replay`. The sheet,
-desktop left and Vita right, is `out/vita/walk/sheet.png`. Every place drew its
-frame with no OpenGL errors.
+`vita:walk` on `vita/polish` after Jak 2's merge and the renderer fixes below:
+`vita:frame` at frame 1600 at the first continue point of each level, Vita3K
+4477, warm shader cache. "Mean", "PSNR" and "> 32" compare the Vita's frame with
+the desktop game's frame N; "renderers alone" compares it with the Vita's own
+capture drawn by `render-replay`, the number that judges the renderer. The
+sheet, desktop left and Vita right, is `out/vita/walk/sheet.png`. Every place
+drew its frame with no OpenGL errors. `robocave-start` ran again after Vita3K
+lost its Vulkan device in the walk (Next, item 3). The column before is the
+first walk's renderers alone.
 
-| Place              |  Mean |     PSNR |  > 32 | Renderers alone | Vita3K |
-| ------------------ | ----: | -------: | ----: | --------------: | -----: |
-| `training-start`   |   6.5 | 26.13 dB |  4.4% |         28.3 dB |   97 s |
-| `village1-hut`     |   6.5 | 23.41 dB |  4.1% |        28.39 dB |   67 s |
-| `beach-start`      |   3.4 |  28.7 dB |  1.3% |        30.97 dB |   44 s |
-| `jungle-start`     |   6.0 | 24.16 dB |  4.7% |        26.46 dB |   59 s |
-| `jungle-tower`     |   2.6 | 31.65 dB |  0.6% |        36.48 dB |   48 s |
-| `misty-start`      |   3.3 |  30.5 dB |  1.0% |        35.19 dB |   45 s |
-| `firecanyon-start` |   4.6 | 27.62 dB |  3.7% |        31.39 dB |   39 s |
-| `village2-start`   |   4.6 | 25.61 dB |  4.1% |         26.3 dB |   62 s |
-| `sunken-start`     |   2.3 | 33.03 dB |  0.6% |        39.96 dB |   45 s |
-| `sunkenb-start`    |   6.7 |  22.5 dB |  6.3% |        39.17 dB |   53 s |
-| `swamp-start`      |   4.5 | 26.68 dB |  6.7% |        27.35 dB |   67 s |
-| `rolling-start`    |  28.0 | 14.98 dB | 48.4% |        15.02 dB |  113 s |
-| `ogre-start`       |  10.3 |  19.1 dB | 14.4% |        19.62 dB |   48 s |
-| `village3-start`   |   7.5 | 23.34 dB | 10.0% |        36.98 dB |   60 s |
-| `snow-start`       | 135.3 |  4.72 dB | 94.8% |        21.35 dB |   47 s |
-| `maincave-start`   |   2.1 | 31.91 dB |  0.9% |        39.08 dB |   45 s |
-| `darkcave-start`   |   1.7 | 34.05 dB |  0.7% |        40.93 dB |   45 s |
-| `robocave-start`   |   2.3 | 29.67 dB |  2.5% |        36.54 dB |   57 s |
-| `lavatube-start`   |  10.2 | 23.56 dB | 10.9% |        32.95 dB |   43 s |
-| `citadel-start`    |  29.4 | 14.06 dB | 49.6% |         15.9 dB |   44 s |
-| `finalboss-start`  |   1.9 | 34.64 dB |  0.4% |        43.96 dB |   40 s |
-| `demo-start`       |  84.7 |   7.8 dB | 92.9% |          7.8 dB |   39 s |
-| `title-start`      |   0.2 | 36.29 dB |  0.1% |        37.05 dB |   38 s |
+| Place              |  Mean |     PSNR |  > 32 | Renderers alone | Before | Vita3K |
+| ------------------ | ----: | -------: | ----: | --------------: | -----: | -----: |
+| `training-start`   |   6.6 |  25.8 dB |  4.5% |        28.32 dB |   28.3 |   40 s |
+| `village1-hut`     |   5.7 | 23.76 dB |  4.2% |        27.63 dB |  28.39 |   44 s |
+| `beach-start`      |   3.3 | 29.26 dB |  1.3% |        32.87 dB |  30.97 |   41 s |
+| `jungle-start`     |   5.8 | 24.41 dB |  4.5% |        26.47 dB |  26.46 |   43 s |
+| `jungle-tower`     |   2.8 | 30.64 dB |  1.0% |        36.47 dB |  36.48 |   39 s |
+| `misty-start`      |   3.7 | 28.45 dB |  1.5% |        35.15 dB |  35.19 |   41 s |
+| `firecanyon-start` |   3.9 | 28.82 dB |  1.7% |        31.58 dB |  31.39 |   40 s |
+| `village2-start`   |   3.3 | 29.99 dB |  1.5% |        33.02 dB |  26.30 |   45 s |
+| `sunken-start`     |   2.5 | 32.47 dB |  0.7% |        39.93 dB |  39.96 |   39 s |
+| `sunkenb-start`    |   5.2 | 22.72 dB |  5.9% |        39.04 dB |  39.17 |   43 s |
+| `swamp-start`      |   2.3 | 32.16 dB |  1.3% |        36.84 dB |  27.35 |   48 s |
+| `rolling-start`    |   4.5 | 28.34 dB |  3.3% |        30.29 dB |  15.02 |   47 s |
+| `ogre-start`       |   5.4 | 24.75 dB |  6.0% |        34.21 dB |  19.62 |   53 s |
+| `village3-start`   |   7.5 | 23.38 dB |  9.9% |        37.05 dB |  36.98 |   39 s |
+| `snow-start`       | 118.4 |  5.44 dB | 86.8% |        36.48 dB |  21.35 |   42 s |
+| `maincave-start`   |   2.1 | 31.77 dB |  0.9% |        38.99 dB |  39.08 |   41 s |
+| `darkcave-start`   |   1.8 | 34.02 dB |  0.7% |        40.93 dB |  40.93 |   40 s |
+| `robocave-start`   |   2.3 | 29.56 dB |  2.3% |        36.15 dB |  36.54 |   48 s |
+| `lavatube-start`   |  10.8 | 23.33 dB | 11.4% |        32.96 dB |  32.95 |   41 s |
+| `citadel-start`    |  28.8 | 13.54 dB | 42.7% |        37.82 dB |  15.90 |   43 s |
+| `finalboss-start`  |   2.5 | 32.47 dB |  1.1% |        43.96 dB |  43.96 |   47 s |
+| `demo-start`       |  84.7 |   7.8 dB | 92.9% |          7.8 dB |    7.8 |   39 s |
+| `title-start`      |   0.2 | 36.29 dB |  0.1% |        37.05 dB |  37.05 |   38 s |
 
-What the sheet shows:
+What the first walk found, and why:
 
-- Most levels look right; the remaining difference is DXT, texture filtering,
-  and the frame itself (sunkenb, village3, snow and lavatube: the two games'
-  frame N differ, the renderers alone match at 33 to 39 dB, except snow).
-- Rolling hills: much of the background (tfrag) isn't drawn, the black clear
-  color shows. With only tfrag on (`OG_RENDER_ONLY=tfrag`) the frame is black,
-  while the desktop draws the Vita's capture with its hills. In the walk's first
-  run the whole frame was black (10.1 dB), and with every renderer on but `sky`
-  the rest came back. Not found yet.
-- Rock Village (`village2-start`) and the mountain pass (`ogre-start`): the sky
-  is lime green where the desktop's is grey and purple (pixel 108,151,16 against
-  134,137,157). Not the depth cue (off, same) and not GLSL `clamp` with a
-  reversed range (desktop semantics, same).
-- Actors missing on the Vita: Klaww in the lava at `ogre-start`, a flying lurker
-  at `snow-start`; the levels had finished uploading 10 s before the frame. Not
-  found yet.
-- `citadel-start`: parts of the background are missing (15.9 dB alone).
-- `demo-start` (7.8 dB) isn't a Vita defect: the Vita draws the demo's controls
-  screen, which `render-replay` lacks the texture for (its placeholder
-  checkerboard).
+- Klaww, a snow lurker, shrubs, shadows, Rolling Hills' ruins and parts of the
+  citadel weren't drawn: Vita3K skipped 170 to 180 draws a frame ("The vertex
+  ring is full of work not submitted yet, skipping the draw"). Without memory
+  mapping it copies each draw's vertices, from the stream's start to the draw's
+  highest index, into a 64 MB ring per scene, and the 16-bit batches spanned up
+  to 65536 vertices. Vita3K's memory card now sets `OG_VITA_BATCH_SPAN=1023`
+  (`emulator-env.txt`): 0 skipped draws at Rolling Hills, 3000 batches a frame
+  instead of 500 (a Vita keeps 65535).
+- The lime green sky at Rock Village and the mountain pass (orange or black in
+  other runs): the distort sprites copy the frame so far with a mid-frame
+  `glBlitFramebuffer` from the render FBO, and so did the glow probes' depth
+  copy (vitaGL's blit copies color whatever the mask); in Vita3K what was drawn
+  before it went missing where nothing covered it later. Distort sprites are off
+  on the Vita and glows unoccluded (Next, item 9).
+- Whole black frames (Rolling Hills in the first walk, Fire Canyon and Snowy
+  Mountain once each later, and `OG_RENDER_ONLY=tfrag` at Rolling Hills in most
+  runs): the screenshot frame made a new render FBO (the run drew at 640x480
+  until then) and showed it in the same frame. A screenshotting run now draws
+  every frame at 960x544 and keeps its FBO: Fire Canyon 3 of 3 runs, tfrag alone
+  at Rolling Hills 39.3 dB.
+- The remaining "frame" differences (snow, citadel, sunkenb, village3, lavatube:
+  renderers alone 33 to 44 dB) are the two games' frame N, not the renderer.
+  `demo-start` (7.8 dB) lacks the controls screen's texture in `render-replay`
+  (its placeholder checkerboard), not on the Vita.
 
 ### Playing from boot (Vita3K)
 
@@ -902,6 +928,10 @@ misty 181 of 192, the intro's village1 200 of 217, beach 190 of 238, training
 sound was -28 to -42 dBFS; 24 to 62 `sp-launch-particles ... queue is full`
 messages per run from the game's particle code (the desktop's goalc build prints
 104 over jak-vita's recorded play from boot: the game's own).
+
+After Jak 2's merge and the renderer fixes (Vita3K's batch span, distort sprites
+off), warm cache: title 37 s, Geyser Rock 417 s, Sandover 533 s, saved 591 s,
+the save loaded 56 s from boot, no OpenGL errors, the heap's peak 197 of 209 MB.
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x

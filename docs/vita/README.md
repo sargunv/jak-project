@@ -566,19 +566,21 @@ The command channel (`game/vita/vita_commands.cpp`) takes commands instead of
 REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 `cmd/out.txt`: `call <function> [args]`, `get <symbol>`, `set <symbol> <value>`,
 `ps`, `level`, `levels`, `start <continue point>`, `pad`, `pos`, `track`,
-`frames`, `where <process name or type>`, `cells` and `peek <object> <offset>`
-(a field by its offset in `all-types.gc`; the file's comment says what each
-does). It's read every 10 frames. `vita:boot --place <point>` uses it to start
-play at a continue point. `start` answers `busy` while a level loads
-(`loading-level` isn't the global heap): the title screen loads village1 after
-it begins, and a start in the middle of that load killed the title level and
-then overran its heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at
-the title first.
+`frames`, `where <process name or type>`, `cells`, `peek <object> <offset>` (a
+field by its offset in `all-types.gc`) and `poke <object> <offset> <word>...`
+(writes one; `1.5f` is a float), and the file's comment says what each does.
+It's read every 10 frames. `vita:boot --place <point>` uses it to start play at
+a continue point. `start` answers `busy` while a level loads (`loading-level`
+isn't the global heap): the title screen loads village1 after it begins, and a
+start in the middle of that load killed the title level and then overran its
+heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at the title first.
 
 `ux0:data/opengoal/env.txt` sets environment variables (`KEY=VALUE` lines),
-which a Vita has no other way to set: the switches of
-`game/goal2c/goal2c_jak1.h` work on the Vita too (deterministic mode, frame and
-state fingerprints, level jumps, pad scripts, stack scrubbing).
+which a Vita has no other way to set, after `emulator-env.txt`, which
+`vita:data` writes into Vita3K's memory card only (`OG_VITA_BATCH_SPAN=1023`,
+below): the switches of `game/goal2c/goal2c_jak1.h` work on the Vita too
+(deterministic mode, frame and state fingerprints, level jumps, pad scripts,
+stack scrubbing).
 
 `vita:suite` (`vita/scripts/vita-suite.py`) boots the runtime once in Vita3K,
 without the display (`--display` draws), then for each of Jak 1's continue
@@ -647,8 +649,28 @@ that load waits for it forever), takes a screenshot of Vita3K's window
 `--shot-after` seconds after the place is reached, and fails on OpenGL errors
 (`[vita] OpenGL error`, checked each frame and after each bucket renderer, which
 the log names). `--env NAME=VALUE` writes `env.txt`, `--vita3k-config` passes a
-Vita3K setting. `OG_RENDER_ONLY=tfrag,tie` (in `env.txt`) turns on only those
-kinds of bucket renderers, and `OG_VITA_DXT=0` uploads level textures as RGBA8.
+Vita3K setting (`vita:frame --config` too). `OG_RENDER_ONLY=tfrag,tie` (in
+`env.txt`) turns on only those kinds of bucket renderers, and `OG_VITA_DXT=0`
+uploads level textures as RGBA8. A run with `OG_SCREENSHOT_FRAMES` draws every
+frame at the screenshot's settings (960x544, no MSAA) and keeps its render FBO
+for the screenshot: a render FBO made for the screenshot frame and shown in it
+came out all black in about one Vita3K screenshot of ten.
+
+Vita3K on macOS has no memory mapping (MoltenVK), so it copies each draw's
+vertices, from the start of the stream to the draw's highest index, into a 64 MB
+ring per scene, and skips the scene's later draws once the ring is full (its
+log: `The vertex ring is full of work not submitted yet, skipping the draw`).
+With 16-bit batches spanning up to 65536 vertices, that dropped 170 draws a
+frame at Rolling Hills and the mountain pass (Klaww, shrubs, shadows, the
+ruins). `OG_VITA_BATCH_SPAN=<n>` splits draws into batches spanning at most n +
+1 vertices; `vita:data` sets 1023 in Vita3K's `emulator-env.txt`, and a Vita,
+which reads vertices where they are, keeps 65535 (500 batches a frame at Rolling
+Hills instead of 3000).
+
+The glow sprites' depth probes need depth textures, which the Vita doesn't have,
+and their draws ended up over the scene's far pixels (the lime green and orange
+skies). The Vita skips them and draws glows as if every probe passed, so glows
+show through walls (`OG_VITA_GLOW_PROBES=1` runs the probes).
 
 `vita:frame --place <point> --frame <n>` (`vita/scripts/vita-frame.py`) checks
 the game's picture against the desktop's at the same frame. Both run
@@ -828,16 +850,19 @@ mise run vita:mechanics flutflut --display
 cell pickup does and closes village3-button's first stage (the bird waits for
 both), steers Jak to the bird, presses circle as the game asks, and checks that
 he rides it (`target-flut-*`). What x and the stick do then is reported: x
-jumped in 1 of 5 runs (with the display), not checked. `klaww` (`ogre-start`,
-`ogreboss`) and `gol-and-maia` (`finalboss-fight`, `robotboss`) check that the
-boss runs in its arena for a minute while Jak stands there punching. The fights
-themselves wait for Jak: Klaww until he's within 150 m of its `far-pos` up the
-trail (read with `peek`; walking straight at it doesn't get him there), the
-robot until yellow eco hits it, so this covers their setup and waiting states
-only. The dark eco plant isn't spawned at jungleb's only continue point, the top
-of the tower. Each check fails on the game's errors as `vita:suite` does. Output
-in `out/vita/mechanics/<check>/`. `vita:replay-check` at the bosses' continue
-points compares their first minute with the desktop's frame by frame.
+jumped in 1 of 5 runs (with the display), not checked. `klaww` (`ogre-start`)
+waits out Klaww's intro, puts Jak on his side of the lava within 150 m of the
+boss (`poke` on his root's position; spots from 148 m down until he lands alive)
+and checks that Klaww starts stage 1 (boulders); it then marks the bridge
+assembled, which stage 2 waits for with Jak close. `gol-and-maia`
+(`finalboss-fight`) gives the robot's blue stage its last yellow eco hit the way
+`robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set) and checks
+that the stage ends in the dark eco bomb; the green stage would need Jak to
+escape the bomb on a launcher. The dark eco plant isn't spawned at jungleb's
+only continue point, the top of the tower. Each check fails on the game's errors
+as `vita:suite` does. Output in `out/vita/mechanics/<check>/`.
+`vita:replay-check` at the bosses' continue points compares their first minute
+with the desktop's frame by frame.
 
 ## Jak 2
 
