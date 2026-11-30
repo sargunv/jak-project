@@ -846,10 +846,13 @@ the save loaded 47 s from boot; the heap peaked at 200 of 217 MB (the intro's
 second Sandover load) and vitaGL's per-frame buffers held 13 MB at the
 renderer's start instead of 29 MB (5 MB in the next build, with the ocean's,
 Generic2's and the glow sprites' buffers deferred too). `--start training-start`
-reached Sandover 167 s from boot. In the clean run the heap peaked at 212 of 237
-MB and the phases' sound was -28 to -42 dBFS; 24 to 62
-`sp-launch-particles ... queue is full` messages per run from the game's
-particle code (not compared with the desktop yet).
+reached Sandover 167 s from boot. newlib's heap by level there (used of the
+arena, after each upload): title 86 of 87 MB, village1 112 of 128, village1 and
+misty 181 of 192, the intro's village1 200 of 217, beach 190 of 238, training
+176 of 242. In the clean run the heap peaked at 212 of 237 MB and the phases'
+sound was -28 to -42 dBFS; 24 to 62 `sp-launch-particles ... queue is full`
+messages per run from the game's particle code (not compared with the desktop
+yet).
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
