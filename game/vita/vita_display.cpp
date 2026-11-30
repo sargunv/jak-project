@@ -144,11 +144,12 @@ void log_gl_memory(const char* when) {
   og_vita_gl_memory(&static_buffers, &stream_buffers, &textures);
   og_vita_gl_buffer_places(&video, &heap, &pools);
   lg::info(
-      "[vita] memory ({}): heap used {} MB of {} MB; main memory free {} MB; vitaGL holds {} MB "
-      "static buffers, {} MB stream buffers ({} MB in video memory, {} MB in the heap, {} MB in "
-      "its pools), {} MB textures (first levels)",
-      when, (unsigned)(mi.uordblks / MB), (unsigned)(mi.arena / MB), free_main_memory() / MB,
-      static_buffers / MB, stream_buffers / MB, video / MB, heap / MB, pools / MB, textures / MB);
+      "[vita] memory ({}): heap used {} MB of {} MB (largest free block {} MB); main memory free "
+      "{} MB; vitaGL holds {} MB static buffers, {} MB stream buffers ({} MB in video memory, {} "
+      "MB in the heap, {} MB in its pools), {} MB textures (first levels)",
+      when, (unsigned)(mi.uordblks / MB), (unsigned)(mi.arena / MB), largest_free_block() / MB,
+      free_main_memory() / MB, static_buffers / MB, stream_buffers / MB, video / MB, heap / MB,
+      pools / MB, textures / MB);
 }
 
 }  // namespace vita
@@ -175,16 +176,7 @@ extern "C" void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) {
   }
   logged++;
   struct mallinfo mi = mallinfo();
-  // the largest block newlib's heap still has (its free memory can be in pieces)
-  // (through a volatile pointer: the compiler may drop a malloc whose block is only freed)
-  static void* (*volatile probe_malloc)(size_t) = malloc;
-  size_t largest = 0;
-  for (size_t step = 128 * 1024 * 1024; step >= 64 * 1024; step /= 2) {
-    if (void* p = probe_malloc(largest + step)) {
-      free(p);
-      largest += step;
-    }
-  }
+  size_t largest = vita::largest_free_block();
   lg::error(
       "[vita] vitaGL couldn't allocate {} KB {} ({}); heap used {} MB of {} MB (largest free "
       "block {} KB), main memory free {} MB",

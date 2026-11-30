@@ -96,13 +96,24 @@ void* __wrap_memalign(size_t align, size_t size) {
   note_big(size, __builtin_return_address(0), p);
   return p;
 }
+// A new that's about to throw std::bad_alloc is logged first: its size and its caller (as an offset
+// from vita::free_main_memory, for arm-vita-eabi-addr2line) and the largest block newlib's heap
+// has left. libstdc++'s new is malloc, so this tries malloc and lets the real new throw.
+static void* new_or_log(size_t size, const void* caller, void* (*real_new)(size_t)) {
+  note_big(size, caller, nullptr);
+  if (void* p = __real_malloc(size ? size : 1)) {
+    return p;
+  }
+  vita::console("[vita] new of %u KB failed, from free_main_memory%+d; largest free block %u KB",
+                (unsigned)(size >> 10), (int)((intptr_t)caller - (intptr_t)&vita::free_main_memory),
+                (unsigned)(vita::largest_free_block() >> 10));
+  return real_new(size);
+}
 void* __wrap__Znwj(size_t size) {
-  note_big(size, __builtin_return_address(0), nullptr);
-  return __real__Znwj(size);
+  return new_or_log(size, __builtin_return_address(0), __real__Znwj);
 }
 void* __wrap__Znaj(size_t size) {
-  note_big(size, __builtin_return_address(0), nullptr);
-  return __real__Znaj(size);
+  return new_or_log(size, __builtin_return_address(0), __real__Znaj);
 }
 }
 
@@ -329,6 +340,19 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   out.push_back(nullptr);
   out.pop_back();
   return out;
+}
+
+size_t largest_free_block() {
+  // (through a volatile pointer: the compiler may drop a malloc whose block is only freed)
+  static void* (*volatile probe_malloc)(size_t) = __real_malloc;
+  size_t largest = 0;
+  for (size_t step = 128 * 1024 * 1024; step >= 64 * 1024; step /= 2) {
+    if (void* p = probe_malloc(largest + step)) {
+      free(p);
+      largest += step;
+    }
+  }
+  return largest;
 }
 
 size_t free_main_memory() {

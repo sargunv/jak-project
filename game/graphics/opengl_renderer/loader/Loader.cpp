@@ -418,12 +418,16 @@ void Loader::loader_thread() {
         }
       }
 
+#ifndef __vita__
+      // (the Vita unpacks shrub trees a piece at a time as it uploads them: strip's would be 30 MB
+      // in one block, which newlib's heap doesn't have once a few levels have come and gone)
       {
         auto p = scoped_prof("shrub-unpack");
         for (auto& shrub_tree : result->shrub_trees) {
           shrub_tree.unpack();
         }
       }
+#endif
 
       fmt::print(
           "------------> Load from file: {:.3f}s, import {:.3f}s, decomp {:.3f}s unpack {:.3f}s\n",

@@ -100,23 +100,31 @@ come after Jak 1; Jak 2's work has started (its own section below).
   -42 dBFS, 18.8 m walked with the Vita's left stick, no OpenGL errors). Big
   levels' shrub trees go to the GPU in 4 MB pieces, so strip and atoll load
   whole; the sweep of every suite place with the display is in the measurements.
+  `vita:suite --game jak2` starts play at the 53 suite places in one Vita3K run:
+  53 of 53 without the display. With it, newlib's heap runs out after a dozen
+  level loads (50 or 51 of 53 pass; see Next).
 
 ## Next
 
 Jak 2:
 
-1. Memory for Jak 2's big levels. Shrub trees are cut into 4 MB pieces on the
-   Vita; tie and tfrag trees are still one buffer each (atoll's tie LOD 0 is 34
-   MB of vertices and indices). A tree vitaGL has no memory for is now skipped
-   (logged as "no memory in one piece"), not drawn from address 0. Cutting tie
-   the same way needs its culling (vis groups) and wind draws split by piece.
-   Then Jak 2's other renderers (hfrag's 32-bit vertex index), and
+1. Memory over a long run of Jak 2 with the display.
+   `vita:suite --game jak2 --display` (every place in one Vita3K run) loses the
+   runtime 2 or 3 times in 53 places: newlib's heap is at 150 to 180 MB of its
+   216 while a level loads next to two others, and a 2 to 4 MB vector fails (the
+   shrub index list, `index_lowering::to_triangles`, `vitagl_compat`'s CPU copy
+   of an index buffer). The big blocks are gone (trees are unpacked 1 MB at a
+   time); what's left is the baseline: 96 MB of the heap is used once the
+   renderer is created, before any level. Find what holds it
+   (`OG_VITA_BIG_ALLOCS`), and whether the heap and vitaGL's 72 MB pool can be
+   rebalanced. Tie and tfrag trees are still one GPU buffer each (atoll's tie
+   LOD 0 is 34 MB); a tree vitaGL has no memory for is skipped ("no memory in
+   one piece"). Then Jak 2's other renderers (hfrag's 32-bit vertex index), and
    `vita-replay`-style captures of each.
 2. `demo-start` (left out of the desktop suite): the jump leaves ctywide's
    `traffic-manager` running after its level is gone, in freed memory. A jump
    that kills it, or a demo-start reached the game's own way.
-3. A Jak 2 `vita:suite` over the command channel (it works for Jak 2 now),
-   `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
+3. `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
    no-FMA build needs Jak 2's deterministic fixes) and a `vita:play` from New
    Game into Haven City; mechanics and progress (`GOAL2C_PROGRESS` is Jak 1's:
    Jak 2's tasks are `game-task-node`s).
@@ -611,7 +619,11 @@ Phase 0 spikes:
   - [x] Jak 2 in every level with the display (52 continue points reach their
         level in Vita3K with sound; 4 places' walk check and 1 quiet place
         unexplained).
-  - [ ] Jak 2 from New Game, with saves, and a Jak 2 `vita:suite`.
+  - [x] A Jak 2 `vita:suite` (`--game jak2`): 53 of 53 places in one Vita3K run
+        without the display.
+  - [ ] Jak 2 with the display over many levels in one run (50 of 53 in one run;
+        the heap runs out).
+  - [ ] Jak 2 from New Game, with saves.
 
 ## Measurements
 
@@ -1098,6 +1110,13 @@ build 4477.
 | The 5 that don't                                     | didn't move: game-start, prison-start (the prison), tombboss-start, palent-start; village1-start -66 dBFS (quiet place?); neither checked further  |
 | strip-start, atoll-start with shrubs in 4 MB pieces  | load whole; strip walked 17.4 m (11.7 in the sweep), heap 131 of 192 MB at strip                                                                   |
 | Jak 1 after session 3                                | desktop 35 of 35, 320 s; `vita:suite` 74 of 74, 983 s; `vita:play` OK in 541 s to the save, 0 GL errors                                            |
+| Session 4, the done checks on 174325c8e              | Jak 2 desktop 57 of 57 (253087 frames, 571 s); Haven City boot OK (-42.6 dBFS, 18.8 m, 0 GL errors); Jak 1 desktop 35 of 35 (395 s)                |
+| `vita:suite --game jak2`, no display                 | 53 of 53 in 723 s, one Vita3K run                                                                                                                  |
+| `vita:suite --game jak2 --display`, before           | 47 of 53, 7 runtime deaths (`std::bad_alloc`): heap 120-150 MB used of 216, largest free block 9-27 MB; strip's 30 MB shrub vector failed          |
+| The same, trees unpacked 1 MB at a time              | 51 of 53 (3 Vita3K runs), then 50 of 53 (4) on the final tree: 2-4 MB vectors fail with the heap at 150-180 MB                                     |
+| Haven City boot on the final Jak 2 VPK               | OK: -43.0 dBFS, 10.2 m walked (machine loaded: two other Vita3K runs), 0 GL errors                                                                 |
+| Jak 1 on the final VPK (the loader changes run too)  | `vita:play` OK, 0 GL errors, every phase audible; `vita:suite` 74 of 74, 987 s                                                                     |
+| Desktop suites on the final tree (133aadeaf)         | Jak 2 57 of 57 (251135 frames, 621 s); Jak 1 35 of 35 (162023 frames, 378 s)                                                                       |
 
 ### goal2c in mixed mode (desktop, arm64)
 
