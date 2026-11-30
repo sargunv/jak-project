@@ -19,14 +19,14 @@ training dummies; from decompiler_out/jak1/entities/<level>-actors.json). Waypoi
     uv run --with numpy python vita/scripts/level-nav.py grid <collide.obj> <grid.npz> [--no-walls]
     uv run --with numpy python vita/scripts/level-nav.py path <grid.npz> x y z x y z [--actors JSON]
     uv run --with numpy python vita/scripts/level-nav.py training <collide-TRA.obj> [--out JSON]
-        [--cliff]
+        [--no-cliff]
 
 `training` writes training-route.json, the route training_course.py plays: the cell on the path,
-the seven scout flies, the blue eco vent and the precursor door's cell, then the warp gate's
-switch. The door's way is set by hand (DOOR_IN and the others: the mesh lacks the vent's bridge)
-and planned only from the last crate to its start and from the meadow to the switch. --cliff adds
-the cliff, which doesn't play through yet (the ROADMAP's Next); the climb uses a grid without
-walls, the ledges being too narrow for the walls' cells.
+the seven scout flies, the blue eco vent and the precursor door's cell, the cliff's cell, then the
+warp gate's switch. The ways to the door and up the cliff are set by hand (DOOR_IN, CLIFF_IN and
+the others: the mesh lacks the vent's bridge, and the cliff's ledges are too narrow for its grid)
+and planned only from the last crate to the door's way and from the foot of the cliff to the
+switch. --no-cliff leaves the cliff out and walks back from the door to the switch (DOOR_OUT).
 """
 
 import heapq
@@ -471,23 +471,71 @@ DOOR_OUT = [
     [-1181.4, 15.0, 902.4, "walk"],
     [-1183.5, 15.1, 906.1, "walk"],
 ]
+# The cliff's way, set by hand from where Jak stood in Vita3K, mostly a player's route
+# (vita/scripts/replays/jak-vita-route.txt's positions): from the door's cell down into the pond
+# (the player jumped onto its floating pontoons, which Jak missed in 1 jump of 3), out onto the
+# shore, up pillars to the ledge at 28 m and its ramp, over thorns onto a box, a duck jump (a
+# crouch and x: up to 7 m, the double jump makes 6) from the step at 45 m to the ledge at 52 m,
+# then two running jumps over gaps to the cell. Kinds as DOOR_IN's, and: "out" swims to that
+# point and jumps out toward the next one (only if Jak is in the water); "high" is the duck jump;
+# "leap" runs at it and jumps within `from` meters (a double jump); a "jump" with "double" tries
+# double jumps first; "r" is how close a "walk" gets before it turns to the next one (1.6 m).
+CLIFF_IN = [
+    [-1245.6, 24.0, 904.5, "walk"],
+    [-1249.0, 14.0, 912.0, "drop"],
+    [-1259.0, 14.0, 919.5, "out"],
+    [-1273.5, 17.3, 923.5, "walk"],
+    [-1271.0, 22.1, 927.0, "jump"],
+    [-1265.5, 24.9, 931.0, "jump"],
+    [-1268.5, 27.9, 936.5, "jump", {"double": True}],
+    [-1272.0, 28.3, 937.5, "walk"],
+    [-1276.0, 29.3, 934.0, "walk"],
+    [-1279.5, 30.6, 932.2, "walk"],
+    [-1283.3, 32.4, 927.8, "walk"],
+    [-1290.6, 33.4, 925.3, "walk"],
+    [-1294.6, 33.0, 925.7, "walk"],
+    [-1301.3, 35.9, 925.4, "jump"],
+    [-1309.1, 36.2, 931.1, "walk"],
+    [-1311.1, 38.8, 940.4, "walk"],
+    [-1315.3, 40.5, 948.5, "walk"],
+    # over the thorns on the ledge at 40 m (x -1324.3..-1311, z 951.4..957.7: they throw Jak up
+    # and hurt him; a vita:play run died there) onto the box at 42.9 m, then to the step at 45 m
+    [-1316.8, 40.4, 947.0, "walk", {"r": 0.8}],
+    [-1317.0, 42.9, 959.0, "leap", {"from": 6.5}],
+    [-1323.8, 44.9, 960.6, "jump"],
+    [-1324.0, 52.3, 964.5, "high"],
+    [-1321.3, 52.3, 966.0, "walk"],
+    [-1320.0, 51.2, 980.7, "leap", {"from": 8.5}],
+    [-1320.5, 51.2, 980.5, "walk"],
+    [-1310.2, 52.7, 985.1, "leap", {"from": 6.0}],
+    [-1306.4, 52.4, 988.7, "walk"],
+]
+# from the cliff's cell down on the blue eco platform (the fall from the top hurts or kills Jak):
+# blue eco from the cluster next to it, then "ride" waits for the platform at the top, steps on
+# and rides it down to the beach
+CLIFF_DOWN = [
+    [-1303.6, 52.3, 990.5, "walk"],
+    [-1300.0, 52.3, 996.0, "walk"],
+    [-1298.9, 52.3, 997.1, "walk"],
+    [-1299.0, 52.3, 1009.0, "ride", {"on": "plat-eco-62", "to": 14.5}],
+    [-1308.4, 7.0, 1048.8, "drop"],
+]
 # (kind, target, grid, hand-set waypoints, plan from the last of them to the target)
 DOOR = [
     ("vent", "ecovent-245", "walls", DOOR_IN, False),
     ("cell", "fuel-cell-53", "walls", DOOR_CELL, False),
-    ("walk", "the switch", "walls", DOOR_OUT, True),
 ]
-# the cliff, planned over the mesh; it doesn't play through yet (the ROADMAP's Next)
 CLIFF = [
-    ("cell", "fuel-cell-54", "open", None, True),
-    ("walk", "the switch", "open", None, True),
+    ("cell", "fuel-cell-54", "walls", CLIFF_IN, False),
+    ("walk", "the switch", "walls", CLIFF_DOWN, True),
 ]
+# without the cliff: from the door's cell back the way Jak came
+NO_CLIFF = [("walk", "the switch", "walls", DOOR_OUT, True)]
 
 
-def training(obj: str, out: pathlib.Path, cliff: bool = False) -> None:
+def training(obj: str, out: pathlib.Path, cliff: bool = True) -> None:
     """Geyser Rock's course: the cell on the path, the seven scout fly crates, the blue eco vent,
-    the precursor door's cell, then the warp gate's switch; with cliff, the cliff's cell before the
-    switch."""
+    the precursor door's cell, the cliff's cell (unless not cliff), then the warp gate's switch."""
     actors = ROOT / "decompiler_out/jak1/entities/training-actors.json"
     walls = build(obj)
     open_ = build(obj, no_walls=True)
@@ -514,9 +562,7 @@ def training(obj: str, out: pathlib.Path, cliff: bool = False) -> None:
     ]
     stops = [("cell", "fuel-cell-55", "walls", None, True)]
     stops += [("crate", c, "walls", None, True) for c in crates]
-    # The cliff isn't in the route unless asked for: its first ledge on the beach stopped Jak in
-    # Vita3K where the mesh shows a way
-    stops += DOOR[:2] + (CLIFF if cliff else DOOR[2:])
+    stops += DOOR + (CLIFF if cliff else NO_CLIFF)
     legs = []
     prev = start
     for kind, what, g, hand, plan_after in stops:
@@ -541,7 +587,7 @@ def training(obj: str, out: pathlib.Path, cliff: bool = False) -> None:
                 "kind": kind,
                 "target": what,
                 "goal": [round(v, 2) for v in goal],
-                "wps": [[round(w[0], 1), round(w[1], 1), round(w[2], 1), w[3]] for w in wps],
+                "wps": [[round(w[0], 1), round(w[1], 1), round(w[2], 1), *w[3:]] for w in wps],
             }
         )
         prev = wps[-1][:3]
@@ -569,7 +615,7 @@ def main() -> None:
             if "--out" in args
             else (ROOT / "vita/scripts/training-route.json")
         )
-        training(args[1], out, cliff="--cliff" in args)
+        training(args[1], out, cliff="--no-cliff" not in args)
     else:
         sys.exit(__doc__)
 
