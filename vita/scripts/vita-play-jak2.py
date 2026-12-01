@@ -57,8 +57,16 @@ class Play(play1.Play):
         m = re.search(r"title-control state \S+ (?:symbol )?(\S+)", self.cmd("where title-control"))
         return m.group(1) if m else "-"
 
-    def menu_open(self) -> bool:
-        return not self.cmd("get *progress-process*").endswith("#f")
+    def menu_open(self, timeout: float = 20) -> bool:
+        """Is the pause/title menu (*progress-process*) up, within timeout seconds?"""
+        end = time.monotonic() + timeout
+        while self.s.alive():
+            if not self.cmd("get *progress-process*").endswith("#f"):
+                return True
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.5)
+        return False
 
     def menu_ready(self, timeout: float = 60) -> bool:
         """Waits until the pause/title menu (the progress process) has slid in and takes input
@@ -243,7 +251,7 @@ def play(p: Play, args):
         lev, state = p.level()
         if not seen or seen[-1] != lev:
             seen.append(lev)
-        if lev == "prison" and p.menu_open():
+        if lev == "prison" and p.menu_open(0):
             # "When the following icon appears, your progress is being saved": Continue
             if not notice:
                 p.shot("save-notice")
