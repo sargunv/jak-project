@@ -727,10 +727,10 @@ JAK2_SUITE_DEBUG = ["ctysluma-start", "sewer-start", "castle-start"]
 
 # Jak 3 (--game jak3): a jump to every -start continue point in goal_src/jak3/engine/level/
 # level-info.gc but the developers' test levels, the desert's connectors between its parts
-# (desert-ab-start...) and the -pre-start/-test-start variants; the opening without input; and
-# places booted with -debug. The reference runs the native kernel too (--native-reference): Jak 3's
-# kernel is Jak 2's, checked there, and goalc's and the native one leave different stack garbage
-# that Jak 3's code reads.
+# (desert-ab-start...), the -pre-start/-test-start variants and bikearena (not on the disc); the
+# opening without input; and places booted with -debug. The reference runs the native kernel too
+# (--native-reference): Jak 3's kernel is Jak 2's, checked there, and goalc's and the native one
+# leave different stack garbage that Jak 3's code reads.
 JAK3_SUITE_PLACES = [
     "title-start",
     "vinroom-start",
@@ -822,7 +822,6 @@ JAK3_SUITE_PLACES = [
     "factoryd-start",
     "precura-start",
     "precurd-start",
-    "bikearena-start",
 ]
 JAK3_SUITE_STILL = ["intro-start"]
 JAK3_SUITE_DEBUG = ["wasall-start", "ctysluma-start", "templea-start"]

@@ -220,17 +220,28 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
         where = f"{m.group(1) or m.group(3)} {m.group(2) or ''}".strip() if m else (r or "-")
         player_level = m.group(1) if m else None
         # at least 3 s after the start: a place in the level that's already active is a new start
-        if status == "active" and time.monotonic() - t0 > 3 and player_level in loads | {None}:
+        # (Jak 3 loads some levels under another name: wasall-start wants desert-game, and the
+        # player is in desert)
+        in_loads = player_level in loads | {None} or any(
+            name.startswith(f"{player_level}-") for name in loads
+        )
+        if status == "active" and time.monotonic() - t0 > 3 and in_loads:
             active_at = time.monotonic() - t0
             break
         if GAME == "jak3" and status.rstrip().endswith("#f") and time.monotonic() - t0 > 3:
             # Jak 3's level-status? answers for a level and the city levels it borrows (ctyinda,
             # the rail levels...): #f while one of those isn't loaded, though the level itself is
             # in. Then the level is in *level* (level-get, method 9) and the game entered it.
+            # A place's level that isn't physical (desrally: the race is in the desert) is never
+            # in: then the player is in one of the levels the place wants.
             r = v.command(f"method *level* 9 '{level}")
             entered = f"GAMEPLAY: enter {level}" in v.game_log()[game0:]
             if r and r.startswith("ok") and not r.rstrip().endswith("#f") and entered:
                 status = "in *level*, entered"
+                active_at = time.monotonic() - t0
+                break
+            if player_level and player_level != level and in_loads:
+                status = f"not physical, player in {player_level}"
                 active_at = time.monotonic() - t0
                 break
     if active_at is None:

@@ -14,7 +14,9 @@ desktop's ([the display](#the-display)). The renderer's replay app draws frames
 captured on the desktop ([the renderer](#the-renderer)). Also here: the
 toolchain, the emulator set up for unattended runs, the desktop reference on
 macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
-mode, and the phase 0 spikes and bench, run in Vita3K.
+mode, and the phase 0 spikes and bench, run in Vita3K. Jak 2 plays in Haven City
+([Jak 2](#jak-2)), and Jak 3 in the desert by Spargus and at its continue points
+([Jak 3](#jak-3)), in Vita3K with the display, sound and the Vita's controls.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -54,7 +56,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-perf.py`                                     | Runs runtime builds through the same deterministic play and compares their `[perf]` lines            |
 | `vita/scripts/vita-data.py`                                     | The Vita data bundle, onto Vita3K's memory card or into a folder                                     |
 | `vita/scripts/vita-boot.py`                                     | Boots the Vita runtime in Vita3K and checks it reaches a level                                       |
-| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point (Jak 2: its suite's) in one Vita3K run, checks each level        |
+| `vita/scripts/vita-suite.py`                                    | Starts play at every continue point (Jak 2, 3: their suites') in one Vita3K run, checks each level   |
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
@@ -1221,6 +1223,78 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   for Jak 2 also waits until no level is loading (`level-get-with-status`): Jak
   2 links a DGO's code before it sets `loading-level`, which `start`'s busy
   check reads.
+
+## Jak 3
+
+```sh
+mise run desktop:extract jak3 ~/Games/jak3.iso   # iso_data/jak3, out/jak3
+python3 vita/scripts/goal2c-mixed.py --game jak3 --objs kernel engine levels pc --steps translate lib
+python3 vita/scripts/goal2c-mixed.py --game jak3 --steps check --jump wasall-start
+mise run vita:runtime --game jak3                 # out/build/Release-vita-jak3/game/opengoal.vpk
+export OG_VITA3K_STATE=$VITA3K_HOME/home-jak3     # a Vita3K state of its own (a clone of home-runtime)
+mise run vita:data --game jak3                    # out/jak3's bundle, 5.3 GB
+mise run vita:boot --game jak3 --place wasall-start --audio --walk   # the desert by Spargus
+mise run vita:suite --game jak3                   # every suite place in one Vita3K run
+```
+
+Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
+
+- goal2c: Jak 3's code objects are version 5 in `all_objs.json` (Jak 1 and 2's
+  are 3), and it lists sources it doesn't build (`dir-tpages`, `volcanox`). All
+  1033 objects translate (22572 functions, plus the kernel's 8 asm functions).
+  Nine more objects are translated during `(mi)` (`matrix-h`, `matrix`,
+  `matrix-compose`, `quaternion`, `art-h`, `collide-cache-h`,
+  `sparticle-launcher-h`, `nav-mesh-h`, `spatial-hash-h`): later files change
+  what their macros expand to. For the Vita, `vita-goal2c.py --game jak3` writes
+  the LLVM IR of 1034 objects.
+- Mixed mode: Jak 3's process has `prev-state` before `next-state`, its
+  `*dram-stack*` is 64 kB with processes on its top 32 kB, and its fake
+  scratchpad is 128 kB with the stack at its end (a temporary thread's
+  `cpu-thread` 32 kB below it); `get-continue-by-name` is method 19. Symbols,
+  types and the rest of the kernel are Jak 2's. `pc-draw-bones` zeroes its blend
+  shape weights, as Jak 1's and 2's do.
+- Deterministic runs: Jak 3's overlord queues a sound bank load, or an animation
+  chunk (STR), behind a DGO load that waits for the EE to link its last object,
+  so `RpcBusy` can't wait for every RPC to finish. It waits until every RPC the
+  EE made is done, or the IOP has stood still for 20 ms waiting for the EE
+  (`g_iop_stuck_token` in `game/overlord/jak3/iso.cpp`); then the answer is the
+  same in every run. VAG streams and music are off there: their buffers fill and
+  empty in real time, and a queued dialogue stream held the pages an animation
+  chunk waited for. C++ functions and mips2c functions that GOAL calls leave
+  host pointers on the GOAL stack, which Jak 3 code reads: a wrapper zeroes what
+  they leave on the shared stacks, mips2c stacks start zeroed, and threads that
+  start get their dead stack zeroed (`GOAL2C_SCRUB_STACK`).
+  `GOAL2C_SCRUB_BYTE=<n>` fills with another byte, to find code that reads dead
+  stack. The reference run uses the native kernel too (`--native-reference`, on
+  for Jak 3): goalc's kernel and the native one leave different stack garbage
+  that Jak 3's code reads.
+- The suite (`JAK3_SUITE_PLACES`): every `-start` continue point of
+  `level-info.gc` but the test levels, the desert's connectors and the `-pre-`
+  and `-test-` variants, and bikearena, which isn't on the disc (90), the
+  opening without input, and three places with `-debug`. It doesn't pass yet:
+  two runs of goalc's code now match, but goal2c's code and goalc's still differ
+  in particle sprites within a second of most jumps, and in some places' game
+  state later: 24 of 95 checks passed, and 52 of the failures had the game state
+  equal in every frame (ROADMAP Next).
+- The Vita runtime: preset `Release-vita-jak3` (`OGVT00030`, "OpenGOAL Jak 3"),
+  `args-jak3.txt` and `log/jak3.log`, Jak 2's heap and vitaGL pool sizes. Jak
+  3's renderer made 8 DirectRenderers with batches of 0x8000 triangles (6 MB
+  each, as much again in vitaGL); on the Vita they're as small as Jak 2's. hfrag
+  (the desert's height fields) frees its vertices once they're uploaded (16 MB
+  in the desert), and its 32-bit vertex index goes up as a float, which
+  `hfrag.vert`'s VITA path splits with float math: the Vita has neither 32-bit
+  integer attributes nor integer division in shaders, and the vertex program
+  that failed to compile crashed the first hfrag draw.
+- `vita:suite --game jak3` starts play at the desktop suite's places: Jak 3's
+  `level-status?` (level-group method 26, with `'ignore-borrow`) answers `#f`
+  for a level whose borrowed city levels aren't all in, so the suite also
+  accepts a level that `level-get` finds and the game entered, a level that
+  isn't physical (desrally) with the player in one the place wants, and a player
+  in a level loaded under another name (desert for desert-game).
+- Without the display the runtime runs Jak 3 at 60 frames a second
+  (`--headless-fps 60` in `args-jak3.txt`, written by `vita-suite.py` and
+  `vita-boot.py --no-display`): its overlord streams music in real time, and at
+  300 frames a second ctygenb-start's levels never finished loading.
 
 ## Develop
 
