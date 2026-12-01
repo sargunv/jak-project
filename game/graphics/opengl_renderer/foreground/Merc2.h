@@ -247,6 +247,26 @@ class Merc2 {
   u32 m_next_free_level_bucket = 0;
   u32 m_next_free_bone_vector = 0;
   size_t m_opengl_buffer_alignment = 0;
+#ifdef __vita__
+  // vitaGL makes a new copy of a buffer for each glBufferSubData while the GPU may still read it
+  // (it was drawn in the last 4 frames): the bones' 512 KB, each flush, in newlib's heap, which
+  // that churn broke into pieces until a long session ran out of memory. Instead a ring of bone
+  // buffers, one per frame the GPU may still be reading; each frame's flushes write theirs one
+  // after another into its buffer, mapped (no copy).
+  static constexpr int VITA_BONE_BUFFERS = 6;
+  GLuint m_vita_bones[VITA_BONE_BUFFERS] = {};
+  int m_vita_bone_ring = 0;          // the buffer of this frame
+  u64 m_vita_bone_frame = ~0ull;     // the frame it's for
+  u32 m_vita_bone_used = 0;          // bone vectors written into it this frame
+  u32 m_vita_bone_base = 0;          // where this flush's bones start in it
+  GLuint m_vita_bone_bound = 0;      // and that buffer
+  GLuint vita_upload_bones(u64 frame);
+  u32 vita_bone_base() const { return m_vita_bone_base; }
+  GLuint bones_for_draws() const { return m_vita_bone_bound; }
+#else
+  u32 vita_bone_base() const { return 0; }
+  GLuint bones_for_draws() const { return m_bones_buffer; }
+#endif
 
   void flush_draw_buckets(SharedRenderState* render_state,
                           ScopedProfilerNode& prof,
