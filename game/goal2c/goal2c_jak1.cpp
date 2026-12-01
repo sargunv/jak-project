@@ -2409,6 +2409,14 @@ struct StateHasher {
       word(*Ptr<u32>(addr + 4 * i).c());
     }
   }
+  //! Floats (positions, rotations, velocities): never a function, so not unmapped. A float's bits
+  //! can equal a C entry's address (gungame-start: a barge's quaternion x, 5.4e-36, read as
+  //! #x4e4ecd4 and hashed as the goalc function it replaced).
+  void floats(u32 addr, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+      node.push_back(*Ptr<u32>(addr + 4 * i).c());
+    }
+  }
   //! Ends a node: mixes its words into the hash, returns the node's own hash.
   u64 end(u32 tag, u32 addr) {
     u64 own = 0xcbf29ce484222325ULL;
@@ -2515,9 +2523,9 @@ void state_fingerprint() {
       if (valid_obj(r)) {
         // trs: trans, quat, scale at +12; trsqv: transv, rotv, scalev, dir-targ at +60
         u32 rtype = *Ptr<u32>(r - 4).c();
-        st.words(r + 12, 12);
+        st.floats(r + 12, 12);
         if (trsqv_type && type_is(rtype, trsqv_type)) {
-          st.words(r + 60, 16);
+          st.floats(r + 60, 16);
         }
       }
       u32 skel = *Ptr<u32>(p + L->pd_skel).c();
