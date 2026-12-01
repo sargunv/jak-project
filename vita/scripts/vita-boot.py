@@ -135,7 +135,9 @@ def main() -> int:
     wav.unlink(missing_ok=True)
     if args.no_display:
         dump = " --audio-dump " + AUDIO if args.audio else ""
-        args_file.write_text("+ --no-display" + dump + "\n")
+        # Jak 3 at 60 frames a second, as vita-suite.py
+        paced = " --headless-fps 60" if game == "jak3" else ""
+        args_file.write_text("+ --no-display" + paced + dump + "\n")
     elif args.audio:
         args_file.write_text("+ --audio-dump " + AUDIO + "\n")
     elif args_file.exists() and (

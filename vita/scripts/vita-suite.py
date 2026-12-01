@@ -234,6 +234,16 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
             if f is not None and f - f0 >= 60:
                 active_at = time.monotonic() - t0
                 break
+        if GAME == "jak3" and status.rstrip().endswith("#f") and time.monotonic() - t0 > 3:
+            # Jak 3's level-status? answers for a level and the city levels it borrows (ctyinda,
+            # the rail levels...): #f while one of those isn't loaded, though the level itself is
+            # in. Then the level is in *level* (level-get, method 9) and the game entered it.
+            r = v.command(f"method *level* 9 '{level}")
+            entered = f"GAMEPLAY: enter {level}" in v.game_log()[game0:]
+            if r and r.startswith("ok") and not r.rstrip().endswith("#f") and entered:
+                status = "in *level*, entered"
+                active_at = time.monotonic() - t0
+                break
     if active_at is None:
         return False, f"level {level} {status}, player {where} after {args.timeout:.0f} s"
     # --settle seconds of game time, within a real-time limit (with the display, 60 frames a
@@ -297,8 +307,11 @@ def main() -> int:
         if missing:
             sys.exit(f"error: not continue points: {' '.join(missing)}")
         todo = [known[p] for p in args.places]
-    # args.txt: the default command line, without the display unless --display
-    (data / args_name).write_text("+\n" if args.display else "+ --no-display\n")
+    # args.txt: the default command line, without the display unless --display. Jak 3 without the
+    # display runs at 60 frames a second, not as fast as it can: its overlord streams the music
+    # in real time, and at 300 frames a second ctygenb-start's levels never finished loading
+    paced = " --headless-fps 60" if GAME == "jak3" else ""
+    (data / args_name).write_text("+\n" if args.display else f"+ --no-display{paced}\n")
     OUT.mkdir(parents=True, exist_ok=True)
     vpk = pathlib.Path(args.vpk).resolve()
     start = time.monotonic()
