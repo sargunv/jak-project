@@ -512,7 +512,11 @@ What goal2c can't translate, the runtime has natively:
 
 - The kernel's 8 asm functions: `thread-resume` and `thread-suspend` (a
   suspended process's stack is copied to a buffer outside GOAL memory and back
-  to the same address, as in desktop mixed mode's native suspend),
+  to the same address, as in desktop mixed mode's native suspend; a copy is
+  freed when its thread resumes, and the copies of threads killed while
+  suspended are collected when the list of copies has doubled: those no thread
+  in `*active-pool*`'s tree names any more, since only those threads run and
+  GOAL moves processes in memory; `boot.log`'s heartbeat counts them),
   `reset-and-call`, `return-from-thread(-dead)`, `catch-frame`'s `new` (its
   context saved inside the frame, in GOAL's register area), `throw-dispatch` and
   `set-to-run-bootstrap`, on `game/vita/asm_funcs_armv7.S` (`vk_save` and
@@ -537,9 +541,9 @@ processes on `*dram-stack*`. C++ calls into GOAL move to the kernel stack.
 
 Memory: the app runs in extended mode (`ATTRIBUTE2=12`, 365 MB in Vita3K). GOAL
 memory is a 64 MB block of its own (the desktop's is 128 MB; retail Jak 1 uses
-under 63, and there's no room for `-debug`'s debug heap). newlib's heap is 224
+under 63, and there's no room for `-debug`'s debug heap). newlib's heap is 184
 MB, the level heap 56 (`game/vita/vita_platform.h`) and vitaGL's main memory
-pool 8, which leaves 13 MB. The level heap holds what the renderer's loader
+pool 48, which leaves 13 MB. The level heap holds what the renderer's loader
 thread allocates while it reads a level (the link wraps newlib's `_malloc_r`,
 `_free_r`, `_realloc_r`, `_calloc_r` and `_memalign_r`; the loader thread is
 told apart by its TLS register), so levels coming and going don't leave holes in
@@ -547,8 +551,11 @@ newlib's heap for small long-lived blocks to land in; when it's full the loader
 falls back to newlib's heap, and boot.log's heartbeat says how full it is.
 vitaGL also has a 96 MB pool in video memory. What doesn't fit there (most
 levels' vertex buffers once textures, render targets and the per-frame buffers
-are in) goes to newlib's heap, in one piece per buffer: village3's biggest tie
-tree is 18.2 MB. The new game's intro is the most a run holds: village1 next to
+are in) goes to its main memory pool, and past that to newlib's heap, in one
+piece per buffer: the trees go up in pieces of at most 4 MB (Klaww's tie tree is
+24 MB). In newlib's heap those buffers came and went among small long-lived
+blocks until a long run had no free piece of 1 MB; in the pool only GPU data
+shares the space. The new game's intro is the most a run holds: village1 next to
 misty, then beach, then training, each loaded while the other is up. To fit, on
 the Vita the loader decompresses a level's file as it reads it
 (`Serializer::Source`), drops collision meshes (only the collision debug view
@@ -1108,9 +1115,14 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   keeps a vertex array per piece and an index list made once at load (each
   draw's strips sorted by piece, with the piece's own indices; shrubs have no
   culling). Their CPU vertices are dropped once uploaded. Tie and tfrag trees
-  are still one buffer each. When vitaGL has no memory for a buffer anyway, the
-  loader sees it (`og_vitagl_failed_allocations`, counted by
-  `vita/patches/vitagl-alloc-failures.patch`'s hook), deletes the buffer and
+  are cut the same way (Klaww's tie tree is 24 MB, maincave's tfrag tree 8.6
+  MB), but they keep their culling: each draw becomes one draw per piece it
+  uses, with its visibility groups split the same way (`split_tie_tree`,
+  `split_tfrag_tree` in `LoaderStages.cpp`; tie's wind draws too), so the index
+  list made each frame from what's in view is unchanged, and Tie3 and TFragment
+  bind the piece's vertex array before each draw. When vitaGL has no memory for
+  a buffer anyway, the loader sees it (`og_vitagl_failed_allocations`, counted
+  by `vita/patches/vitagl-alloc-failures.patch`'s hook), deletes the buffer and
   keeps 0 as its name, and Tie3, Shrub and TFragment skip that tree or piece:
   the level plays without it instead of the GPU reading address 0. On the Vita
   the renderers draw from index lists made on the CPU (no multi-draw), so the
