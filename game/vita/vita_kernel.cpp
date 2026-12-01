@@ -355,6 +355,9 @@ u64 k_thread_resume(u64 thread_) {
                    0,
                    0};
     u32 func = (u32)f64(thread, kThreadRreg);
+    // a thread's first run scrubs too, from its stack's top, as the desktop's start does
+    // (g2c_resume_restore with sp at the top): its frames go where other code's frames were
+    scrub_stack(f32(thread, kThreadStackTop), f32(thread, kThreadStackTop));
     vk_run_on_stack(host(f32(thread, kThreadStackTop)), native_of(func),
                     (void*)&k_return_from_thread_dead, args);
   }
