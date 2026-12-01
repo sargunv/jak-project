@@ -14,9 +14,12 @@ the game's own functions (`call`, `method`), as vita-play.py does:
   circle (the game's "press circle to use"), and checks he rides it (target-flut-*); it reports
   what x and the stick do then.
 - klaww (ogre-start): the fight starts when Jak is within 150 m of Klaww (ogreboss-wait-for-player)
-  at the end of a platforming trail, so Jak is put on the ledge in front of the boss (`poke` on his
-  root's position). The check passes when Klaww starts stage 1 (boulders); then the bridge is
-  marked assembled, which stage 2 waits for along with Jak, and what follows is reported.
+  at the end of a platforming trail, so Jak is put on the middle of the three isles in the lava in
+  front of the boss (`poke` on his root's position). Then the first round by pad: blue eco from the
+  boulder that ends each barrage (hopping isles), which assembles the bridge, a jump onto it, a run
+  to the ledge past it, and yellow eco shots at Klaww until he takes the round's six hits. The
+  check passes then (ogreboss-stage3-hit); the boulder that rolls down the bridge after it has
+  killed Jak on the ledge in every run so far, so the second and third rounds aren't played.
 - dark-eco-plant (jungle-tower): the plant sits in a room under the tower that takes blue eco and
   a launcher to reach, so Jak is put there. It lunges at him (a bite eats him: he's made
   invulnerable and his health kept full), spawns aphids, and lowers its head once they're dead.
@@ -71,12 +74,7 @@ BOSSES = {
     "dark-eco-plant": ("jungle-tower", "plant-boss"),
     "gol-and-maia": ("finalboss-fight", "robotboss"),
 }
-# fields (all-types.gc's :offset-assert): Klaww's far-pos, near-pos, z-plane and bridge-assembled,
-# the robot's took-hit, Jak's root and a root's trans
-KLAWW_FAR_POS = 272
-KLAWW_NEAR_POS = 288
-KLAWW_Z_PLANE = 256
-KLAWW_BRIDGE_ASSEMBLED = 428
+# fields (all-types.gc's :offset-assert): the robot's hits-to-go, Jak's root and a root's trans
 ROBOT_HITS_TO_GO = 296  # took-hit follows it, at 300
 # the plant's health and aphid-count, Jak's fact (fact-info-target health) and state-flags
 # (invulnerable: bit 4)
@@ -185,55 +183,142 @@ def teleport(p, x: float, y: float, z: float) -> bool:
     return p.cmd(f"poke #x{root:x} {TRANS} {x:.1f}f {y:.1f}f {z:.1f}f").startswith("ok")
 
 
-def klaww(p, seconds: float, states: list[str]) -> None:
-    """The fight starts when Jak is within 150 m of Klaww's far-pos (ogreboss-wait-for-player);
-    the trail up to it is a platforming section, so Jak is put on the ledge in front of the boss
-    (near-pos, moved toward Jak along z-plane). Stage 1 throws boulders; stage 2 comes once the
-    bridge is assembled (blue eco boulders, here the field set) and Jak is close."""
-    # after its intro (which holds Jak, target-grab)
-    end = time.monotonic() + 60
-    while time.monotonic() < end and p.s.alive():
-        w = p.where("ogreboss")
-        if w and w[3] == "ogreboss-wait-for-player" and p.level()[1] == "target-stance":
-            break
-        time.sleep(1)
-    far = peek_floats(p, "ogreboss", KLAWW_FAR_POS)
-    near = peek_floats(p, "ogreboss", KLAWW_NEAR_POS)
-    zplane = peek_floats(p, "ogreboss", KLAWW_Z_PLANE)
-    if not (far and near and zplane):
-        p.fail("can't read Klaww's positions")
-        return
-    p.say(
-        "Klaww far-pos {:.1f} {:.1f} {:.1f}, near-pos {:.1f} {:.1f} {:.1f}".format(
-            *[v / 4096 for v in far + near]
-        )
+# Klaww's arena: three floating isles in the lava in front of the trail's end (c in the middle,
+# where Jak lands from the trail; b and d behind it to the right and left, each a running double
+# jump from c), the bridge Klaww's blue eco assembles from about z -1828 to -1877, and the ledge
+# past it with two yellow eco pickups
+KLAWW_ISLES = {"b": (219.76, -1820.35), "c": (208.45, -1810.53), "d": (200.16, -1821.17)}
+KLAWW_BRIDGE = [(210.2, -1845.0), (210.2, -1860.0), (210.1, -1877.0), (210.5, -1883.0)]
+KLAWW_YELLOW_ECO = ["eco-201", "eco-202"]
+KLAWW_LEVEL = 224  # rounds won (float), the third ends the fight
+ECO_YELLOW = 1
+FACT_ECO_TYPE = 40
+ECO_BLUE = 3
+
+
+def eco_level(p, fact: int, kind: int) -> float:
+    m = re.search(
+        r"floats \S+ (\S+) words #x([0-9a-f]+)", p.cmd(f"peek #x{fact:x} {FACT_ECO_TYPE} 2")
     )
-    # Jak's side of the lava is somewhere between the start and 150 m from far-pos, along
-    # z-plane; spots are tried from the far end until he lands without dying
-    placed = False
-    for metres in (148, 140, 130, 120, 110, 100):
-        spot = [far[i] + zplane[i] * metres * 4096 for i in range(3)]
-        spot[1] = far[1] + 30 * 4096
-        if not teleport(p, *spot):
-            p.fail("couldn't move Jak")
-            return
-        p.wait_frames(120)
-        pos = p.pos()
-        p.say(f"Jak put {metres} m from far-pos: {pos}")
-        near_spot = pos and math.dist((pos[0], pos[2]), (spot[0] / 4096, spot[2] / 4096)) < 15
-        if near_spot and pos[3].startswith("target-") and "death" not in pos[3]:
-            placed = True
-            break
-        p.wait_frames(300)  # back at the continue point
-    if not placed:
-        p.fail("no spot found for Jak in front of Klaww")
+    return float(m.group(1)) if m and int(m.group(2), 16) == kind else 0.0
+
+
+def klaww_isle(p) -> str:
+    q = p.pos()
+    if not q:
+        return "c"
+    return min(KLAWW_ISLES, key=lambda k: math.dist((q[0], q[2]), KLAWW_ISLES[k]))
+
+
+def klaww_hop(p, to: str) -> None:
+    """Jak jumps from isle to isle, through c (b and d are too far apart for a jump)."""
+    at = klaww_isle(p)
+    path = [] if at == to else [to] if "c" in (at, to) else ["c", to]
+    for isle in path:
+        training_course.walk(p, *KLAWW_ISLES[isle], 1.0, "x 12 again from 9.5", timeout=10)
+        p.wait_frames(30)
+        training_course.climb_up(p)
+
+
+def klaww(p, seconds: float, states: list[str]) -> None:
+    """Klaww's first round, by pad. The fight starts when Jak is within 150 m of Klaww's far-pos
+    (ogreboss-wait-for-player); the trail up to it is a platforming section, so Jak is put on the
+    middle isle in the lava (`poke` on his root's position). Stage 1 throws boulders at the isles;
+    each barrage ends in a blue eco boulder, whose eco Jak fetches, hopping isles; with it he
+    assembles the bridge (ogre-bridge, within 70 m), which starts stage 2. He jumps onto the
+    bridge from a back isle and runs to the ledge past it while boulders roll at him; in stage 3
+    Klaww holds up a boulder that grows, and is hit by yellow eco shots (the ledge's two pickups,
+    then a punch toward him). Six hits win the round (ogreboss-stage3-hit). Jak is kept
+    invulnerable and his health full (the lava and the big boulder kill him all the same). The
+    check passes when Klaww is hit for the round; after it, the boulder rolls down the bridge, and
+    in the runs so far it killed Jak on the ledge, which starts the fight over, so the second and
+    third rounds aren't played."""
+    fact = word(p, "target", TARGET_FACT)
+    if fact is None:
+        p.fail("can't read Jak's fields")
         return
-    watch(p, "ogreboss", seconds / 2, states)
-    p.say("bridge assembled: " + p.cmd(f"poke ogreboss {KLAWW_BRIDGE_ASSEMBLED} #t"))
-    watch(p, "ogreboss", seconds / 2, states)
-    for stage in ("ogreboss-stage1",):
-        if stage not in states:
-            p.fail(f"Klaww never reached {stage}")
+
+    def keep() -> None:
+        p.cmd(f"poke #x{fact:x} {FACT_HEALTH} 3.0f")
+        flags = word(p, "target", TARGET_STATE_FLAGS)
+        if flags is not None and not flags & INVULNERABLE:
+            p.cmd(f"poke target {TARGET_STATE_FLAGS} {flags | INVULNERABLE}")
+
+    end = time.monotonic() + seconds
+    shots = attempts = 0
+    while time.monotonic() < end and p.s.alive():
+        keep()
+        w = p.where("ogreboss")
+        state = w[3] if w else ""
+        if w and (not states or states[-1] != state):
+            states.append(state)
+            p.say(f"ogreboss: {state}; Jak {p.pos()}")
+        if state == "ogreboss-stage3-hit":
+            break
+        if state == "ogreboss-wait-for-player":
+            # (after its intro, which holds Jak, and after a death) Jak is put on the middle isle
+            if p.level()[1] != "target-stance":
+                time.sleep(0.5)
+                continue
+            attempts += 1
+            if attempts > 4:
+                p.fail("Jak died four times")
+                break
+            if not teleport(p, KLAWW_ISLES["c"][0] * 4096, 40 * 4096, KLAWW_ISLES["c"][1] * 4096):
+                p.fail("couldn't move Jak")
+                return
+            p.wait_frames(120)
+            continue
+        if state == "ogreboss-stage1":
+            blue = p.where("eco-blue")
+            if blue and blue[3] == "wait" and eco_level(p, fact, ECO_BLUE) <= 0:
+                isle = min(KLAWW_ISLES, key=lambda k: math.dist((blue[0], blue[2]), KLAWW_ISLES[k]))
+                klaww_hop(p, isle)
+                training_course.walk(p, blue[0], blue[2], 0.4, timeout=5)
+                p.say(f"blue eco on isle {isle}: {eco_level(p, fact, ECO_BLUE)}")
+            time.sleep(0.3)
+            continue
+        if state == "ogreboss-stage2" or (
+            state == "ogreboss-stage3-shuffle" and (p.pos() or (0, 0, 0))[2] > -1878
+        ):
+            q = p.pos()
+            if q and q[2] > -1826:
+                # onto the bridge once it's assembled, from a back isle
+                for _ in range(40):
+                    b = p.where("ogre-bridge-1")
+                    if b and b[3] == "ogre-bridge-activated":
+                        break
+                    time.sleep(0.25)
+                if klaww_isle(p) == "c":
+                    klaww_hop(p, "b")
+                x = 213.0 if klaww_isle(p) == "b" else 207.4
+                training_course.walk(p, x, -1832.0, 1.0, "x 12 again from 11", timeout=10)
+                p.wait_frames(30)
+                training_course.climb_up(p)
+            for wp in KLAWW_BRIDGE:
+                training_course.walk(p, *wp, 1.0, timeout=8)
+            p.say(f"across the bridge: {p.pos()}")
+            continue
+        if state == "ogreboss-stage3-shuffle":
+            if eco_level(p, fact, ECO_YELLOW) < 1:
+                eco = [e for e in (p.where(n) for n in KLAWW_YELLOW_ECO) if e and e[3] == "wait"]
+                if eco:
+                    training_course.walk(p, eco[0][0], eco[0][2], 0.4, timeout=4)
+                else:
+                    time.sleep(0.3)
+                continue
+            p.cmd(f"walk {w[0]:.1f} {w[2]:.1f} 0.1 square 4 max 8")
+            p.wait_frames(40)
+            shots += 1
+            continue
+        time.sleep(0.3)
+    rounds = peek_floats(p, "ogreboss", KLAWW_LEVEL, 1)
+    p.say(f"yellow eco shots: {shots}, rounds won: {rounds[0] if rounds else '-'}")
+    if "ogreboss-stage3-hit" not in states:
+        p.fail("Klaww wasn't hit for a round")
+    else:
+        watch(p, "ogreboss", 8, states)
+        p.say(f"after the round: Jak {p.pos()}")
 
 
 # the final boss's arena: the robot hovers over a dark eco pool in the middle of a ring; during
@@ -247,8 +332,6 @@ ROBOT_LAUNCHER = (3022.4, -4831.0)
 ROBOT_STAGES = ["robotboss-blue", "robotboss-green", "robotboss-red", "robotboss-yellow"]
 # the arena's yellow eco pickups (they come back a while after Jak takes one)
 ROBOT_YELLOW_ECO = ["eco-219", "eco-220", "eco-221", "eco-222"]
-ECO_YELLOW = 1
-FACT_ECO_TYPE = 40
 
 
 def ring_walk(p, to_angle: float, radius: float = ROBOT_RING) -> None:
@@ -532,7 +615,7 @@ def boss(p, place: str, name: str, seconds: float) -> None:
         p.fail(f"no {name} process at {place}")
         return
     if name == "ogreboss":
-        klaww(p, seconds, states)
+        klaww(p, max(seconds, 240), states)
     elif name == "plant-boss":
         dark_eco_plant(p, seconds, states)
     else:
