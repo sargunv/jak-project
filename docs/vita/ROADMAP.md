@@ -73,10 +73,13 @@ come after Jak 1; Jak 2's work has started (its own section below).
   the vent, and the cliff's, up its ledges and down on the blue eco platform
   (ways set by hand). Jak rides the flut flut (`vita:mechanics`), Klaww starts
   his fight, the dark eco plant lowers its head once Jak has killed its aphids
-  by pad, and Gol and Maia's robot goes through its blue stage and its dark eco
-  bomb, which Jak escapes on the launcher by pad, to its green stage; desktop
-  pad scripts replay frame for frame at Klaww's, the dark eco plant's and Gol
-  and Maia's continue points too. No boss is beaten yet.
+  by pad, and Gol and Maia's robot is beaten: all four stages, the green one's
+  lurkers shot by pad with yellow eco, each dark eco bomb escaped on the
+  launcher by pad, and the light eco that ends the fight taken by pad (the
+  robot's own hits in the other stages are given), and Klaww's first of three
+  rounds is won by pad (blue eco, the bridge, yellow eco shots); desktop pad
+  scripts replay frame for frame at Klaww's, the dark eco plant's and Gol and
+  Maia's continue points too. Klaww and the plant aren't beaten yet.
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the renderer and platform merges): the desktop
   `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
@@ -175,25 +178,28 @@ Jak 1:
    smaller blocks. Earlier leads, kept: `vita3k-run.sh` stops only its own
    Vita3K (a `pkill` once stopped other runs of the same VPK), and the Vita
    never opens the DECI2 listener.
-6. The bosses' fights are started, not won (`vita:mechanics`): Klaww starts
-   stage 1 (boulders) once Jak is put on his side of the lava (`poke`), but Jak
-   then goes back to the continue point and Klaww to waiting (stage 2, after the
-   bridge, isn't reached); the dark eco plant (Jak put in its room under the
-   tower, kept from harm) lowers its head once Jak has killed its aphids, but
-   the hit needs a bounce off its leaves onto the head, which isn't scripted
-   (tried: a double jump under it and a jump on a leaf, from a spin; the head
-   hangs 8 m up); the robot's blue stage ends in its dark eco bomb when it's
-   given its last hit, Jak escapes it by pad on the launcher (blue eco from the
-   vent that opens during the bomb, round the arena's ring, a jump on the
-   launcher), and the green stage starts. That stage ends when its green eco
-   lurkers are dead: Jak's spins at them didn't kill any in session 5 (he was
-   invulnerable then, and walking straight at one took him to the pool's edge).
-   For the plant, its head is solid while it's lowered (`collide-action solid`,
-   3 m) and Jak stood at -45.9 m under it in a drop test; the leaves' positions
-   aren't known yet (the leaf processes' roots sit at the plant's base). Next:
-   the lurkers, Jak kept in Klaww's range, the leaf bounce; the new
-   `walk ... from` running jumps and the duck jump (`training_course.high_jump`)
-   may help.
+6. Bosses (`vita:mechanics`). Gol and Maia's robot is beaten (session 6): its
+   blue, red and yellow stages get their last hit by `poke` (Jak's yellow eco
+   shots hug the ground, projectile option 1, and the robot's shot attractor
+   hangs 20 m up; how a player's shot reaches it isn't known), the green stage's
+   green eco lurkers are shot by pad (yellow eco from the arena's pickups, a
+   punch toward the nearest lurker), each dark eco bomb is escaped by pad on the
+   launcher, and the light eco is taken by pad. Runs took 3 to 7 minutes; a
+   missed launcher (Jak not on it in time) costs a death and the fight starts
+   over at the blue stage. Klaww's first round is won by pad (session 6): Jak is
+   put on the middle of the three isles in the lava (the trail there is
+   platforming), each barrage of stage 1 ends in a blue eco boulder whose eco he
+   fetches hopping isles, which assembles the bridge (`ogre-bridge` sends Klaww
+   `next-stage`), he jumps onto it from a back isle (it starts about z -1828)
+   and runs to the ledge past it, and six yellow eco shots win the round (stage
+   3, `ogreboss-stage3-hit`). Then Klaww's big boulder rolls down the bridge and
+   kills Jak on the ledge (`attack-invinc`, also at its west edge, x 204.7), the
+   fight starts over, and rounds two and three aren't played. Next: where a
+   player stands for the roll (the ledge runs x 204 to 216, z -1884 to at least
+   -1896; the bridge breaks under the boulder). The dark eco plant lowers its
+   head once Jak has killed its aphids by pad; the hit needs a bounce off its
+   leaves onto the head, not scripted (the head is solid while lowered, 8 m up;
+   the leaves' positions aren't known).
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
@@ -224,11 +230,15 @@ Jak 1:
     new game has it; a fall from the top hurts or kills Jak. A miss elsewhere
     costs time (the course retries from the nearest waypoint), and nothing above
     was run more than a few times.
-13. `snow-start` at frame 1600 draws black on the Vita in `vita:walk` (3 of 3
-    runs in session 5) while its own capture draws on the desktop: bisect the
-    renderer kinds together (`OG_RENDER_ONLY` with lists; each of tfrag, sprite
-    and merc alone draws), and look for a full-screen draw or a render target
-    switch in that frame's `OG_VITA_GL_FRAMELOG`.
+13. Explained in session 6: `snow-start`'s black frame in `vita:walk` is the
+    game's own blackout. The Vita's capture of frame 1600 has display alpha
+    (`pmode_alp`) 0: with the display, the Vita's game is in a continue's fade
+    there (its log enters snow three times and links the sage's intro scene
+    again), which the runtime shows as black and `render-replay` doesn't draw.
+    At frame 2400 the Vita's frame matches its capture drawn on the desktop at
+    38.1 dB. The earlier bisects with `OG_RENDER_ONLY` were all black on the
+    Vita for that reason. `vita:frame` now reports `pmode_alp` and `blackout`,
+    and `vita:walk` draws a blacked-out place again 800 frames on.
 
 ## How the plan changed
 
@@ -591,6 +601,13 @@ Vita runtime (phase 3):
 - [x] The dark eco plant's fight up to its lowered head (`vita:mechanics`).
 - [x] Gol and Maia's robot to its green stage: the blue stage's dark eco bomb
       escaped by pad on the launcher (`vita:mechanics`).
+- [x] Gol and Maia's robot beaten (`vita:mechanics`): the green stage's lurkers
+      shot by pad, every bomb escaped, the light eco taken by pad.
+- [x] Klaww's first round won by pad (`vita:mechanics`): blue eco from the
+      isles, the bridge, six yellow eco hits.
+- [x] `snow-start`'s black frame explained: the game's own blackout (a
+      continue's fade, display alpha 0 in the capture); `vita:walk` draws such a
+      place later.
 - [x] Merc's bones without a 512 KB copy per flush in newlib's heap, the cause
       of long sessions running out of heap (Next item 5).
 - [ ] On a Vita.
@@ -624,14 +641,14 @@ Phase 0 spikes:
         desktop's frame (`vita:frame`), in Vita3K.
   - [x] Every level and renderer Jak 1 uses, checked the same way: every level
         draws in `vita:walk` with the renderers alone at 26 to 44 dB, except the
-        distort sprites (off on the Vita) and glow occlusion. After the merge of
-        `vita/port`'s shrub pieces, `ogre-start`, `swamp-start` and `snow-start`
-        got worse in Vita3K (Next, item 13).
+        distort sprites (off on the Vita) and glow occlusion. The regressions
+        after `vita/port`'s shrub pieces are fixed, and `snow-start`'s black
+        frame was the game's blackout, not the renderer.
 - [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
       thread's load still need a Vita.
 - [x] Jak 1 playable in Vita3K from boot through Geyser Rock into Sandover, with
-      the display, sound, input and saves (`vita:play`; two of the training
-      course's four cells played by pad, two given). On a Vita: still to run.
+      the display, sound, input and saves (`vita:play`; all four of the training
+      course's cells played by pad). On a Vita: still to run.
 - [ ] Phase 7: 30 fps on hardware.
 - [ ] Phase 8: Jak 2 and Jak 3.
   - [x] Jak 2 translated by goal2c and checked in desktop mixed mode at the
@@ -1045,6 +1062,40 @@ same black frame with each reverted. With `OG_RENDER_ONLY` set to `tfrag`,
 `sprite` or `merc` alone the frame draws (18.7, 27.3 dB and identical). Not
 found yet; session 4's frame there was a different camera view.
 
+Session 6, the same build, same method, with `vita-walk.py` redrawing a place
+whose frame the game itself blacked out: all 23 drew with no OpenGL errors and
+no skipped draws, and the renderers alone are within 0.6 dB of session 5 at the
+22 places drawn at frame 1600. `snow-start`'s frame 1600 was black again (in 2
+of 2 runs this session): its capture's display alpha is 0, a continue's fade in
+the Vita's game (Next, item 13), so it was drawn at 2400.
+`out/vita/walk/sheet.png` and `walk.md` are this run's.
+
+| Place              | Frame | Mean |     PSNR | Renderers alone | Skipped |
+| ------------------ | ----: | ---: | -------: | --------------: | ------: |
+| `training-start`   |  1600 |  6.6 | 25.80 dB |        28.32 dB |       0 |
+| `village1-hut`     |  1600 |  5.7 | 23.78 dB |        27.59 dB |       0 |
+| `beach-start`      |  1600 |  3.3 | 29.37 dB |        32.87 dB |       0 |
+| `jungle-start`     |  1600 |  5.8 | 24.37 dB |        26.47 dB |       0 |
+| `jungle-tower`     |  1600 |  2.8 | 30.58 dB |        36.48 dB |       0 |
+| `misty-start`      |  1600 |  3.5 | 29.43 dB |        35.21 dB |       0 |
+| `firecanyon-start` |  1600 |  4.1 | 28.23 dB |        31.33 dB |       0 |
+| `village2-start`   |  1600 |  3.4 | 29.89 dB |        33.02 dB |       0 |
+| `sunken-start`     |  1600 |  2.3 | 33.16 dB |        40.00 dB |       0 |
+| `sunkenb-start`    |  1600 |  5.2 | 22.69 dB |        39.12 dB |       0 |
+| `swamp-start`      |  1600 |  2.3 | 32.16 dB |        36.84 dB |       0 |
+| `rolling-start`    |  1600 |  4.5 | 28.34 dB |        30.29 dB |       0 |
+| `ogre-start`       |  1600 |  5.3 | 24.92 dB |        34.15 dB |       0 |
+| `village3-start`   |  1600 |  6.7 | 24.28 dB |        36.76 dB |       0 |
+| `snow-start`       |  2400 | 43.7 | 11.08 dB |        37.99 dB |       0 |
+| `maincave-start`   |  1600 |  2.1 | 32.31 dB |        39.00 dB |       0 |
+| `darkcave-start`   |  1600 |  1.7 | 34.93 dB |        40.94 dB |       0 |
+| `robocave-start`   |  1600 |  2.3 | 29.73 dB |        36.66 dB |       0 |
+| `lavatube-start`   |  1600 |  8.9 | 24.13 dB |        32.96 dB |       0 |
+| `citadel-start`    |  1600 | 27.7 | 13.78 dB |        38.14 dB |       0 |
+| `finalboss-start`  |  1600 |  1.6 | 35.83 dB |        43.97 dB |       0 |
+| `demo-start`       |  1600 | 84.7 |  7.80 dB |         7.80 dB |       0 |
+| `title-start`      |  1600 |  0.2 | 36.51 dB |        37.05 dB |       0 |
+
 ### Playing from boot (Vita3K)
 
 `vita:play`, Vita3K 4477 on an M-series Mac mini, an empty memory card. First
@@ -1109,6 +1160,11 @@ the detour over the thorns at 40 m, died there twice and failed. On the final
 build (031ccd86e, merc's and sprite's buffers): title 31 s, Geyser Rock 403 s,
 the course in 560 s with all four cells by pad, Sandover 1046 s, saved 1061 s,
 the save loaded 45 s from boot, no OpenGL errors, the heap's peak 179 of 203 MB.
+Session 6, the same build: title 31 s, Geyser Rock 401 s, the course in 464 s
+with all four cells by pad (the vent's leg 144 s, the cliff's cell 106 s),
+Sandover 994 s, saved 1008 s, the save loaded 46 s from boot, no OpenGL errors,
+the heap's peak 177 of 184 MB in the `[vita] memory` lines (arena 193 MB at
+most).
 
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
@@ -1147,6 +1203,16 @@ trims the top).
 
 In the first run 5838 of the 6248 "heap grew" lines came while merc drew, 512 KB
 each; in the last, none came while a renderer drew.
+
+Session 6, the same build (031ccd86e): a 25-minute driven session at
+`finalboss-fight` with the display, the whole robot fight's development (every
+stage, lurkers shot, bombs escaped and missed, deaths and continues, light eco),
+ran out of heap. The arena grew in steps (197 MB at 11 minutes, 225, 241, then
+240 for 18 minutes with 161 MB in use, then 260 and 279) and a 2 MB allocation
+failed with the largest free block 1.1 MB; the runtime stopped. The last growths
+came outside any renderer, 1 KB at a time on one thread (40000005; their caller
+symbolizes to `Trie<ReplaceInfo>::Node::insert`, likely code folded with another
+function's). The arena's steps weren't matched to game events yet.
 
 ### Executable memory (Vita3K, provisional)
 

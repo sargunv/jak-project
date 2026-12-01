@@ -57,7 +57,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
 | `vita/scripts/training_course.py`, `training-route.json`        | Geyser Rock's training course by pad, along a planned route (`vita:play`'s step 5)                   |
 | `vita/scripts/level-nav.py`                                     | Plans routes over a level's collision mesh (the decompiler's `rip_collision`)                        |
-| `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and starts the boss fights in Vita3K (`vita:mechanics`)                          |
+| `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and plays the boss fights in Vita3K (`vita:mechanics`)                           |
 | `vita/scripts/vita-walk.py`                                     | A frame of every level in Vita3K next to the desktop's (`vita:walk`)                                 |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
 | `vita/scripts/vita-jumps.py`                                    | Boots the Vita runtime once per continue point and jumps there (Jak 2, no command channel yet)       |
@@ -734,7 +734,11 @@ volume).
 continue point of every level (level-info.gc's order, 23 places with the title
 and the demo) and puts each pair side by side, the desktop's left, in
 `out/vita/walk/sheet.png`, with `walk.json` and a table (`walk.md`) of the
-numbers. It takes about an hour in Vita3K.
+numbers. It takes about an hour in Vita3K. `vita:frame` reports the display
+alpha in the Vita's capture (`pmode_alp`): 0 means the game itself blacked out
+the screen in that frame (a continue's fade), which the runtime shows as black
+and `render-replay` doesn't, so the walk draws such a place again 800 frames on
+and records the frame it used.
 
 What the Vita does to fit, measured in the ROADMAP: level textures are DXT5 with
 their mipmaps down to 4x4 (vitaGL compresses whole 4x4 blocks and wrote nothing
@@ -913,24 +917,40 @@ mise run vita:mechanics flutflut --display
 ```
 
 `vita:mechanics` (`vita/scripts/vita-mechanics.py`) plays what the jumps of
-`vita:suite` only load, one Vita3K run each, without the display unless
-`--display`. `flutflut` starts `snow-flut-flut`, completes beach-flutflut as a
-cell pickup does and closes village3-button's first stage (the bird waits for
-both), steers Jak to the bird, presses circle as the game asks, and checks that
-he rides it (`target-flut-*`). What x and the stick do then is reported: x
-jumped in 1 of 5 runs (with the display), not checked. `klaww` (`ogre-start`)
-waits out Klaww's intro, puts Jak on his side of the lava within 150 m of the
-boss (`poke` on his root's position; spots from 148 m down until he lands alive)
-and checks that Klaww starts stage 1 (boulders); it then marks the bridge
-assembled, which stage 2 waits for with Jak close. `gol-and-maia`
-(`finalboss-fight`) gives the robot's blue stage its last yellow eco hit the way
-`robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set), and when
-the stage ends in the dark eco bomb, Jak escapes it by pad: blue eco from the
-vent that opens on the arena's ring, round the ring (the middle is a dark eco
-pool) to the launcher, a jump on it, and the launch carries him over the blast.
-Jak is kept invulnerable between bombs (the green stage's shots killed him where
-he landed), not during one, which then never goes off. The check passes when the
-green stage starts; its green eco lurkers, which end it, aren't fought yet.
+`vita:suite` only load, one Vita3K run each, without the display (paced at 60
+frames a second with `--headless-fps 60`, as the display would: uncapped, the
+game runs several hundred frames a second and the robot's bombs, timed in
+frames, go off before Jak, steered in real time, gets away) unless `--display`.
+`flutflut` starts `snow-flut-flut`, completes beach-flutflut as a cell pickup
+does and closes village3-button's first stage (the bird waits for both), steers
+Jak to the bird, presses circle as the game asks, and checks that he rides it
+(`target-flut-*`). What x and the stick do then is reported: x jumped in 1 of 5
+runs (with the display), not checked. `klaww` (`ogre-start`) waits out Klaww's
+intro and puts Jak on the middle of the three isles in the lava in front of him
+(`poke` on his root's position: the trail there is a platforming section), then
+plays the first round by pad: the blue eco that each barrage's last boulder
+leaves on an isle, fetched by hopping isles (running double jumps through the
+middle one), assembles the bridge; Jak jumps onto it from a back isle, runs to
+the ledge past it, and shoots Klaww with the ledge's yellow eco until he takes
+the round's six hits, when the check passes. The big boulder that then rolls
+down the bridge kills Jak on the ledge (even an invulnerable Jak), so the other
+two rounds aren't played. `gol-and-maia` (`finalboss-fight`) plays the whole
+fight and passes when the robot is beaten. The blue, red and yellow stages each
+get their last yellow eco hit the way `robotboss-handler` counts them
+(`hits-to-go` to 0, `took-hit` set): Jak's own shots hug the ground and the
+robot's target hangs 20 m up. The green stage ends when its green eco lurkers
+are dead, and Jak shoots them by pad: yellow eco from the arena's four pickups,
+then a punch toward the nearest lurker (with yellow eco a punch is a shot, which
+homes in on an enemy near its line). Each stage ends in a dark eco bomb, which
+Jak escapes by pad: blue eco from the vent that opens on the arena's ring, round
+the ring to the launcher, a jump on it, and the launch carries him over the
+blast. Jak walks round the arena's middle (a hole into the dark eco pool)
+through points 11 m out. After the yellow stage and its movies, light eco drops
+fly straight out of the middle and lie 4 s where they land; Jak heads for where
+one will land while it's in the air and takes it, and the robot removes itself
+(the ending starts). Jak is kept invulnerable between bombs (the robot's shots,
+the lurkers), not during one, which then never goes off; a death in a bomb
+starts the fight over at the blue stage, and the check keeps going.
 `dark-eco-plant` (`jungle-tower`) puts Jak in the plant's room under the tower
 (the way down takes blue eco and a launcher), keeps him from harm (invulnerable,
 health kept full: the plant's bite eats him), and kills its aphids by pad
