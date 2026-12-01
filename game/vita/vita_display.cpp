@@ -37,9 +37,9 @@ constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the rende
 // lines): what doesn't fit in video memory goes to newlib's heap, which the 16 MB taken from this
 // pool went to (vita_platform.cpp).
 // Jak 2 has 64 MB more, taken from newlib's heap (vita_platform.cpp): its levels' textures and
-// buffers overflow video memory, and in newlib's heap they fragmented it. Jak 1 has 32 MB more for
-// the same reason: its levels' buffers that overflow video memory (a tie vertex buffer of 18 MB)
-// came and went with the levels in newlib's heap, and a long session ended with no piece that big.
+// buffers overflow video memory, and in newlib's heap they fragmented it. Jak 1 has
+// OG_VITA_JAK1_GL_EXTRA_MB more (vita_platform.h), 0 now: 32 MB more didn't take village3's 18 MB
+// tie vertex buffer, which went to the heap all the same, and the heap needed the room.
 #ifndef OG_VITA_GAME
 #define OG_VITA_GAME "jak1"
 #endif

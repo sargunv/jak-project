@@ -537,29 +537,29 @@ processes on `*dram-stack*`. C++ calls into GOAL move to the kernel stack.
 
 Memory: the app runs in extended mode (`ATTRIBUTE2=12`, 365 MB in Vita3K). GOAL
 memory is a 64 MB block of its own (the desktop's is 128 MB; retail Jak 1 uses
-under 63, and there's no room for `-debug`'s debug heap). Of the next 280 MB,
-newlib's heap has 192, the level heap 56 and vitaGL's main memory pool 40
-(`game/vita/vita_platform.h`), which leaves 13 MB. The level heap holds what the
-renderer's loader thread allocates while it reads a level (the link wraps
-newlib's `_malloc_r`, `_free_r`, `_realloc_r`, `_calloc_r` and `_memalign_r`;
-the loader thread is told apart by its TLS register), so levels coming and going
-don't leave holes in newlib's heap for small long-lived blocks to land in; when
-it's full the loader falls back to newlib's heap, and boot.log's heartbeat says
-how full it is. vitaGL also has a 96 MB pool in video memory. What doesn't fit
-there (most levels' vertex buffers once textures, render targets and the
-per-frame buffers are in) goes to its main memory pool, then newlib's heap. A
-buffer has to be one piece: village3's biggest tie tree is 18.2 MB. The new
-game's intro is the most a run holds: village1 next to misty, then beach, then
-training, each loaded while the other is up. To fit, on the Vita the loader
-decompresses a level's file as it reads it (`Serializer::Source`), drops
-collision meshes (only the collision debug view draws them, and its shader
-doesn't compile), and the DECI2 server's receive buffer is 256 KB, not 32 MB.
-`OG_VITA_BIG_ALLOCS=<KB>` in `env.txt` logs every allocation that big in
-`boot.log` with its caller, as an offset from `vita::free_main_memory` (the link
-wraps `malloc`, `memalign` and `operator new`) for `arm-vita-eabi-addr2line`. An
-`operator new` that fails is always logged that way first ("new of N KB failed,
-from free_main_memory+OFFSET"), and each "memory (...)" line in the game's log
-gives the largest block newlib's heap has left: its free memory comes apart into
+under 63, and there's no room for `-debug`'s debug heap). newlib's heap is 224
+MB, the level heap 56 (`game/vita/vita_platform.h`) and vitaGL's main memory
+pool 8, which leaves 13 MB. The level heap holds what the renderer's loader
+thread allocates while it reads a level (the link wraps newlib's `_malloc_r`,
+`_free_r`, `_realloc_r`, `_calloc_r` and `_memalign_r`; the loader thread is
+told apart by its TLS register), so levels coming and going don't leave holes in
+newlib's heap for small long-lived blocks to land in; when it's full the loader
+falls back to newlib's heap, and boot.log's heartbeat says how full it is.
+vitaGL also has a 96 MB pool in video memory. What doesn't fit there (most
+levels' vertex buffers once textures, render targets and the per-frame buffers
+are in) goes to newlib's heap, in one piece per buffer: village3's biggest tie
+tree is 18.2 MB. The new game's intro is the most a run holds: village1 next to
+misty, then beach, then training, each loaded while the other is up. To fit, on
+the Vita the loader decompresses a level's file as it reads it
+(`Serializer::Source`), drops collision meshes (only the collision debug view
+draws them, and its shader doesn't compile), and the DECI2 server's receive
+buffer is 256 KB, not 32 MB. `OG_VITA_BIG_ALLOCS=<KB>` in `env.txt` logs every
+allocation that big in `boot.log` with its caller, as an offset from
+`vita::free_main_memory` (the link wraps `malloc`, `memalign` and
+`operator new`) for `arm-vita-eabi-addr2line`. An `operator new` that fails is
+always logged that way first ("new of N KB failed, from
+free_main_memory+OFFSET"), and each "memory (...)" line in the game's log gives
+the largest block newlib's heap has left: its free memory comes apart into
 pieces as levels come and go. Each time the heap's arena grows 256 KB or more
 past the largest it has been (the link wraps `_sbrk_r` too; `free` trims the top
 and big per-frame buffers grow it back, which doesn't count), `boot.log` says so

@@ -13,11 +13,13 @@
 #include "common/common_types.h"
 
 // Jak 1's main memory beside GOAL memory's 64 MB (vita_platform.cpp): newlib's heap, the level
-// heap (the renderer's loader's data) and vitaGL's main memory pool past its first 8 MB
-// (vita_display.cpp), so that levels coming and going don't fragment newlib's heap.
+// heap (the renderer's loader's data, so that levels coming and going don't fragment newlib's
+// heap) and vitaGL's main memory pool past its first 8 MB (vita_display.cpp). With 56 MB of level
+// heap (its peak over every level is 48-49) and 32 MB more for vitaGL, a long run of level loads
+// ran newlib's 192 MB out; with none for vitaGL, newlib's heap has 224.
 #define OG_VITA_JAK1_MAIN_MB 280
 #define OG_VITA_LEVEL_HEAP_MB 56
-#define OG_VITA_JAK1_GL_EXTRA_MB 32
+#define OG_VITA_JAK1_GL_EXTRA_MB 0
 
 namespace vita {
 
