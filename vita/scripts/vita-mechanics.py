@@ -344,8 +344,9 @@ def dark_eco_plant(p, seconds: float, states: list[str]) -> None:
     """The plant (plant-boss) lunges at Jak and spawns aphids; once they're dead it lowers its
     head (plant-boss-vulnerable) for Jak to hit from its leaves. Jak is put in its room (the way
     down the tower takes blue eco and a launcher), kept from harm (invulnerable, full health: a
-    lunge eats him), and kills the aphids by pad: steered to each, spin. The check passes when
-    the plant lowers its head."""
+    lunge eats him) except while the plant idles, which it leaves only for a Jak it can hurt, and
+    kills the aphids by pad: steered to each, spin. The check passes when the plant lowers its
+    head."""
     fact = word(p, "target", TARGET_FACT)
     flags = word(p, "target", TARGET_STATE_FLAGS)
     if fact is None or flags is None:
@@ -366,6 +367,14 @@ def dark_eco_plant(p, seconds: float, states: list[str]) -> None:
         if w and w[3] == "plant-boss-vulnerable":
             p.shot("plant-boss-vulnerable")
             break
+        # plant-boss-idle attacks (and so spawns aphids again) only when Jak isn't invulnerable:
+        # made so the whole time, a plant that went idle with aphids left stayed idle (1 run of
+        # 2). So he's vulnerable while it idles, invulnerable again once it lunges
+        cur = word(p, "target", TARGET_STATE_FLAGS)
+        if w and cur is not None:
+            want = cur & ~INVULNERABLE if w[3] == "plant-boss-idle" else cur | INVULNERABLE
+            if want != cur:
+                p.cmd(f"poke target {TARGET_STATE_FLAGS} {want}")
         a = p.where("aphid")
         if a:
             training_course.walk(p, a[0], a[2], 1.5, timeout=4)
