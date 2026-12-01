@@ -13,6 +13,7 @@
 #ifdef __vita__
 #include "game/runtime.h"
 #include "game/vita/vita_display.h"
+#include "game/vita/vita_platform.h"
 #endif
 
 #include "third-party/imgui/imgui.h"
@@ -331,6 +332,10 @@ void Loader::draw_debug_window() {
  * This is used for file I/O and unpacking.
  */
 void Loader::loader_thread() {
+#ifdef __vita__
+  // the levels' data comes from a heap of its own (Jak 1; vita_platform.cpp)
+  vita::use_level_heap();
+#endif
   try {
     while (!m_want_shutdown) {
       prof().root_event();

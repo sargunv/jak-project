@@ -22,9 +22,10 @@
 
 #include "game/vita/vita_commands.h"
 #include <psp2/io/stat.h>
-#include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 
 // the bucket renderer running (OpenGLRenderer.cpp), for the heap growth log; weak, as the runtime
 // can be built without the renderer
@@ -46,9 +47,14 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 // 280 MB leaves 13 MB of main memory free: two levels and the one loading next to them, as the
 // intro has village1, misty and then beach or training, didn't fit in 256 (docs/vita/ROADMAP.md).
 // Jak 2 gives 64 MB of it to vitaGL's own main memory pool instead (vita_display.cpp): what
-// doesn't fit in video memory then stays out of newlib's heap, where its long-lived blocks among the
-// loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB.
-int _newlib_heap_size_user = (OG_VITA_GAME[3] == '2' ? 216 : 280) * 1024 * 1024;
+// doesn't fit in video memory then stays out of newlib's heap, where its long-lived blocks among
+// the loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB. Jak 1
+// gives the level heap (below) and vitaGL's bigger pool (vita_display.cpp) part of it.
+int _newlib_heap_size_user =
+    (OG_VITA_GAME[3] == '2'
+         ? 216
+         : OG_VITA_JAK1_MAIN_MB - OG_VITA_LEVEL_HEAP_MB - OG_VITA_JAK1_GL_EXTRA_MB) *
+    1024 * 1024;
 #endif
 // std::thread's default stack: the EE thread runs the C++ kernel, and the IOP and sound threads
 // are deep C++ too. GOAL code itself runs on stacks in GOAL memory.
@@ -77,10 +83,11 @@ std::atomic<u32> g_big_count{0};
 u32 g_big_logged = 0;
 
 // The heap's growth: newlib's malloc asks _sbrk_r for more of the heap when no free block fits
-// (the link wraps it), past the largest it has been. The allocation that made it grow is noted with its caller, and the heartbeat
-// logs it: an arena that keeps growing while the bytes in use don't is fragmentation, which ended a
-// long session in an abort (docs/vita/ROADMAP.md, Next). Allocations inside newlib (stdio) don't go
-// through the wrapped malloc, so their growth is put on the next allocation that does.
+// (the link wraps it), past the largest it has been. The allocation that made it grow is noted with
+// its caller, and the heartbeat logs it: an arena that keeps growing while the bytes in use don't
+// is fragmentation, which ended a long session in an abort (docs/vita/ROADMAP.md, Next).
+// Allocations inside newlib (stdio) don't go through the wrapped malloc, so their growth is put on
+// the next allocation that does.
 std::atomic<u32> g_sbrk_grew{0};  // bytes since the last allocation looked at
 struct Growth {
   u32 grew, size;
@@ -121,6 +128,372 @@ void note_big(size_t size, const void* caller, const void* ptr) {
 }
 }  // namespace
 
+// OG_VITA_HEAP_MAP=<heartbeats> (env.txt): every that many heartbeats, boot.log maps newlib's
+// heap: its free blocks by size, what is in use by caller, and the callers of the blocks right
+// after a free block of 64 KB or more, which keep it from joining the free memory past them. The
+// link wraps newlib's _malloc_r and _realloc_r (every allocation, stdio's too) to note each
+// block's caller in a table outside the heap; a collision in it loses the older entry, so the
+// callers are a sample. Off by default (docs/vita/README.md).
+namespace {
+struct Owner {
+  u32 ptr, caller;
+};
+constexpr u32 kOwnerBits = 19;
+Owner* g_owners = nullptr;
+u32 g_heap_map_every = 0;
+
+inline u32 owner_slot(const void* p) {
+  return ((u32)(uintptr_t)p >> 3) * 2654435761u >> (32 - kOwnerBits);
+}
+inline void set_owner(const void* p, const void* caller) {
+  if (g_owners && p) {
+    g_owners[owner_slot(p)] = {(u32)(uintptr_t)p, (u32)(uintptr_t)caller};
+  }
+}
+inline u32 owner_of(const void* p) {
+  const Owner& o = g_owners[owner_slot(p)];
+  return o.ptr == (u32)(uintptr_t)p ? o.caller : 0;
+}
+}  // namespace
+
+extern "C" {
+// newlib's malloc (dlmalloc 2.6): where the heap starts, and its bins, of which the third entry is
+// the top chunk
+extern char* __malloc_sbrk_base;
+extern void* __malloc_av_[];
+void __malloc_lock(struct _reent*);
+void __malloc_unlock(struct _reent*);
+void* __real__malloc_r(struct _reent* r, size_t size);
+void* __real__realloc_r(struct _reent* r, void* p, size_t size);
+void* __real__calloc_r(struct _reent* r, size_t n, size_t size);
+void* __real__memalign_r(struct _reent* r, size_t align, size_t size);
+void __real__free_r(struct _reent* r, void* p);
+}
+
+// The level heap (Jak 1): what the renderer's loader thread allocates while it reads a level (the
+// level's data, which stays until the level is unloaded) comes from a block of its own, not from
+// newlib's heap. In newlib's heap, levels coming and going left holes that the renderer's and the
+// game's small long-lived blocks then landed in, and in long sessions its free memory ended in
+// pieces under 1 MB until an allocation of a few MB failed (docs/vita/ROADMAP.md, Next 5). Here
+// only levels share the block. When it's full the loader falls back to newlib's heap. A block is
+// freed into the heap it came from, whichever thread frees it.
+namespace {
+#if defined(OG_VITA_NO_RENDERER)
+constexpr u32 kLevelHeap = 0;
+#else
+constexpr u32 kLevelHeap = (OG_VITA_GAME[3] == '1' ? OG_VITA_LEVEL_HEAP_MB : 0) * 1024 * 1024;
+#endif
+SceClibMspace g_level_heap = nullptr;
+char* g_level_lo = nullptr;
+char* g_level_hi = nullptr;
+// the loader thread, by its TLS pointer (TPIDRURO: one instruction, where sceKernelGetThreadId is
+// a call into the kernel library for every allocation)
+std::atomic<u32> g_level_thread{0};
+inline u32 thread_tls() {
+  u32 v;
+  asm volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
+  return v;
+}
+// set by the loader thread around newlib functions that work on newlib's chunks themselves
+bool g_level_bypass = false;
+SceKernelLwMutexWork g_level_lock;
+u32 g_level_fallbacks = 0;
+u64 g_level_fallback_bytes = 0;
+u64 g_level_in_use = 0, g_level_peak = 0;  // (the mspace's own stats are zero in Vita3K)
+
+inline bool in_level_heap(const void* p) {
+  return (const char*)p >= g_level_lo && (const char*)p < g_level_hi;
+}
+inline bool on_level_thread() {
+  u32 t = g_level_thread.load(std::memory_order_relaxed);
+  return t && thread_tls() == t;
+}
+inline bool for_level_heap() {
+  return g_level_heap && on_level_thread() && !g_level_bypass;
+}
+struct LevelLock {
+  LevelLock() { sceKernelLockLwMutex(&g_level_lock, 1, nullptr); }
+  ~LevelLock() { sceKernelUnlockLwMutex(&g_level_lock, 1); }
+};
+// Each block starts with its size, 8 bytes before what malloc returns (keeping newlib's 8-byte
+// alignment): Vita3K doesn't implement the mspace's usable size or stats.
+constexpr size_t kLevelHeader = 8;
+inline size_t level_size(void* p) {
+  return *(u32*)((char*)p - kLevelHeader);
+}
+void* level_alloc(size_t size, bool zero) {
+  void* raw;
+  {
+    LevelLock l;
+    raw = zero ? sceClibMspaceCalloc(g_level_heap, 1, size + kLevelHeader)
+               : sceClibMspaceMalloc(g_level_heap, size + kLevelHeader);
+    if (raw) {
+      g_level_in_use += size;
+      g_level_peak = std::max(g_level_peak, g_level_in_use);
+    } else {
+      g_level_fallbacks++;
+      g_level_fallback_bytes += size;
+    }
+  }
+  if (!raw) {
+    return nullptr;
+  }
+  *(u32*)raw = (u32)size;
+  return (char*)raw + kLevelHeader;
+}
+void level_free(void* p) {
+  LevelLock l;
+  g_level_in_use -= std::min<u64>(level_size(p), g_level_in_use);
+  sceClibMspaceFree(g_level_heap, (char*)p - kLevelHeader);
+}
+// nullptr when the heap is full (p is then still allocated)
+void* level_realloc(void* p, size_t size) {
+  LevelLock l;
+  const size_t old = level_size(p);
+  void* raw = sceClibMspaceRealloc(g_level_heap, (char*)p - kLevelHeader, size + kLevelHeader);
+  if (!raw) {
+    return nullptr;
+  }
+  g_level_in_use += size;
+  g_level_in_use -= std::min<u64>(old, g_level_in_use);
+  g_level_peak = std::max(g_level_peak, g_level_in_use);
+  *(u32*)raw = (u32)size;
+  return (char*)raw + kLevelHeader;
+}
+
+__attribute__((constructor(102))) void create_level_heap() {
+  if (!kLevelHeap) {
+    return;
+  }
+  SceUID block =
+      sceKernelAllocMemBlock("level-heap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, kLevelHeap, nullptr);
+  void* base = nullptr;
+  if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) {
+    return;  // (logged by vita::level_heap_stats)
+  }
+  sceKernelCreateLwMutex(&g_level_lock, "level-heap", 0, 0, nullptr);
+  g_level_heap = sceClibMspaceCreate(base, kLevelHeap);
+  if (g_level_heap) {
+    g_level_lo = (char*)base;
+    g_level_hi = (char*)base + kLevelHeap;
+  }
+}
+}  // namespace
+
+extern "C" {
+void* __wrap__malloc_r(struct _reent* r, size_t size) {
+  void* p = for_level_heap() ? level_alloc(size, false) : nullptr;
+  if (!p) {
+    p = __real__malloc_r(r, size);
+  }
+  set_owner(p, __builtin_return_address(0));
+  return p;
+}
+void __wrap__free_r(struct _reent* r, void* p) {
+  if (in_level_heap(p)) {
+    level_free(p);
+  } else {
+    __real__free_r(r, p);
+  }
+}
+void* __wrap__realloc_r(struct _reent* r, void* old, size_t size) {
+  void* p;
+  if (in_level_heap(old)) {
+    p = level_realloc(old, size);
+    if (!p && size) {
+      // the level heap is full: into newlib's heap
+      if ((p = __real__malloc_r(r, size))) {
+        memcpy(p, old, std::min(level_size(old), size));
+        level_free(old);
+      }
+    }
+  } else if (!old && for_level_heap()) {
+    p = level_alloc(size, false);
+    if (!p) {
+      p = __real__malloc_r(r, size);
+    }
+  } else {
+    // newlib's realloc of its own block (its _malloc_r is wrapped, so keep it in newlib's heap)
+    const bool mine = on_level_thread();
+    const bool bypass = g_level_bypass;
+    if (mine) {
+      g_level_bypass = true;
+    }
+    p = __real__realloc_r(r, old, size);
+    if (mine) {
+      g_level_bypass = bypass;
+    }
+  }
+  set_owner(p, __builtin_return_address(0));
+  return p;
+}
+void* __wrap__calloc_r(struct _reent* r, size_t n, size_t size) {
+  if (for_level_heap() && (n == 0 || size <= 0xffffffffu / n)) {
+    if (void* p = level_alloc(n * size, true)) {
+      return p;
+    }
+    // newlib's calloc clears the block by its chunk header: keep its malloc in newlib's heap
+    g_level_bypass = true;
+    void* p = __real__calloc_r(r, n, size);
+    g_level_bypass = false;
+    return p;
+  }
+  return __real__calloc_r(r, n, size);
+}
+void* __wrap__memalign_r(struct _reent* r, size_t align, size_t size) {
+  // newlib's memalign splits the block its malloc returns by its chunk headers
+  if (for_level_heap()) {
+    g_level_bypass = true;
+    void* p = __real__memalign_r(r, align, size);
+    g_level_bypass = false;
+    return p;
+  }
+  return __real__memalign_r(r, align, size);
+}
+}
+
+namespace vita {
+void use_level_heap() {
+  g_level_thread = thread_tls();
+  void* probe = malloc(1024);
+  console("[vita] level heap for thread %x (TLS %x, then %x, a malloc %s): %s",
+          (unsigned)sceKernelGetThreadId(), (unsigned)g_level_thread.load(), thread_tls(),
+          in_level_heap(probe) ? "in it" : "not in it", level_heap_stats().c_str());
+  free(probe);
+}
+
+std::string level_heap_stats() {
+  if (!kLevelHeap) {
+    return "";
+  }
+  if (!g_level_heap) {
+    return fmt::format("level heap: couldn't get {} MB", kLevelHeap >> 20);
+  }
+  u64 in_use, peak, fallback_bytes;
+  u32 fallbacks;
+  {
+    LevelLock l;
+    in_use = g_level_in_use;
+    peak = g_level_peak;
+    fallbacks = g_level_fallbacks;
+    fallback_bytes = g_level_fallback_bytes;
+  }
+  return fmt::format("level heap {} MB used of {} (peak {}), {} allocations ({} MB) fell back",
+                     in_use >> 20, kLevelHeap >> 20, peak >> 20, fallbacks, fallback_bytes >> 20);
+}
+}  // namespace vita
+
+namespace {
+struct CallerTotal {
+  u32 caller, count, bytes;
+};
+constexpr u32 kCallerTotals = 1024;
+// filled with the heap's lock held, which rules out allocating
+CallerTotal g_in_use[kCallerTotals], g_pins[kCallerTotals];
+
+void add_caller(CallerTotal* table, u32 caller, u32 bytes) {
+  for (u32 i = (caller >> 2) % kCallerTotals, n = 0; n < kCallerTotals;
+       i = (i + 1) % kCallerTotals, n++) {
+    if (table[i].count == 0 || table[i].caller == caller) {
+      table[i].caller = caller;
+      table[i].count++;
+      table[i].bytes += bytes;
+      return;
+    }
+  }
+}
+
+void log_top(const char* what, CallerTotal* table, int n) {
+  std::sort(table, table + kCallerTotals,
+            [](const CallerTotal& a, const CallerTotal& b) { return a.bytes > b.bytes; });
+  for (int i = 0; i < n && table[i].count; i++) {
+    vita::console(
+        "[vita] heap map: %s %u KB in %u from free_main_memory%+d", what, table[i].bytes >> 10,
+        table[i].count,
+        table[i].caller ? (int)((intptr_t)table[i].caller - (intptr_t)&vita::free_main_memory) : 0);
+  }
+}
+}  // namespace
+
+namespace vita {
+void log_heap_map(const char* when) {
+  if (!g_owners) {
+    return;
+  }
+  memset(g_in_use, 0, sizeof(g_in_use));
+  memset(g_pins, 0, sizeof(g_pins));
+  constexpr u32 kKB = 1024;
+  u32 free_bytes[4] = {}, free_count[4] = {};  // < 4 KB, < 64 KB, < 1 MB, larger
+  u32 in_use = 0, in_use_count = 0, largest = 0, top_size = 0, chunks = 0;
+  bool reached_top = false;
+  __malloc_lock(_REENT);
+  char* base = __malloc_sbrk_base;
+  char* top = (char*)__malloc_av_[2];
+  if (base != (char*)-1 && top) {
+    // the first chunk's user memory (8 bytes past the chunk) is 8-aligned
+    char* p = base;
+    if (u32 mis = ((uintptr_t)p + 8) & 7) {
+      p += 8 - mis;
+    }
+    u32 prev_free = 0;
+    while (p < top) {
+      u32 size = *(u32*)(p + 4) & ~3u;
+      char* next = p + size;
+      if (size < 16 || next > top) {
+        break;
+      }
+      chunks++;
+      if (*(u32*)(next + 4) & 1) {  // the next chunk's PREV_INUSE
+        in_use += size;
+        in_use_count++;
+        u32 caller = owner_of(p + 8);
+        add_caller(g_in_use, caller, size);
+        if (prev_free >= 64 * kKB) {
+          add_caller(g_pins, caller, size);
+        }
+        prev_free = 0;
+      } else {
+        int k = size < 4 * kKB ? 0 : size < 64 * kKB ? 1 : size < 1024 * kKB ? 2 : 3;
+        free_bytes[k] += size;
+        free_count[k]++;
+        largest = std::max(largest, size);
+        prev_free = size;
+      }
+      p = next;
+    }
+    reached_top = p == top;
+    top_size = *(u32*)(top + 4) & ~3u;
+  }
+  __malloc_unlock(_REENT);
+  console(
+      "[vita] heap map (%s): %u chunks%s, in use %u MB in %u, free %u KB in %u under 4 KB, %u KB "
+      "in "
+      "%u under 64 KB, %u KB in %u under 1 MB, %u KB in %u larger; largest free %u KB, top %u KB",
+      when, chunks, reached_top ? "" : " (walk stopped short of the top)", in_use >> 20,
+      in_use_count, free_bytes[0] / kKB, free_count[0], free_bytes[1] / kKB, free_count[1],
+      free_bytes[2] / kKB, free_count[2], free_bytes[3] / kKB, free_count[3], largest / kKB,
+      top_size / kKB);
+  log_top("in use", g_in_use, 16);
+  log_top("after a free block of 64 KB+", g_pins, 16);
+}
+}  // namespace vita
+
+namespace {
+void start_heap_map(u32 every) {
+  constexpr u32 bytes = sizeof(Owner) << kOwnerBits;
+  SceUID block =
+      sceKernelAllocMemBlock("heap-owners", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, bytes, nullptr);
+  void* base = nullptr;
+  if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) {
+    vita::console("[vita] no memory for the heap map's table: 0x%08x", (unsigned)block);
+    return;
+  }
+  memset(base, 0, bytes);
+  g_owners = (Owner*)base;
+  g_heap_map_every = every;
+}
+}  // namespace
+
 extern "C" {
 void* __real__sbrk_r(struct _reent* r, ptrdiff_t incr);
 void* __wrap__sbrk_r(struct _reent* r, ptrdiff_t incr) {
@@ -144,11 +517,13 @@ void* __real__Znwj(size_t size);
 void* __real__Znaj(size_t size);
 void* __wrap_malloc(size_t size) {
   void* p = __real_malloc(size);
+  set_owner(p, __builtin_return_address(0));
   note_big(size, __builtin_return_address(0), p);
   return p;
 }
 void* __wrap_memalign(size_t align, size_t size) {
   void* p = __real_memalign(align, size);
+  set_owner(p, __builtin_return_address(0));
   note_big(size, __builtin_return_address(0), p);
   return p;
 }
@@ -157,9 +532,11 @@ void* __wrap_memalign(size_t align, size_t size) {
 // has left. libstdc++'s new is malloc, so this tries malloc and lets the real new throw.
 static void* new_or_log(size_t size, const void* caller, void* (*real_new)(size_t)) {
   if (void* p = __real_malloc(size ? size : 1)) {
+    set_owner(p, caller);
     note_big(size, caller, p);
     return p;
   }
+  vita::log_heap_map("before a failed new");
   vita::console("[vita] new of %u KB failed, from free_main_memory%+d; largest free block %u KB",
                 (unsigned)(size >> 10), (int)((intptr_t)caller - (intptr_t)&vita::free_main_memory),
                 (unsigned)(vita::largest_free_block() >> 10));
@@ -275,6 +652,9 @@ void start_watchdog() {
       console("[vita] heartbeat %d: steady %lld ms, process %llu ms, heap used %u MB of %u MB", i,
               (long long)ms, (unsigned long long)(sceKernelGetProcessTimeWide() / 1000),
               (unsigned)(mi.uordblks >> 20), (unsigned)(mi.arena >> 20));
+      if (std::string level = level_heap_stats(); !level.empty()) {
+        console("[vita]   %s", level.c_str());
+      }
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
       console("[vita]   EE: %s", vita_commands::status().c_str());
       const u32 grown = g_growth_count.load();
@@ -287,6 +667,9 @@ void start_watchdog() {
             g.grew >> 10, (unsigned)(mi.arena >> 20), g.size >> 10,
             (int)((intptr_t)g.caller - (intptr_t)&free_main_memory), (unsigned)g.thread,
             g.renderer[0] ? g.renderer : "-");
+      }
+      if (g_heap_map_every && i % g_heap_map_every == 0) {
+        log_heap_map("heartbeat");
       }
       for (u32 n = std::min(g_big_count.load(), kBigAllocs); g_big_logged < n; g_big_logged++) {
         const BigAlloc& b = g_big[g_big_logged];
@@ -319,9 +702,8 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   bool have_env, have_emulator_env;
   // emulator-env.txt: settings for Vita3K that vita-data.py writes into its memory card only (a
   // Vita's bundle has none), then env.txt, a run's own, which can override them
-  std::string env =
-      read_file(std::string(data_dir()) + "/emulator-env.txt", &have_emulator_env) + "\n" +
-      read_file(std::string(data_dir()) + "/env.txt", &have_env);
+  std::string env = read_file(std::string(data_dir()) + "/emulator-env.txt", &have_emulator_env) +
+                    "\n" + read_file(std::string(data_dir()) + "/env.txt", &have_env);
   for (size_t pos = 0; pos < env.size();) {
     size_t end = env.find('\n', pos);
     std::string line = env.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
@@ -337,6 +719,9 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   }
   if (const char* big = getenv("OG_VITA_BIG_ALLOCS")) {
     g_big_threshold = (u32)atoi(big) << 10;
+  }
+  if (const char* every = getenv("OG_VITA_HEAP_MAP")) {
+    start_heap_map((u32)std::max(1, atoi(every)));
   }
   static std::vector<std::string> args;
   args.clear();

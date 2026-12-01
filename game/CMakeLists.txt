@@ -565,10 +565,12 @@ if(VITA)
     endif()
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gk-vita.ld" "${og_vita_ld_script}")
     target_link_options(gk PRIVATE "-Wl,-T,${CMAKE_CURRENT_BINARY_DIR}/gk-vita.ld")
-    # OG_VITA_BIG_ALLOCS's log of big allocations, and the heap's growth with the allocation
-    # that grew it (game/vita/vita_platform.cpp)
+    # OG_VITA_BIG_ALLOCS's log of big allocations, the heap's growth with the allocation that
+    # grew it, OG_VITA_HEAP_MAP's callers, and the level heap (game/vita/vita_platform.cpp)
     target_link_options(gk PRIVATE -Wl,--wrap=malloc -Wl,--wrap=memalign -Wl,--wrap=_Znwj
-                        -Wl,--wrap=_Znaj -Wl,--wrap=_sbrk_r)
+                        -Wl,--wrap=_Znaj -Wl,--wrap=_sbrk_r -Wl,--wrap=_malloc_r
+                        -Wl,--wrap=_realloc_r -Wl,--wrap=_free_r -Wl,--wrap=_calloc_r
+                        -Wl,--wrap=_memalign_r)
     if(OG_VITA_RENDERER)
         # vitaGL's copies to address 0 are skipped and logged (game/vita/vita_display.cpp)
         target_link_options(gk PRIVATE -Wl,--wrap=sceClibMemcpy -Wl,--wrap=sceDmacMemcpy)

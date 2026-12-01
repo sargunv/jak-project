@@ -7,9 +7,17 @@
  */
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 #include "common/common_types.h"
+
+// Jak 1's main memory beside GOAL memory's 64 MB (vita_platform.cpp): newlib's heap, the level
+// heap (the renderer's loader's data) and vitaGL's main memory pool past its first 8 MB
+// (vita_display.cpp), so that levels coming and going don't fragment newlib's heap.
+#define OG_VITA_JAK1_MAIN_MB 280
+#define OG_VITA_LEVEL_HEAP_MB 64
+#define OG_VITA_JAK1_GL_EXTRA_MB 40
 
 namespace vita {
 
@@ -27,6 +35,16 @@ size_t free_main_memory();
 //! The largest block newlib's heap could allocate now (to 64 KB), for the log: its free memory
 //! can be in pieces.
 size_t largest_free_block();
+
+//! Allocations on the calling thread (the renderer's loader) come from the level heap, a block of
+//! their own, while it has room (vita_platform.cpp).
+void use_level_heap();
+//! The level heap's use, for the heartbeat ("" without one).
+std::string level_heap_stats();
+
+//! With OG_VITA_HEAP_MAP set, a map of newlib's heap in boot.log: free blocks by size, and the
+//! callers of the blocks in use (vita_platform.cpp).
+void log_heap_map(const char* when);
 
 //! A line on the console (stdout) and in <data_dir>/log/boot.log, for what happens before the
 //! game's log opens, and crashes.
