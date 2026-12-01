@@ -262,28 +262,30 @@ Jak 1:
    frames.
 8. Phase 2 on a Vita: run `opengoal-jak1-n0t0.vpk` and
    `opengoal-jak1-default.vpk` (both in `~/.cache/jak-vita-port/m3int/`, built
-   from the merged tree; steps in the README's [On a Vita](README.md#on-a-vita))
-   through the same deterministic play and compare their `[perf]` lines, and run
-   the updated bench. Then, if narrowing pays: narrow more by proof (loop
-   counters: `dotimes` keeps an `int` 64-bit, which needs a range analysis), and
-   find which structure-typed registers hold something other than an address
-   (level 2 breaks replays from frame 1). Calls to the C kernel's functions with
-   a typed signature go through an adapter (an extra call): typed entries for
-   them would remove it. Pointer-like arguments in 32 bits (`p`) are off by
-   default since the cleanup track: with them the replay at `finalboss-fight`
-   differed from the desktop in its DMA chain from frame 952 (268 of 4203
-   frames, a few ulps of a particle's position; game state equal). A bisect by
-   object (each object's IR from a `pPf` or a `Pf` translation) found
-   `generic-obs`, and one by function (functions given back their `Pf` bodies)
-   found `part-tracker-init`'s typed body alone. Its IR reads the same as the
-   64-bit body's; 256 bytes of junk in that body's frame don't change the
-   result, nor does scrubbing the stack at a thread's start or at
-   `reset-and-call`; in the bisect's builds all three of its typed calls went
-   through adapters. Not found. `p` was most of the size gain (VPK 12.22 MB with
-   it, 12.61 without); to bring it back, find what reads differently after
-   `part-tracker-init` (a frame dump with `GOAL2C_FINGERPRINT_DUMP=952`, the
-   part-tracker's heap, `enter-state`'s argument registers, which `go` passes
-   unset). The bisect's tools are in the cleanup notes.
+   from the merged tree with pointer-like arguments typed; today's default,
+   without, is `~/.cache/jak-vita-port/cleanup/opengoal-jak1-default.vpk`; steps
+   in the README's [On a Vita](README.md#on-a-vita)) through the same
+   deterministic play and compare their `[perf]` lines, and run the updated
+   bench. Then, if narrowing pays: narrow more by proof (loop counters:
+   `dotimes` keeps an `int` 64-bit, which needs a range analysis), and find
+   which structure-typed registers hold something other than an address (level 2
+   breaks replays from frame 1). Calls to the C kernel's functions with a typed
+   signature go through an adapter (an extra call): typed entries for them would
+   remove it. Pointer-like arguments in 32 bits (`p`) are off by default since
+   the cleanup track: with them the replay at `finalboss-fight` differed from
+   the desktop in its DMA chain from frame 952 (268 of 4203 frames, a few ulps
+   of a particle's position; game state equal). A bisect by object (each
+   object's IR from a `pPf` or a `Pf` translation) found `generic-obs`, and one
+   by function (functions given back their `Pf` bodies) found
+   `part-tracker-init`'s typed body alone. Its IR reads the same as the 64-bit
+   body's; 256 bytes of junk in that body's frame don't change the result, nor
+   does scrubbing the stack at a thread's start or at `reset-and-call`; in the
+   bisect's builds all three of its typed calls went through adapters. Not
+   found. `p` was most of the size gain (VPK 12.22 MB with it, 12.61 without);
+   to bring it back, find what reads differently after `part-tracker-init` (a
+   frame dump with `GOAL2C_FINGERPRINT_DUMP=952`, the part-tracker's heap,
+   `enter-state`'s argument registers, which `go` passes unset). The bisect's
+   tools are in the cleanup notes.
 9. The renderer in the game runtime: the distort sprites (heat haze) are off on
    the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
    `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
