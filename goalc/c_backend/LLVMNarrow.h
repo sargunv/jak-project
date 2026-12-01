@@ -47,6 +47,13 @@ struct NarrowInput {
   std::map<int, u8> assumed;
   //! The target's pointers are 32 bits (the Vita): GOAL addresses need only their low 32 bits.
   bool ptr32 = false;
+  //! Values (as in the lines, or constants) whose classes to report in query_classes: what is
+  //! proven of each before any narrowing (0: nothing).
+  std::vector<std::string> query;
+  std::vector<u8>* query_classes = nullptr;
+  //! A register whose address is taken reads as unknown (something may write it through the
+  //! address), for query_classes.
+  bool taken_unknown = false;
 };
 
 struct NarrowStats {

@@ -415,6 +415,12 @@ std::map<int, u8> narrow_registers(NarrowInput& input, NarrowStats* stats) {
     if (v == "poison" || v == "undef") {
       return kSZ;
     }
+    // uintptr_t's maximum (stack addresses are masked with it): 2^32 - 1 with 32-bit pointers.
+    // Only for query_classes, so the narrowing itself stays as it was validated.
+    if (input.ptr32 && input.query_classes &&
+        v == "ptrtoint (ptr inttoptr (i64 -1 to ptr) to i64)") {
+      return kNarrowZ;
+    }
     auto it = cls.find(v);
     return it == cls.end() ? 0 : it->second;
   };
@@ -446,7 +452,9 @@ std::map<int, u8> narrow_registers(NarrowInput& input, NarrowStats* stats) {
         const auto& op = in.op;
         if (in.load_var >= 0) {
           auto it = var_cls.find(in.load_var);
-          r = it == var_cls.end() ? 0 : it->second;
+          r = it == var_cls.end() || (input.taken_unknown && excluded.count(in.load_var))
+                  ? 0
+                  : it->second;
         } else if (op == "sext") {
           r = (in.from == "i1" || in.from == "i8" || in.from == "i16" || in.from == "i32")
                   ? kNarrowS
@@ -560,6 +568,13 @@ std::map<int, u8> narrow_registers(NarrowInput& input, NarrowStats* stats) {
     }
     if (!pinned.empty()) {
       forward();
+    }
+  }
+
+  if (input.query_classes) {
+    input.query_classes->clear();
+    for (auto& v : input.query) {
+      input.query_classes->push_back(value_class(v));
     }
   }
 

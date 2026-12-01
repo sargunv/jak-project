@@ -77,6 +77,10 @@ struct LLOptions {
   //! callee's GOAL type calls the typed entry when the codes match, or else an adapter to the
   //! 64-bit entry. Needs types.
   bool typed_calls = false;
+  //! With typed_calls: each typed call with pointer-like arguments tells the runtime
+  //! (g2c_rt_wide_arg) when one of them has a nonzero upper half and the callee's typed entry
+  //! isn't the expected one, so the adapter drops that half (GOAL2C_CHECK_WIDE=1).
+  bool check_wide = false;
   //! goalc's type system, for narrow_types and typed_calls.
   const TypeSystem* types = nullptr;
 };
@@ -211,6 +215,17 @@ class LLFunctionWriter {
   std::vector<std::string> m_entry;  // allocas, in the entry block
   std::set<std::string> m_entry_names;
   std::vector<std::pair<int, std::string>> m_body;
+
+  //! A typed call, whose classes finish decides: a 'p' argument is 'w' where its value isn't
+  //! proven to be a zero-extended 32-bit one (a handle passed as a pointer keeps its pid).
+  struct TypedCall {
+    std::string sig;               // the classes the callee's GOAL type gives
+    std::string use;               // the classes used
+    std::string fv, fo, code, tp;  // function object (GPR, pointer), its code, its typed entry
+    std::vector<std::string> vals;
+  };
+  std::vector<TypedCall> m_typed_calls;
+  std::vector<std::string> expand_typed_call(int k) const;
 };
 
 struct LLFileResult {
@@ -223,6 +238,10 @@ struct LLFileResult {
   //! Typed convention: functions with a typed entry, signatures of typed calls.
   int typed_functions = 0;
   int typed_call_sigs = 0;
+  //! Pointer-like arguments kept in 64 bits because the body looks at their upper half.
+  int wide_pointer_args = 0;
+  //! Typed calls' pointer-like arguments kept in 64 bits: not proven zero-extended.
+  int wide_call_args = 0;
 };
 
 //! Translates every function of a FileEnv to an LLVM IR module (the top level too, except in

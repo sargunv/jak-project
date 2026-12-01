@@ -853,6 +853,40 @@ ret i64 %t1)",
   EXPECT_EQ(r.kinds[1], goal2c::kNarrowZ);
 }
 
+TEST(Goal2LLNarrow, QueryClasses) {
+  // what typed calls ask before passing a pointer-like argument in 32 bits: a zero-extended load
+  // and a stack address (masked with uintptr_t's maximum, 32 bits on the Vita) are proven; a
+  // handle (pid << 32 | pointer) isn't, nor is a register whose address is taken
+  std::vector<std::string> lines = {
+      "%t0 = load i32, ptr %p, align 1",
+      "%t1 = zext i32 %t0 to i64",
+      "store i64 %t1, ptr %v0",
+      "%t2 = load i64, ptr %v0",
+      "%t3 = and i64 %a0, ptrtoint (ptr inttoptr (i64 -1 to ptr) to i64)",
+      "%t4 = shl i64 %a1, 32",
+      "%t5 = or i64 %t4, %t1",
+      "store i64 %t1, ptr %v1",
+      "%t6 = ptrtoint ptr %v1 to i64",
+      "%t7 = load i64, ptr %v1",
+      "ret i64 %t2",
+  };
+  std::vector<u8> classes;
+  goal2c::NarrowInput input;
+  input.lines = &lines;
+  input.candidates = {0, 1};
+  input.ptr32 = true;
+  input.query = {"%t2", "%t3", "%t5", "%t7", "16"};
+  input.query_classes = &classes;
+  input.taken_unknown = true;
+  goal2c::narrow_registers(input);
+  ASSERT_EQ(classes.size(), 5u);
+  EXPECT_TRUE(classes[0] & goal2c::kNarrowZ);
+  EXPECT_TRUE(classes[1] & goal2c::kNarrowZ);
+  EXPECT_FALSE(classes[2] & goal2c::kNarrowZ);
+  EXPECT_FALSE(classes[3] & goal2c::kNarrowZ);
+  EXPECT_TRUE(classes[4] & goal2c::kNarrowZ);
+}
+
 TEST(Goal2LLNarrow, MasksAndShifts) {
   // (logand x #xffff) needs only x's low bits; a shift right by 32 of anything is zero-extended
   auto r = narrow_text(R"(store i64 %a0, ptr %v0

@@ -66,6 +66,10 @@ class CFunctionWriter {
     //! goal2ll's typed calling convention: the signatures ("pw:p") of this file's typed calls,
     //! each needing an adapter to the 64-bit convention.
     std::set<std::string> typed_sigs;
+    //! Pointer-like arguments kept in 64 bits because the body looks at their upper half.
+    int wide_pointer_args = 0;
+    //! Typed calls' pointer-like arguments kept in 64 bits: not proven zero-extended.
+    int wide_call_args = 0;
   };
 
   CFunctionWriter(const FunctionEnv* env, FileState* file);
