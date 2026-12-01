@@ -2,6 +2,9 @@
 
 #include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/opengl_renderer/dma_helpers.h"
+#ifdef __vita__
+#include "game/vita/vita_platform.h"
+#endif
 
 #include "third-party/imgui/imgui.h"
 
@@ -416,6 +419,10 @@ bool TFragment::setup_for_level(const std::vector<tfrag3::TFragmentTreeKind>& tr
   m_load_id = lev_data->load_id;
 
   if (m_level_name != level) {
+#ifdef __vita__
+    // the level's draws live as long as the level: in the level heap, not among newlib's blocks
+    vita::LevelAllocations level_allocations;
+#endif
     update_load(tree_kinds, lev_data);
     m_has_level = true;
     m_textures = &lev_data->textures;

@@ -572,7 +572,8 @@ if(VITA)
     target_link_options(gk PRIVATE -Wl,--wrap=malloc -Wl,--wrap=memalign -Wl,--wrap=_Znwj
                         -Wl,--wrap=_Znaj -Wl,--wrap=_sbrk_r -Wl,--wrap=_malloc_r
                         -Wl,--wrap=_realloc_r -Wl,--wrap=_free_r -Wl,--wrap=_calloc_r
-                        -Wl,--wrap=_memalign_r)
+                        -Wl,--wrap=_memalign_r -Wl,--wrap=_ZnwjSt11align_val_t
+                        -Wl,--wrap=_ZnajSt11align_val_t)
     if(OG_VITA_RENDERER)
         # vitaGL's copies to address 0 are skipped and logged (game/vita/vita_display.cpp)
         target_link_options(gk PRIVATE -Wl,--wrap=sceClibMemcpy -Wl,--wrap=sceDmacMemcpy)

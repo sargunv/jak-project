@@ -1,6 +1,9 @@
 #include "Tie3.h"
 
 #include "game/graphics/opengl_renderer/FrameCapture.h"
+#ifdef __vita__
+#include "game/vita/vita_platform.h"
+#endif
 #include "common/global_profiler/GlobalProfiler.h"
 #include "common/log/log.h"
 #include "common/util/Assert.h"
@@ -132,6 +135,10 @@ bool bind_tie_chunk(const std::vector<GLuint>& vaos,
  */
 void Tie3::load_from_fr3_data(const LevelData* loader_data) {
   auto ul = scoped_prof("update-load");
+#ifdef __vita__
+  // the level's draws live as long as the level: in the level heap, not among newlib's blocks
+  vita::LevelAllocations level_allocations;
+#endif
   const tfrag3::Level* lev_data = loader_data->level.get();
   m_wind_vectors.clear();
 
