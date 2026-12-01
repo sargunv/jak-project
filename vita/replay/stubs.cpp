@@ -89,3 +89,22 @@ void log_gl_memory(const char* when) {
       (unsigned)(textures / MB));
 }
 }  // namespace vita
+
+// vitaGL's allocations it gave up on, which the loader checks (game/vita/vita_display.cpp counts
+// them in the game runtime; the replay app doesn't)
+extern "C" unsigned og_vitagl_failed_allocations() {
+  return 0;
+}
+
+// The game runtime's level heap (game/vita/vita_platform.cpp): the replay app's allocations all
+// come from newlib's heap
+#include "game/vita/vita_platform.h"
+namespace vita {
+void use_level_heap() {}
+LevelAllocations::LevelAllocations() {}
+LevelAllocations::~LevelAllocations() {}
+}  // namespace vita
+
+// the game the renderer draws (game/runtime.cpp); main.cpp sets it from the capture
+#include "common/versions/versions.h"
+GameVersion g_game_version = GameVersion::Jak1;

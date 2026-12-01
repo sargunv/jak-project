@@ -190,7 +190,7 @@ description = "Translate the renderer's shaders as the Vita build does (vitaGL's
 run = "python3 vita/scripts/check-vita-shaders.py"
 
 [tasks."vita:replay"]
-description = "Capture a Jak 1 frame on the desktop, draw it with the Vita's renderer in Vita3K, and compare the screenshots"
+description = "Capture a Jak 1 frame on the desktop (or take any game's capture with --capture), draw it with the Vita's renderer in Vita3K, and compare the screenshots"
 run = "uv run --no-project --with pillow==12.1.0 python vita/scripts/replay.py"
 
 [tasks."vita:run"]

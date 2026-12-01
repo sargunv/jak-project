@@ -34,7 +34,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/hello/`                                                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                        |
 | `vita/spike/`                                                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                       |
 | `vita/bench/`                                                   | The bench: goal2c's C against its LLVM IR, and narrowing (`OGVT00004`)                               |
-| `vita/replay/`                                                  | Draws a desktop frame capture with the renderer on vitaGL (`OGVT00005`)                              |
+| `vita/replay/`                                                  | Draws a frame capture (any game's) with the renderer on vitaGL (`OGVT00005`)                         |
 | `vita/common/`                                                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                                  |
 | `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                          |
 | `vita/tools/versions.sh`                                        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                           |
@@ -1362,6 +1362,15 @@ differs:
 
 ```sh
 mise run vita:replay --steps desktop,vita --only tie
+```
+
+`--capture` takes a capture made elsewhere, of any game, instead of making one:
+the game runtime's own (`vita:frame`'s `vita.fcap`) or a desktop one. The
+reference is then the capture drawn with all its levels (`desktop-all.png`);
+output is in `out/vita/replay/[<game>/]capture-<the capture's folder>/`:
+
+```sh
+mise run vita:replay --game jak2 --capture out/vita/frame/jak2/oracle-start-1600/vita.fcap --only sprite
 ```
 
 `render-replay` takes the same `--only`, and `--no-multidraw` (the Vita's mode:

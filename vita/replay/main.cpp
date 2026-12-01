@@ -3,9 +3,9 @@
 // on the Vita before the game runs there.
 //
 // Reads ux0:data/opengoal/replay/capture.fcap and the levels it names from
-// ux0:data/opengoal/out/jak1/fr3/ (copy both from the desktop: docs/vita/README.md). The shaders
-// are in the VPK. Draws the capture for kRunSeconds, presenting each frame, then exits; vita:run
-// takes the screenshot. Logs to ux0:data/opengoal/replay.log.
+// ux0:data/opengoal/out/<the capture's game>/fr3/ (vita:replay copies both from the desktop:
+// docs/vita/README.md). The shaders are in the VPK. Draws the capture for kRunSeconds, presenting
+// each frame, then exits; vita:run takes the screenshot. Logs to ux0:data/opengoal/replay.log.
 
 #include <cstdint>
 #include <exception>
@@ -35,6 +35,8 @@ using vita_log::log;
 // The newlib heap: what the renderer, the loader's level data and the capture get
 // (VitaSDK reads this symbol).
 unsigned int _newlib_heap_size_user = 276 * 1024 * 1024;
+
+extern GameVersion g_game_version;  // stubs.cpp
 
 namespace {
 
@@ -66,6 +68,24 @@ std::vector<std::string> split_lines(const std::string& text) {
   return lines;
 }
 
+// the capture's game's fr3 files, as the desktop's out/<game>/fr3
+std::string fr3_dir(GameVersion game) {
+  return std::string(kData) + "/out/" + game_version_names[game] + "/fr3";
+}
+
+int level_count(GameVersion game) {
+  switch (game) {
+    case GameVersion::Jak1:
+      return jak1::LEVEL_TOTAL;
+    case GameVersion::Jak2:
+      return jak2::LEVEL_TOTAL;
+    case GameVersion::Jak3:
+      return jak3::LEVEL_TOTAL;
+    default:
+      return jakx::LEVEL_TOTAL;
+  }
+}
+
 bool file_exists(const char* path) {
   SceIoStat st;
   return sceIoGetstat(path, &st) >= 0;
@@ -73,12 +93,12 @@ bool file_exists(const char* path) {
 
 // Reads the capture's levels as the loader does, without OpenGL: checks the data on the Vita's
 // 32-bit CPU where shaders can't compile (no libshacccg.suprx), and stops there.
-int check_levels(const FrameReplay& replay) {
+int check_levels(const FrameReplay& replay, GameVersion game) {
   std::vector<std::string> names = {"GAME"};
   auto levels = replay.levels();
   names.insert(names.end(), levels.begin(), levels.end());
   for (auto& name : names) {
-    const std::string path = std::string(kData) + "/out/jak1/fr3/" + name + ".fr3";
+    const std::string path = fr3_dir(game) + "/" + name + ".fr3";
     auto data = file_util::read_binary_file(path);
     auto decompressed = compression::decompress_zstd(data.data(), data.size());
     Serializer ser(decompressed.data(), decompressed.size());
@@ -127,8 +147,9 @@ int run(bool can_compile) {
   // unpack-hashes: log what the loader unpacks from each level, to compare with render-replay
   // --unpack-hashes on the desktop, and stop
   if (file_exists((std::string(kData) + "/replay/unpack-hashes").c_str())) {
+    const std::string dir = fr3_dir(capture.game);
     for (auto& name : FrameReplay(std::move(capture)).levels()) {
-      const std::string path = std::string(kData) + "/out/jak1/fr3/" + name + ".fr3";
+      const std::string path = dir + "/" + name + ".fr3";
       for (auto& line : fr3_unpack_hashes(path)) {
         log("unpack: %s %s", name.c_str(), line.c_str());
       }
@@ -138,7 +159,8 @@ int run(bool can_compile) {
 
   if (!can_compile) {
     log("replay: without libshacccg.suprx vitaGL can't compile shaders; checking the data only");
-    int result = check_levels(FrameReplay(std::move(capture)));
+    const auto game = capture.game;
+    int result = check_levels(FrameReplay(std::move(capture)), game);
     log("replay: data OK, stopped before drawing");
     return result;
   }
@@ -154,9 +176,9 @@ int run(bool can_compile) {
   log("replay: GL_VERSION=%s", (const char*)glGetString(GL_VERSION));
 
   const auto version = capture.game;
+  g_game_version = version;  // the loader's per-game choices read it
   auto texture_pool = std::make_shared<TexturePool>(version);
-  auto loader =
-      std::make_shared<Loader>(fs::path(std::string(kData) + "/out/jak1/fr3"), jak1::LEVEL_TOTAL);
+  auto loader = std::make_shared<Loader>(fs::path(fr3_dir(version)), level_count(version));
   log("replay: creating the renderer (compiles the shaders), heap %u MB used", heap_mb());
   OpenGLRenderer renderer(texture_pool, loader, version);
   log("replay: renderer created, heap %u MB used", heap_mb());
