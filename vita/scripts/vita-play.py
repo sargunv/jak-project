@@ -11,9 +11,10 @@ run vita:data) as a player would, with pad input sent through the command channe
 5. the warp gate's switch opens only with Geyser Rock's four power cells: Jak plays the training
    course for them by pad (training_course.py: the cell on the path, the seven scout fly crates,
    the precursor door's cell with blue eco from the vent, and the cliff's cell, then down on the
-   blue eco platform). A cell the route leaves out (level-nav.py training --no-cliff) is given as
-   its pickup does (adjust *game-info* 'fuel-cell <task>). --give-cells gives all four and skips
-   the course;
+   blue eco platform). That route is slow and breaks easily, so by default the four cells are
+   given as their pickups give them (adjust *game-info* 'fuel-cell <task>) and the course is
+   skipped; --play-course plays it. A cell the route leaves out (level-nav.py training
+   --no-cliff) is given;
 6. Jak walks onto the switch, then to the warp gate, steered by the left stick from his position
    (a closed loop: each step corrects the stick for the camera from how he moved the step before),
    and circle, circle uses the gate to Sandover (village1), where he runs;
@@ -425,9 +426,9 @@ def play(p: Play, args):
     if "target-attack" not in states and "target-running-attack" not in states:
         p.fail("square and circle didn't attack")
 
-    # 5. the four power cells: the training course by pad (training_course.py), or as their
-    # pickups would (--give-cells)
-    if args.give_cells:
+    # 5. the four power cells: as their pickups would, or the training course by pad
+    # (training_course.py, --play-course)
+    if not args.play_course:
         for name, task in TRAINING_CELLS.items():
             bits = struct.unpack("<I", struct.pack("<f", task))[0]  # the task, as a float's bits
             r = p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
@@ -593,9 +594,15 @@ if __name__ == "__main__":
     )
     ap.add_argument("--keep-card", action="store_true", help="keep the memory card and settings")
     ap.add_argument(
+        "--play-course",
+        action="store_true",
+        help="play the training course by pad for Geyser Rock's cells instead of giving them "
+        "through the command channel (slow and fragile)",
+    )
+    ap.add_argument(
         "--give-cells",
         action="store_true",
-        help="give Geyser Rock's cells through the command channel instead of playing the course",
+        help="no effect: giving the cells is the default (kept for old command lines)",
     )
     ap.add_argument("--timeout", type=int, default=2400, help="Vita3K's time limit, seconds")
     ap.add_argument(

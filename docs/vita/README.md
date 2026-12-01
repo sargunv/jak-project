@@ -935,7 +935,7 @@ plays the intro, and the sticks and buttons move Jak.
 ```sh
 mise run vita:play                         # about 15 minutes in Vita3K
 mise run vita:play --start training-start  # skips the menu, the save and the intro
-mise run vita:play --give-cells            # skips the training course
+mise run vita:play --play-course           # plays the training course by pad
 ```
 
 (`--start` is for working on the later steps. It closes the intro's task as the
@@ -992,13 +992,14 @@ recording, `vita/scripts/replays/jak-vita-route.txt`).
 `level-nav.py training --no-cliff` leaves the cliff out and walks back from the
 door (`DOOR_OUT`); `vita:play` then gives that cell as its pickup does.
 
-`--give-cells` gives all four cells through the command channel instead, as
-their pickups do (`(adjust *game-info* 'fuel-cell <task>)`,
-`method *game-info* 10`), and Jak walks back the way he ran. Either way he goes
-onto the gate's switch and to the gate under the left stick, steered from his
-position (`pos`) to the switch's and the gate's (`where`). Circle uses the gate,
-circle again picks Sandover (a press the gate didn't take is made again, as its
-state shows).
+By default the course is skipped (it is slow and breaks easily: Jak at a door
+that hasn't opened, back for more blue eco) and all four cells are given through
+the command channel instead, as their pickups do
+(`(adjust *game-info* 'fuel-cell <task>)`, `method *game-info* 10`), and Jak
+walks back the way he ran. Either way he goes onto the gate's switch and to the
+gate under the left stick, steered from his position (`pos`) to the switch's and
+the gate's (`where`). Circle uses the gate, circle again picks Sandover (a press
+the gate didn't take is made again, as its state shows).
 
 It fails when a step doesn't happen, on OpenGL errors, on a call without native
 code or a heap overrun in the log, or when a phase (title, menu, intro, Geyser
