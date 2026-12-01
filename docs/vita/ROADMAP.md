@@ -185,7 +185,11 @@ Jak 1:
    near 165 MB, the last growths after 1 KB allocations outside any renderer.
    Next: tie the steps to game events (continues, stages) and to the command
    channel's own traffic (each request opens files; newlib gives each `FILE` a 1
-   KB buffer), which a normal session doesn't have.
+   KB buffer), which a normal session doesn't have. The command channel alone
+   doesn't do it: two headless sessions at `finalboss-fight` side by side, one
+   answering 15,000 requests over 11.7 minutes and one idle, both held the heap
+   at 40 MB (arena 40 and 41 MB) with no growth past boot. The display (the
+   renderer) and deaths and continues are left to try.
 6. Bosses (`vita:mechanics`). Gol and Maia's robot is beaten (session 6): its
    blue, red and yellow stages get their last hit by `poke` (Jak's yellow eco
    shots hug the ground, projectile option 1, and the robot's shot attractor
