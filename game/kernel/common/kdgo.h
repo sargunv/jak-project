@@ -22,3 +22,7 @@ u32 InitRPC();
 void StopIOP();
 
 extern u32 sShowStallMsg;
+
+//! Set by Jak 3's overlord: 0 unless its DGO load waits for the EE's sync message, else a count of
+//! the IOP's work that changes as long as it does any. goal2c deterministic mode's RpcBusy uses it.
+extern u64 (*g_iop_stuck_token)();

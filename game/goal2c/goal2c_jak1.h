@@ -2,7 +2,7 @@
 
 /*!
  * @file goal2c_jak1.h
- * goal2c mixed mode for Jak 1 and Jak 2 in the desktop runtime, and the deterministic runs that
+ * goal2c mixed mode for Jak 1, 2 and 3 in the desktop runtime, and the deterministic runs that
  * check it (the file kept its name from when it was Jak 1's only).
  * From jak-vita (https://github.com/Diegoio68/jak-vita, ISC), by Diego and contributors; ported
  * to arm64 in this fork.
@@ -45,10 +45,10 @@ struct ObjectFileHeader;
 
 namespace goal2c_runtime {
 
-//! The games the switches work in: Jak 1, and Jak 2 (mixed mode, deterministic runs, level jumps
-//! and pad scripts; not GOAL2C_PROGRESS or the deterministic sound info yet).
+//! The games the switches work in: Jak 1, and Jak 2 and Jak 3 (mixed mode, deterministic runs,
+//! level jumps and pad scripts; not GOAL2C_PROGRESS or the deterministic sound info yet).
 inline bool game_supported(GameVersion v) {
-  return v == GameVersion::Jak1 || v == GameVersion::Jak2;
+  return v == GameVersion::Jak1 || v == GameVersion::Jak2 || v == GameVersion::Jak3;
 }
 
 //! Call right after running the top level of a v3 object (Jak 1 or Jak 2).
@@ -77,6 +77,13 @@ void scripted_pad(unsigned long long cpad_info);
 //! Deterministic mode (GOAL2C_FINGERPRINT or GOAL2C_RECORD): virtual 1/60 s clock per frame,
 //! and IOP loads that finish in the frame they're checked.
 bool deterministic_mode();
+
+//! Jak 3's deterministic runs with GOAL2C_SCRUB_STACK (desktop arm64): a C++ function GOAL calls,
+//! or a mips2c function, wrapped so that what it left on GOAL's shared stacks is zeroed when it
+//! returns (otherwise the function itself).
+void* deterministic_c_fn(void* fn);
+unsigned long long (*deterministic_mips2c(unsigned long long (*exec)(void*),
+                                          unsigned int stack_size))(void*);
 
 //! GOAL2C_JUMP: called by the kernel before each dispatch.
 void before_kernel_dispatch();

@@ -176,6 +176,7 @@ u64 run_mips2c(Mips2CExec exec, u32 stack_size, const u64* args);
 //! The kernel's _format on the Vita (vita_kernel.cpp).
 u64 vita_format_jak1(u64* args);
 u64 vita_format_jak2(u64* args);
+u64 vita_format_jak3(u64* args);
 
 //! See goal_c_fn.h.
 #define GOAL_C_FN(f) (vita_kernel::native_c_function<&f>())

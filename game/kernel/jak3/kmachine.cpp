@@ -1,14 +1,17 @@
 #include "kmachine.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "common/symbols.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
 #include "game/graphics/jak3_texture_remap.h"
 #include "game/graphics/sceGraphicsInterface.h"
 #include "game/kernel/common/fileio.h"
+#include "game/kernel/common/goal_c_fn.h"
 #include "game/kernel/common/kdgo.h"
 #include "game/kernel/common/kdsnetm.h"
 #include "game/kernel/common/kernel_types.h"
@@ -257,6 +260,10 @@ int InitMachine() {
     // note: either MasterDebug or DebugSegment is enough to give use the debug heap.
     kdebugheap.offset = 0;
   } else {
+#ifdef __vita__
+    ASSERT_MSG(DEBUG_HEAP_START < (u32)EE_MAIN_MEM_SIZE,
+               "the Vita's GOAL memory has no room for the debug heap: boot without -debug");
+#endif
     kinitheap(kdebugheap, Ptr<u8>(DEBUG_HEAP_START), jak3::DEBUG_HEAP_SIZE);
   }
   init_output();
@@ -417,123 +424,137 @@ void InitMachine_PCPort() {
       },
       make_string_from_c);
 
-  make_function_symbol_from_c("__pc-set-levels", (void*)kmachine_extras::pc_set_levels);
+  make_function_symbol_from_c("__pc-set-levels", GOAL_C_FN(kmachine_extras::pc_set_levels));
   make_function_symbol_from_c("__pc-set-active-levels",
-                              (void*)kmachine_extras::pc_set_active_levels);
-  make_function_symbol_from_c("__pc-get-tex-remap", (void*)lookup_jak3_texture_dest_offset);
+                              GOAL_C_FN(kmachine_extras::pc_set_active_levels));
+  make_function_symbol_from_c("__pc-get-tex-remap", GOAL_C_FN(lookup_jak3_texture_dest_offset));
   make_function_symbol_from_c("pc-init-autosplitter-struct",
-                              (void*)kmachine_extras::init_autosplit_struct);
+                              GOAL_C_FN(kmachine_extras::init_autosplit_struct));
 
   // discord rich presence
-  make_function_symbol_from_c("pc-discord-rpc-update", (void*)kmachine_extras::update_discord_rpc);
+  make_function_symbol_from_c("pc-discord-rpc-update",
+                              GOAL_C_FN(kmachine_extras::update_discord_rpc));
 
   // debugging tools
-  make_function_symbol_from_c("alloc-vagdir-names", (void*)kmachine_extras::alloc_vagdir_names);
+  make_function_symbol_from_c("alloc-vagdir-names", GOAL_C_FN(kmachine_extras::alloc_vagdir_names));
 
   // external RPCs
   make_function_symbol_from_c("pc-fetch-external-speedrun-times",
-                              (void*)kmachine_extras::pc_fetch_external_speedrun_times);
+                              GOAL_C_FN(kmachine_extras::pc_fetch_external_speedrun_times));
   make_function_symbol_from_c("pc-fetch-external-race-times",
-                              (void*)kmachine_extras::pc_fetch_external_race_times);
+                              GOAL_C_FN(kmachine_extras::pc_fetch_external_race_times));
   make_function_symbol_from_c("pc-fetch-external-highscores",
-                              (void*)kmachine_extras::pc_fetch_external_highscores);
+                              GOAL_C_FN(kmachine_extras::pc_fetch_external_highscores));
   make_function_symbol_from_c("pc-get-external-speedrun-time",
-                              (void*)kmachine_extras::pc_get_external_speedrun_time);
+                              GOAL_C_FN(kmachine_extras::pc_get_external_speedrun_time));
   make_function_symbol_from_c("pc-get-external-race-time",
-                              (void*)kmachine_extras::pc_get_external_race_time);
+                              GOAL_C_FN(kmachine_extras::pc_get_external_race_time));
   make_function_symbol_from_c("pc-get-external-highscore",
-                              (void*)kmachine_extras::pc_get_external_highscore);
+                              GOAL_C_FN(kmachine_extras::pc_get_external_highscore));
   make_function_symbol_from_c("pc-get-num-external-speedrun-times",
-                              (void*)kmachine_extras::pc_get_num_external_speedrun_times);
+                              GOAL_C_FN(kmachine_extras::pc_get_num_external_speedrun_times));
   make_function_symbol_from_c("pc-get-num-external-race-times",
-                              (void*)kmachine_extras::pc_get_num_external_race_times);
+                              GOAL_C_FN(kmachine_extras::pc_get_num_external_race_times));
   make_function_symbol_from_c("pc-get-num-external-highscores",
-                              (void*)kmachine_extras::pc_get_num_external_highscores);
+                              GOAL_C_FN(kmachine_extras::pc_get_num_external_highscores));
 
   // speedrunning stuff
   make_function_symbol_from_c("pc-sr-mode-get-practice-entries-amount",
-                              (void*)kmachine_extras::pc_sr_mode_get_practice_entries_amount);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entries_amount));
   make_function_symbol_from_c("pc-sr-mode-get-practice-entry-name",
-                              (void*)kmachine_extras::pc_sr_mode_get_practice_entry_name);
-  make_function_symbol_from_c("pc-sr-mode-get-practice-entry-continue-point",
-                              (void*)kmachine_extras::pc_sr_mode_get_practice_entry_continue_point);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_name));
+  make_function_symbol_from_c(
+      "pc-sr-mode-get-practice-entry-continue-point",
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_continue_point));
   make_function_symbol_from_c(
       "pc-sr-mode-get-practice-entry-history-success",
-      (void*)kmachine_extras::pc_sr_mode_get_practice_entry_history_success);
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_history_success));
   make_function_symbol_from_c(
       "pc-sr-mode-get-practice-entry-history-attempts",
-      (void*)kmachine_extras::pc_sr_mode_get_practice_entry_history_attempts);
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_history_attempts));
   make_function_symbol_from_c(
       "pc-sr-mode-get-practice-entry-session-success",
-      (void*)kmachine_extras::pc_sr_mode_get_practice_entry_session_success);
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_session_success));
   make_function_symbol_from_c(
       "pc-sr-mode-get-practice-entry-session-attempts",
-      (void*)kmachine_extras::pc_sr_mode_get_practice_entry_session_attempts);
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_session_attempts));
   make_function_symbol_from_c("pc-sr-mode-get-practice-entry-avg-time",
-                              (void*)kmachine_extras::pc_sr_mode_get_practice_entry_avg_time);
-  make_function_symbol_from_c("pc-sr-mode-get-practice-entry-fastest-time",
-                              (void*)kmachine_extras::pc_sr_mode_get_practice_entry_fastest_time);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_avg_time));
+  make_function_symbol_from_c(
+      "pc-sr-mode-get-practice-entry-fastest-time",
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_practice_entry_fastest_time));
   make_function_symbol_from_c("pc-sr-mode-record-practice-entry-attempt!",
-                              (void*)kmachine_extras::pc_sr_mode_record_practice_entry_attempt);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_record_practice_entry_attempt));
   make_function_symbol_from_c("pc-sr-mode-init-practice-info!",
-                              (void*)kmachine_extras::pc_sr_mode_init_practice_info);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_init_practice_info));
   make_function_symbol_from_c("pc-sr-mode-get-custom-category-amount",
-                              (void*)kmachine_extras::pc_sr_mode_get_custom_category_amount);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_get_custom_category_amount));
   make_function_symbol_from_c("pc-sr-mode-get-custom-category-name",
-                              (void*)kmachine_extras::pc_sr_mode_get_custom_category_name);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_get_custom_category_name));
   make_function_symbol_from_c(
       "pc-sr-mode-get-custom-category-continue-point",
-      (void*)kmachine_extras::pc_sr_mode_get_custom_category_continue_point);
+      GOAL_C_FN(kmachine_extras::pc_sr_mode_get_custom_category_continue_point));
   make_function_symbol_from_c("pc-sr-mode-init-custom-category-info!",
-                              (void*)kmachine_extras::pc_sr_mode_init_custom_category_info);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_init_custom_category_info));
   make_function_symbol_from_c("pc-sr-mode-dump-new-custom-category",
-                              (void*)kmachine_extras::pc_sr_mode_dump_new_custom_category);
+                              GOAL_C_FN(kmachine_extras::pc_sr_mode_dump_new_custom_category));
 
   // setup string constants
+  // goal2c deterministic mode: each string takes 256 bytes of the global heap whatever its length
+  // (paths differ between machines), so the heap's layout, and the game-state hashes, compare
+  // between machines (a desktop and the Vita), as Jak 1's
+  auto pc_string = [](const std::string& str) -> u64 {
+    if (!goal2c_runtime::deterministic_mode()) {
+      return make_string_from_c(str.c_str());
+    }
+    u64 mem = make_string(255);
+    u32 n = (u32)std::min<size_t>(str.size(), 255);
+    *Ptr<u32>(mem).c() = n;
+    memcpy(Ptr<u8>(mem + 4).c(), str.data(), n);
+    *Ptr<u8>(mem + 4 + n).c() = 0;
+    return mem;
+  };
   auto user_dir_path = file_util::get_user_config_dir();
-  intern_from_c(-1, 0, "*pc-user-dir-base-path*")->value() =
-      make_string_from_c(user_dir_path.string().c_str());
+  intern_from_c(-1, 0, "*pc-user-dir-base-path*")->value() = pc_string(user_dir_path.string());
   auto settings_path = file_util::get_user_settings_dir(g_game_version);
-  intern_from_c(-1, 0, "*pc-settings-folder*")->value() =
-      make_string_from_c(settings_path.string().c_str());
-  intern_from_c(-1, 0, "*pc-settings-built-sha*")->value() =
-      make_string_from_c(build_revision().c_str());
+  intern_from_c(-1, 0, "*pc-settings-folder*")->value() = pc_string(settings_path.string());
+  intern_from_c(-1, 0, "*pc-settings-built-sha*")->value() = pc_string(build_revision());
 }
 // End PC Stuff
 
 void InitMachineScheme() {
-  make_function_symbol_from_c("put-display-env", (void*)PutDisplayEnv);
-  make_function_symbol_from_c("syncv", (void*)sceGsSyncV);
-  make_function_symbol_from_c("sync-path", (void*)sceGsSyncPath);
-  make_function_symbol_from_c("reset-path", (void*)sceGsResetPath);
-  make_function_symbol_from_c("reset-graph", (void*)sceGsResetGraph);
-  make_function_symbol_from_c("dma-sync", (void*)sceDmaSync);
-  make_function_symbol_from_c("gs-put-imr", (void*)sceGsPutIMR);
-  make_function_symbol_from_c("gs-get-imr", (void*)sceGsGetIMR);
-  make_function_symbol_from_c("gs-store-image", (void*)sceGsExecStoreImage);
-  make_function_symbol_from_c("flush-cache", (void*)FlushCache);
-  make_function_symbol_from_c("cpad-open", (void*)CPadOpen);
-  make_function_symbol_from_c("cpad-get-data", (void*)CPadGetData);
-  make_function_symbol_from_c("mouse-get-data", (void*)MouseGetData);
-  make_function_symbol_from_c("keybd-get-data", (void*)KeybdGetData);
-  make_function_symbol_from_c("install-handler", (void*)InstallHandler);
-  make_function_symbol_from_c("install-debug-handler", (void*)InstallDebugHandler);
-  make_function_symbol_from_c("file-stream-open", (void*)kopen);
-  make_function_symbol_from_c("file-stream-close", (void*)kclose);
-  make_function_symbol_from_c("file-stream-length", (void*)klength);
-  make_function_symbol_from_c("file-stream-seek", (void*)kseek);
-  make_function_symbol_from_c("file-stream-read", (void*)kread);
-  make_function_symbol_from_c("file-stream-write", (void*)kwrite);
-  make_function_symbol_from_c("scf-get-language", (void*)DecodeLanguage);
-  make_function_symbol_from_c("scf-get-time", (void*)DecodeTime);
-  make_function_symbol_from_c("scf-get-aspect", (void*)DecodeAspect);
-  make_function_symbol_from_c("scf-get-volume", (void*)DecodeVolume);
-  make_function_symbol_from_c("scf-get-territory", (void*)DecodeTerritory);
-  make_function_symbol_from_c("scf-get-timeout", (void*)DecodeTimeout);
-  make_function_symbol_from_c("scf-get-inactive-timeout", (void*)DecodeInactiveTimeout);
-  make_function_symbol_from_c("dma-to-iop", (void*)dma_to_iop);
-  make_function_symbol_from_c("kernel-shutdown", (void*)KernelShutdown);
-  make_function_symbol_from_c("aybabtu", (void*)aybabtu);  // was nothing
+  make_function_symbol_from_c("put-display-env", GOAL_C_FN(PutDisplayEnv));
+  make_function_symbol_from_c("syncv", GOAL_C_FN(sceGsSyncV));
+  make_function_symbol_from_c("sync-path", GOAL_C_FN(sceGsSyncPath));
+  make_function_symbol_from_c("reset-path", GOAL_C_FN(sceGsResetPath));
+  make_function_symbol_from_c("reset-graph", GOAL_C_FN(sceGsResetGraph));
+  make_function_symbol_from_c("dma-sync", GOAL_C_FN(sceDmaSync));
+  make_function_symbol_from_c("gs-put-imr", GOAL_C_FN(sceGsPutIMR));
+  make_function_symbol_from_c("gs-get-imr", GOAL_C_FN(sceGsGetIMR));
+  make_function_symbol_from_c("gs-store-image", GOAL_C_FN(sceGsExecStoreImage));
+  make_function_symbol_from_c("flush-cache", GOAL_C_FN(FlushCache));
+  make_function_symbol_from_c("cpad-open", GOAL_C_FN(CPadOpen));
+  make_function_symbol_from_c("cpad-get-data", GOAL_C_FN(CPadGetData));
+  make_function_symbol_from_c("mouse-get-data", GOAL_C_FN(MouseGetData));
+  make_function_symbol_from_c("keybd-get-data", GOAL_C_FN(KeybdGetData));
+  make_function_symbol_from_c("install-handler", GOAL_C_FN(InstallHandler));
+  make_function_symbol_from_c("install-debug-handler", GOAL_C_FN(InstallDebugHandler));
+  make_function_symbol_from_c("file-stream-open", GOAL_C_FN(kopen));
+  make_function_symbol_from_c("file-stream-close", GOAL_C_FN(kclose));
+  make_function_symbol_from_c("file-stream-length", GOAL_C_FN(klength));
+  make_function_symbol_from_c("file-stream-seek", GOAL_C_FN(kseek));
+  make_function_symbol_from_c("file-stream-read", GOAL_C_FN(kread));
+  make_function_symbol_from_c("file-stream-write", GOAL_C_FN(kwrite));
+  make_function_symbol_from_c("scf-get-language", GOAL_C_FN(DecodeLanguage));
+  make_function_symbol_from_c("scf-get-time", GOAL_C_FN(DecodeTime));
+  make_function_symbol_from_c("scf-get-aspect", GOAL_C_FN(DecodeAspect));
+  make_function_symbol_from_c("scf-get-volume", GOAL_C_FN(DecodeVolume));
+  make_function_symbol_from_c("scf-get-territory", GOAL_C_FN(DecodeTerritory));
+  make_function_symbol_from_c("scf-get-timeout", GOAL_C_FN(DecodeTimeout));
+  make_function_symbol_from_c("scf-get-inactive-timeout", GOAL_C_FN(DecodeInactiveTimeout));
+  make_function_symbol_from_c("dma-to-iop", GOAL_C_FN(dma_to_iop));
+  make_function_symbol_from_c("kernel-shutdown", GOAL_C_FN(KernelShutdown));
+  make_function_symbol_from_c("aybabtu", GOAL_C_FN(aybabtu));  // was nothing
 
   InitMachine_PCPort();
 

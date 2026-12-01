@@ -139,7 +139,8 @@ void det_play_rpc(const void* send, int size) {
 }
 
 void det_sound_frame() {
-  if (!det_sound_on()) {
+  // (Jak 3: jak1::find_symbol_from_c doesn't know its symbol table)
+  if (!det_sound_on() || g_game_version == GameVersion::Jak3) {
     return;
   }
   g_det_frame++;

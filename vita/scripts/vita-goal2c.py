@@ -21,7 +21,7 @@ with VitaSDK's gcc). The folder holds one or the other, and the Vita build uses 
 
 The Vita data bundle (vita/scripts/vita-data.py) must carry these same objects.
 
-    python3 vita/scripts/vita-goal2c.py [--game jak1|jak2] [--backend llvm|c]
+    python3 vita/scripts/vita-goal2c.py [--game jak1|jak2|jak3] [--backend llvm|c]
         [--out out/goal2c/vita/<game>] [--narrow 0|1|2]
 
 --narrow (LLVM IR only) keeps GOAL registers in 32 bits: 1 where that's exact, 2 also registers
@@ -60,14 +60,31 @@ EMIT_IN_BUILD_BY_GAME = {
         "bounding-box": "goal_src/jak2/engine/geometry/bounding-box.gc",
         "geometry": "goal_src/jak2/engine/geometry/geometry.gc",
     },
+    # Jak 3 (as vita/scripts/goal2c-mixed.py's EMIT_IN_BUILD_BY_GAME)
+    "jak3": {
+        "res-h": "goal_src/jak3/engine/entity/res-h.gc",
+        "level-h": "goal_src/jak3/engine/level/level-h.gc",
+        "bounding-box": "goal_src/jak3/engine/geometry/bounding-box.gc",
+        "geometry": "goal_src/jak3/engine/geometry/geometry.gc",
+        "matrix-h": "goal_src/jak3/engine/math/matrix-h.gc",
+        "matrix": "goal_src/jak3/engine/math/matrix.gc",
+        "matrix-compose": "goal_src/jak3/engine/math/matrix-compose.gc",
+        "quaternion": "goal_src/jak3/engine/math/quaternion.gc",
+        "art-h": "goal_src/jak3/engine/data/art-h.gc",
+        "collide-cache-h": "goal_src/jak3/engine/collide/collide-cache-h.gc",
+        "sparticle-launcher-h": "goal_src/jak3/engine/gfx/sprite/particles/sparticle-launcher-h.gc",
+        "nav-mesh-h": "goal_src/jak3/engine/nav/nav-mesh-h.gc",
+        "spatial-hash-h": "goal_src/jak3/engine/spatial-hash/spatial-hash-h.gc",
+    },
 }
-# Jak 2 builds these from Jak 1's PC port sources (goal_src/jak2/lib/project-lib.gp)
+# Jak 2 and 3 build these from Jak 1's PC port sources (goal_src/jak2/lib/project-lib.gp)
 SHARED_SOURCES = {
-    "jak2": [
+    game: [
         "goal_src/jak1/pc/pckernel-h.gc",
         "goal_src/jak1/pc/pckernel-common.gc",
         "goal_src/jak1/pc/debug/pc-debug-common.gc",
     ]
+    for game in ("jak2", "jak3")
 }
 GAME = "jak1"
 EMIT_IN_BUILD = EMIT_IN_BUILD_BY_GAME[GAME]
@@ -85,7 +102,8 @@ def objects() -> list[tuple[str, str]]:
     found, seen = [], set()
     table = json.loads((ROOT / f"goal_src/{GAME}/build/all_objs.json").read_text())
     for obj, src_name, version, _dgos, _folder in table:
-        if version == 3 and obj in built and len(sources.get(src_name, [])) == 1:
+        # code: version 3 in Jak 1 and 2, 5 in Jak 3
+        if version in (3, 5) and obj in built and len(sources.get(src_name, [])) == 1:
             found.append((obj, sources[src_name][0]))
             seen.add(obj)
     for obj in sorted(built - seen):
@@ -117,7 +135,7 @@ def goalc(form: str, log: pathlib.Path, env: dict[str, str] | None = None) -> bo
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
+    ap.add_argument("--game", choices=["jak1", "jak2", "jak3"], default="jak1")
     ap.add_argument("--out", default="", help="folder for the code (out/goal2c/vita/<game>)")
     ap.add_argument(
         "--backend",

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 #include "Loader.h"
 
@@ -90,8 +91,8 @@ void vita_buffer_data(GLenum target,
   glBufferData(target, size, data, usage);
   if (og_vitagl_failed_allocations() != failed) {
     glGetError();  // a GL_OUT_OF_MEMORY, if vitaGL set one: the renderers' check needn't report it
-    lg::error("[vita] loader: no memory in one piece for a {} buffer of {:.1f} MB, not drawn",
-              what, size / (1024.0 * 1024.0));
+    lg::error("[vita] loader: no memory in one piece for a {} buffer of {:.1f} MB, not drawn", what,
+              size / (1024.0 * 1024.0));
     glDeleteBuffers(1, &buffer);
     buffer = 0;
   }
@@ -1211,6 +1212,15 @@ class HfragLoaderStage : public LoaderStage {
 
     u32 start = m_idx;
     m_idx = std::min(start + 32768, (u32)data.lev_data->level->hfrag.vertices.size());
+#ifdef __vita__
+    // The Vita has no 32-bit integer attributes: vi goes up as a float (exact: it's under 2^18),
+    // which Hfrag reads with a float pointer and hfrag.vert's VITA path uses as one
+    for (u32 i = start; i < m_idx; i++) {
+      auto& v = data.lev_data->level->hfrag.vertices[i];
+      float f = (float)v.vi;
+      memcpy(&v.vi, &f, sizeof(f));
+    }
+#endif
     glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
     glBufferSubData(GL_ARRAY_BUFFER, start * sizeof(tfrag3::HfragmentVertex),
                     (m_idx - start) * sizeof(tfrag3::HfragmentVertex),

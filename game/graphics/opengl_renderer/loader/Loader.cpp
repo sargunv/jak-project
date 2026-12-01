@@ -84,6 +84,11 @@ void free_uploaded_vertices(tfrag3::Level& level) {
     freed += tree.unpacked.vertices.capacity() * sizeof(tfrag3::ShrubGpuVertex);
     std::vector<tfrag3::ShrubGpuVertex>().swap(tree.unpacked.vertices);
   }
+  // and hfrag's (Jak 3's desert: 16 MB of vertices; the renderer reads its buckets and corners)
+  freed += level.hfrag.vertices.capacity() * sizeof(tfrag3::HfragmentVertex) +
+           level.hfrag.indices.capacity() * sizeof(u32);
+  std::vector<tfrag3::HfragmentVertex>().swap(level.hfrag.vertices);
+  std::vector<u32>().swap(level.hfrag.indices);
   // Jak 2 on: and the textures' pixels. Only Jak 1's sky blend reads a level texture's pixels
   // after its upload (SkyBlendCPU); the eye renderer only checks the texture pool's pointer to
   // them isn't null, and the texture animator reads the common level's. Jak 2's title has 53 MB of
@@ -642,8 +647,7 @@ void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
   for (size_t i = 0; i < lev->level->textures.size(); i++) {
     auto& tex = lev->level->textures[i];
     if (tex.load_to_pool) {
-      texture_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id),
-                                  lev->textures.at(i));
+      texture_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id), lev->textures.at(i));
     }
   }
   lk.unlock();

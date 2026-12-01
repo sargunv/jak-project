@@ -43,6 +43,8 @@
 #include "game/kernel/jak1/kscheme.h"
 #include "game/kernel/jak2/kprint.h"
 #include "game/kernel/jak2/kscheme.h"
+#include "game/kernel/jak3/kprint.h"
+#include "game/kernel/jak3/kscheme.h"
 #include "game/runtime.h"
 #include "goalc/c_backend/runtime/goal2c_rt.h"
 
@@ -108,11 +110,18 @@ constexpr u32 kThreadProcess = 8, kThreadPc = 24, kThreadSp = 28, kThreadStackTo
               kThreadRreg = 40, kThreadStack = 128;
 // process fields: Jak 1's (Jak 2's process-tree has a clock before them; set in reset())
 u32 kProcStatus = 36, kProcPid = 40, kProcTopThread = 48, kProcStackFrameTop = 92;
-bool g_jak2 = false;
+bool g_jak2 = false;  // Jak 2 or Jak 3: symbols and process fields as Jak 2's
+bool g_jak3 = false;
+// *dram-stack*'s size (DPROCESS_STACK_SIZE) and the part processes run on (PROCESS_STACK_SIZE),
+// and the fake scratchpad stack's top and the end of the work data below it (gkernel.gc)
+u32 kDramStack = 0x8000, kProcessStack = 0x6000, kSpadTop = 0x8000, kSpadLo = 0x4000;
 // stack-frame / catch-frame fields
 constexpr u32 kFrameName = 4, kFrameNext = 8, kCatchCtx = 64;  // ctx in the rreg area
 
 u32 sym(const char* name) {
+  if (g_jak3) {
+    return jak3::intern_from_c(-1, 0, name).offset;
+  }
   return g_jak2 ? jak2::intern_from_c(name).offset : jak1::intern_from_c(name).offset;
 }
 
@@ -322,12 +331,12 @@ void scrub_stack(u32 top, u32 sp) {
     return;
   }
   u32 lo = top;
-  u32 dram = sym_value(sym("*dram-stack*"));  // *kernel-dram-stack* is it + 0x8000
+  u32 dram = sym_value(sym("*dram-stack*"));  // *kernel-dram-stack* is its top
   u32 spad = sym_value(sym("*fake-scratchpad-stack*"));
-  if (dram >= 0x1000 && dram != (u32)s7.offset && top == dram + 0x8000) {
-    lo = top - 0x6000 + 0x200;
-  } else if (spad && top == spad + 0x8000) {
-    lo = spad + 0x4000;
+  if (dram >= 0x1000 && dram != (u32)s7.offset && top == dram + kDramStack) {
+    lo = top - kProcessStack + 0x200;
+  } else if (spad && top == spad + kSpadTop) {
+    lo = spad + kSpadLo;
   }
   if (lo < sp && sp <= top) {
     memset(host(lo), 0, sp - lo);
@@ -519,7 +528,13 @@ std::string saved_stacks_status() {
 }
 
 void reset() {
-  g_jak2 = g_game_version == GameVersion::Jak2;
+  g_jak3 = g_game_version == GameVersion::Jak3;
+  g_jak2 = g_game_version == GameVersion::Jak2 || g_jak3;
+  if (g_jak3) {
+    kDramStack = 0x10000, kProcessStack = 0x8000, kSpadTop = 0x20000, kSpadLo = 0x18200;
+  } else {
+    kDramStack = 0x8000, kProcessStack = 0x6000, kSpadTop = 0x8000, kSpadLo = 0x4000;
+  }
   if (g_jak2) {
     kProcStatus = 40, kProcPid = 44, kProcTopThread = 52, kProcStackFrameTop = 108;
     kTreeBrother = 20, kTreeChild = 24;
@@ -747,6 +762,10 @@ extern "C" {
 namespace {
 //! A symbol's address, or 0 if it doesn't exist.
 u32 find_symbol(const char* name) {
+  if (g_game_version == GameVersion::Jak3) {
+    u32 s = jak3::find_symbol_from_c(0xffff, name).offset;
+    return s > 1 ? s : 0;
+  }
   if (g_game_version == GameVersion::Jak2) {
     u32 s = jak2::find_symbol_from_c(name).offset;
     return s > 1 ? s : 0;
@@ -872,6 +891,10 @@ u64 vita_format_jak1(u64* args) {
 
 u64 vita_format_jak2(u64* args) {
   return suspend_stack_message(args) ? 0 : (u64)(u32)format_impl_jak2(args);
+}
+
+u64 vita_format_jak3(u64* args) {
+  return suspend_stack_message(args) ? 0 : (u64)(u32)format_impl_jak3(args);
 }
 
 // Jak 2 and Jak 3's kernels (kscheme.cpp) still write x86-64 trampolines for their C functions:

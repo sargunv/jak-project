@@ -25,37 +25,28 @@
  *   ctrl <buttons> [lx ly [rx ry]] [touch x y]... [for <n>]
  *                                    replace the Vita's controls instead, before their mapping to
  *                                    the PS2 pad: SceCtrl buttons ("cross+ltrigger", "-", or
- *                                    #x bits), sticks, and rear touchpad touches (panel coordinates)
- *   padread                          pad 0 as the game last read it (PS2 buttons and sticks)
- *   pos                              the player's position (meters) and state
- *   track <n>                        record the player's height and states for n frames
- *   walk <x> <z> [r] [buttons n [again]] [from d] [max f]
- *                                    steer the player toward (x, z) (meters) with the left
- *                                    stick, every frame, until within r meters (default 1), for
- *                                    at most f frames (default 600); buttons are held for the
- *                                    first n frames ("x 12": a jump on the way; "again": once
- *                                    more for n frames when he stops rising, a double jump, which
- *                                    the game takes only near the top of the jump), or from when he's
- *                                    within d meters of the point (a running jump). The stick comes
- *                                    from the direction to the target, turned into the camera's
- *                                    frame as the player's code turns it back (read-pad)
- *   walk off                         stop steering
- *   walked                           the walk's state: walking, arrived, stuck (moved under
- *                                    0.3 m in a second) or timeout, with the distance left
- *   tracked                          what track recorded: frames, lowest and highest y, states
- *   frames                           kernel dispatches (game frames) since boot
- *   levels                           each level slot's name, status, display? and all-visible?
- *   where <process name>             the first process of that name or type ("name*": a name
- *                                    starting with it): its type, position (meters, for a
- *                                    process-drawable) and state
- *   cells                            power cells and precursor orbs collected
- *   peek <object> <offset> [n]       n words (default 4, up to 16) of an object at a field's
- *                                    offset (all-types.gc's :offset-assert), as floats and hex;
- *                                    the object is a process's name or type, or a value
- *   poke <object> <offset> <word>... write words there (an integer, a value as below, or a float
- *                                    written 1.5f)
+ *                                    #x bits), sticks, and rear touchpad touches (panel
+ * coordinates) padread                          pad 0 as the game last read it (PS2 buttons and
+ * sticks) pos                              the player's position (meters) and state track <n>
+ * record the player's height and states for n frames walk <x> <z> [r] [buttons n [again]] [from d]
+ * [max f] steer the player toward (x, z) (meters) with the left stick, every frame, until within r
+ * meters (default 1), for at most f frames (default 600); buttons are held for the first n frames
+ * ("x 12": a jump on the way; "again": once more for n frames when he stops rising, a double jump,
+ * which the game takes only near the top of the jump), or from when he's within d meters of the
+ * point (a running jump). The stick comes from the direction to the target, turned into the
+ * camera's frame as the player's code turns it back (read-pad) walk off stop steering walked the
+ * walk's state: walking, arrived, stuck (moved under 0.3 m in a second) or timeout, with the
+ * distance left tracked                          what track recorded: frames, lowest and highest y,
+ * states frames                           kernel dispatches (game frames) since boot levels each
+ * level slot's name, status, display? and all-visible? where <process name>             the first
+ * process of that name or type ("name*": a name starting with it): its type, position (meters, for
+ * a process-drawable) and state cells                            power cells and precursor orbs
+ * collected peek <object> <offset> [n]       n words (default 4, up to 16) of an object at a
+ * field's offset (all-types.gc's :offset-assert), as floats and hex; the object is a process's name
+ * or type, or a value poke <object> <offset> <word>... write words there (an integer, a value as
+ * below, or a float written 1.5f)
  *
- * Jak 2 has all of them but `levels` and `cells` (game/kernel/jak2/kboot.cpp polls too).
+ * Jak 2 and 3 have all of them but `levels` and `cells` (their kboot.cpp polls too).
  *
  * Values: integers (decimal or #x hex), 'symbol (its address), "string" (a new GOAL string),
  * #t, #f, a bare symbol name (its value), and $ for the previous command's result.
@@ -79,6 +70,7 @@
 #include "game/kernel/common/kscheme.h"
 #include "game/kernel/jak1/kscheme.h"
 #include "game/kernel/jak2/kscheme.h"
+#include "game/kernel/jak3/kscheme.h"
 #include "game/runtime.h"
 #include "game/vita/vita_input.h"
 #include "game/vita/vita_kernel.h"
@@ -102,19 +94,26 @@ u8* host(u32 a) {
 //! What differs between the games here: field offsets (as in the types' definitions, the type
 //! tag at 0), method ids, and symbols (a Jak 2 symbol's value is the word before its address).
 struct Game {
-  bool jak2;
+  bool jak2;  // Jak 2 or Jak 3: symbols as Jak 2's
+  bool jak3;
   int sym_value_off;
   u32 fix_true;
   u32 tree_brother, tree_child;  // process-tree
   u32 proc_status, proc_pid, proc_state;
-  u32 pd_root;               // process-drawable's root (trsqv)
-  int continue_by_name;      // game-info's get-continue-by-name
-  int target_inside;         // level-group's level-get-target-inside
+  u32 pd_root;           // process-drawable's root (trsqv)
+  int continue_by_name;  // game-info's get-continue-by-name
+  int target_inside;     // level-group's level-get-target-inside
 };
-constexpr Game kJak1 = {false, 0, jak1_symbols::FIX_SYM_TRUE, 16, 20, 36, 40, 56, 112, 18, 17};
-constexpr Game kJak2 = {true, -1, jak2_symbols::FIX_SYM_TRUE, 20, 24, 40, 44, 64, 128, 20, 20};
+constexpr Game kJak1 = {false, false, 0, jak1_symbols::FIX_SYM_TRUE, 16, 20, 36, 40, 56,
+                        112,   18,    17};
+constexpr Game kJak2 = {true, false, -1, jak2_symbols::FIX_SYM_TRUE, 20, 24, 40, 44, 64,
+                        128,  20,    20};
+constexpr Game kJak3 = {true, true, -1, jak3_symbols::FIX_SYM_TRUE, 20, 24, 40, 44, 64,
+                        128,  19,   20};
 const Game& game() {
-  return g_game_version == GameVersion::Jak2 ? kJak2 : kJak1;
+  return g_game_version == GameVersion::Jak3   ? kJak3
+         : g_game_version == GameVersion::Jak2 ? kJak2
+                                               : kJak1;
 }
 
 u32 sym_value(u32 sym) {
@@ -127,6 +126,9 @@ u32& sym_value_ref(u32 sym) {
 
 //! A symbol by name (interned: find_symbol_from_c doesn't find them all on the Vita yet).
 Ptr<u32> symbol(const std::string& name) {
+  if (game().jak3) {
+    return Ptr<u32>(jak3::intern_from_c(-1, 0, name.c_str()).offset);
+  }
   if (game().jak2) {
     return Ptr<u32>(jak2::intern_from_c(name.c_str()).offset);
   }
@@ -134,6 +136,14 @@ Ptr<u32> symbol(const std::string& name) {
 }
 
 std::string symbol_name(u32 sym) {
+  if (game().jak3) {
+    s64 d = (s64)sym - (s64)s7.offset;
+    if (d <= -0x8000 || d >= 0x8000 || (d & 3) != 0) {
+      return "";
+    }
+    auto str = jak3::sym_to_string(Ptr<Symbol4<u32>>(sym));
+    return str.offset ? str->data() : "";
+  }
   if (game().jak2) {
     return jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(sym));
   }
@@ -157,6 +167,9 @@ bool is_jak2_symbol(u64 v) {
 }
 
 u64 make_string(const std::string& str) {
+  if (game().jak3) {
+    return jak3::make_string_from_c(str.c_str());
+  }
   return game().jak2 ? jak2::make_string_from_c(str.c_str())
                      : jak1::make_string_from_c(str.c_str());
 }
@@ -392,8 +405,8 @@ struct Walk {
   float x = 0, z = 0, radius = 1;
   u16 buttons = 0;
   int button_frames = 0, frames = 0, max_frames = 600;
-  bool again = false;  // press the buttons a second time (a double jump)
-  float from = 0;       // the buttons start within this distance of the point (0: at once)
+  bool again = false;    // press the buttons a second time (a double jump)
+  float from = 0;        // the buttons start within this distance of the point (0: at once)
   int button_start = 0;  // the frame they started (-1: not yet)
   int again_start = -1;  // the frame of the second press (-1: not yet)
   float last_y = 0;
@@ -612,7 +625,8 @@ std::string run(const std::string& line) {
     w.x = std::stof(words[1]);
     w.z = std::stof(words[2]);
     size_t i = 3;
-    if (i < words.size() && words[i] != "max" && words[i] != "from" && !vita_input::parse_buttons(words[i], &w.buttons)) {
+    if (i < words.size() && words[i] != "max" && words[i] != "from" &&
+        !vita_input::parse_buttons(words[i], &w.buttons)) {
       w.radius = std::stof(words[i++]);
     }
     while (i < words.size()) {
@@ -678,9 +692,9 @@ std::string run(const std::string& line) {
     return "ok pad " + vita_input::describe();
   }
   if (cmd == "ctrl" && words.size() >= 2) {
-    static const char* names[16] = {"select",   "l3",       "r3",     "start",  "up",    "right",
-                                    "down",     "left",     "ltrigger", "rtrigger", "l1",  "r1",
-                                    "triangle", "circle",   "cross",  "square"};
+    static const char* names[16] = {"select",   "l3",     "r3",       "start",    "up", "right",
+                                    "down",     "left",   "ltrigger", "rtrigger", "l1", "r1",
+                                    "triangle", "circle", "cross",    "square"};
     vita_input::Controls c;
     c.buttons = 0;
     if (words[1].rfind("#x", 0) == 0) {
@@ -823,8 +837,8 @@ std::string run(const std::string& line) {
     if (!proc) {
       return "error no process " + words[1];
     }
-    std::string out = fmt::format("ok where {} {}", describe(*(u32*)host(proc + 4 - 4)),
-                                  type_name(proc));
+    std::string out =
+        fmt::format("ok where {} {}", describe(*(u32*)host(proc + 4 - 4)), type_name(proc));
     u32 root = *(u32*)host(proc + game().pd_root - 4);  // a process-drawable's root (trsqv)
     std::string rt = type_name(root);
     if (rt == "trsqv" || rt.find("collide-shape") == 0 || rt == "trsq" || rt == "trs") {
@@ -871,8 +885,9 @@ std::string status() {
   if (g_dispatches.load() == 0) {
     return "not started";
   }
-  auto kc = game().jak2 ? Ptr<u32>(jak2::find_symbol_from_c("*kernel-context*").offset)
-                       : Ptr<u32>(jak1::find_symbol_from_c("*kernel-context*").offset);
+  auto kc = game().jak3   ? Ptr<u32>(jak3::find_symbol_from_c(0xffff, "*kernel-context*").offset)
+            : game().jak2 ? Ptr<u32>(jak2::find_symbol_from_c("*kernel-context*").offset)
+                          : Ptr<u32>(jak1::find_symbol_from_c("*kernel-context*").offset);
   if (kc.offset > 1) {
     u32 ctx = sym_value(kc.offset);
     if (type_name(ctx) == "kernel-context") {

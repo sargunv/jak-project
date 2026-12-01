@@ -1,5 +1,7 @@
 #include "iso_queue.h"
 
+#include <atomic>
+
 #include "common/log/log.h"
 #include "common/util/Assert.h"
 
@@ -654,7 +656,10 @@ LAB_000088a4:
   goto LAB_000088a4;
 }
 
+extern std::atomic<u64> g_iso_progress;  // iso.cpp
+
 void ReturnMessage(ISO_Hdr* msg) {
+  g_iso_progress++;
   if (msg->mbox_reply == 0) {
     if (msg->thread_to_wake == 0) {
       FreeVAGCommand((ISO_VAGCommand*)msg);

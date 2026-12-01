@@ -49,12 +49,12 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 // (game/vita/vita_display.cpp). GOAL memory is 64 MB on the Vita (common/goal_constants.h).
 // 280 MB leaves 13 MB of main memory free: two levels and the one loading next to them, as the
 // intro has village1, misty and then beach or training, didn't fit in 256 (docs/vita/ROADMAP.md).
-// Jak 2 gives 64 MB of it to vitaGL's own main memory pool instead (vita_display.cpp): what
+// Jak 2 and 3 give 64 MB of it to vitaGL's own main memory pool instead (vita_display.cpp): what
 // doesn't fit in video memory then stays out of newlib's heap, where its long-lived blocks among
 // the loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB. Jak 1
 // gives the level heap (below) and vitaGL's bigger pool (vita_display.cpp) part of it.
 int _newlib_heap_size_user =
-    (OG_VITA_GAME[3] == '2'
+    (OG_VITA_GAME[3] != '1'
          ? 216
          : OG_VITA_JAK1_MAIN_MB - OG_VITA_LEVEL_HEAP_MB - OG_VITA_JAK1_GL_EXTRA_MB) *
     1024 * 1024;

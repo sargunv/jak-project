@@ -206,6 +206,13 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
 }
 
 void OpenGLRenderer::init_bucket_renderers_jak3() {
+#ifdef __vita__
+  // As Jak 2's on the Vita: these batches cost 6 MB each at the desktop's sizes (as much again in
+  // vitaGL's buffers), 45 MB in all; a full batch just draws sooner.
+  constexpr int big_batch = 0x1000, debug_batch = 0x1000, hack_batch = 0x800;
+#else
+  constexpr int big_batch = 0x8000, debug_batch = 0x8000, hack_batch = 0x8000;
+#endif
   using namespace jak3;
   m_bucket_renderers.resize((int)BucketId::MAX_BUCKETS);
   m_bucket_categories.resize((int)BucketId::MAX_BUCKETS, BucketCategory::OTHER);
@@ -225,7 +232,7 @@ void OpenGLRenderer::init_bucket_renderers_jak3() {
                                          BucketId::OCEAN_MID_FAR);
     // 7 (hack for progress menu box)
     init_bucket_renderer<DirectRenderer>("progress-hack", BucketCategory::OTHER,
-                                         BucketId::PROGRESS_HACK, 0x8000);
+                                         BucketId::PROGRESS_HACK, hack_batch);
 
     // 8 (in tfrag category for now, just for stat reporting.)
     init_bucket_renderer<Hfrag>("hfrag", BucketCategory::TFRAG, BucketId::HFRAG);
@@ -447,21 +454,22 @@ void OpenGLRenderer::init_bucket_renderers_jak3() {
                                                BucketId::TEX_HUD_HUD_ALPHA, m_texture_animator,
                                                true);
     init_bucket_renderer<ProgressRenderer>("hud-draw-hud-alpha", BucketCategory::OTHER,
-                                           BucketId::HUD_DRAW_HUD_ALPHA, 0x8000);
+                                           BucketId::HUD_DRAW_HUD_ALPHA, big_batch);
     init_bucket_renderer<TextureUploadHandler>("tex-hud-pris2", BucketCategory::TEX,
                                                BucketId::TEX_HUD_PRIS2, m_texture_animator, true);
     init_bucket_renderer<ProgressRenderer>("hud-draw-pris2", BucketCategory::OTHER,
-                                           BucketId::HUD_DRAW_PRIS2, 0x8000);
+                                           BucketId::HUD_DRAW_PRIS2, big_batch);
     init_bucket_renderer<ProgressRenderer>("progress", BucketCategory::OTHER, BucketId::BUCKET582,
-                                           0x8000);
+                                           big_batch);
 
     // 583
-    init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG, 0x8000);
+    init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG,
+                                         debug_batch);
     // 584
     init_bucket_renderer<DirectRenderer>("debug-no-zbuf2", BucketCategory::OTHER,
-                                         BucketId::DEBUG_NO_ZBUF2, 0x8000);
+                                         BucketId::DEBUG_NO_ZBUF2, debug_batch);
     init_bucket_renderer<DirectRenderer>("debug-menu", BucketCategory::OTHER, BucketId::DEBUG_MENU,
-                                         0x8000);
+                                         hack_batch);
 
     auto eye_renderer = std::make_unique<EyeRenderer>("eyes", 0);
     m_render_state.eye_renderer = eye_renderer.get();
