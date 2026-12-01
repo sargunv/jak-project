@@ -177,7 +177,15 @@ Jak 1:
    blend-shape vertex buffers (`glBufferData` per effect per frame) churn
    smaller blocks. Earlier leads, kept: `vita3k-run.sh` stops only its own
    Vita3K (a `pkill` once stopped other runs of the same VPK), and the Vita
-   never opens the DECI2 listener.
+   never opens the DECI2 listener. Not fixed for every session: in session 6 a
+   25-minute driven session at the final boss with the display (the robot
+   fight's development: every stage, deaths and continues, several command
+   channel requests a second) ran out of heap on the current build
+   (measurements, "Long sessions"). The arena grew in steps while use stayed
+   near 165 MB, the last growths after 1 KB allocations outside any renderer.
+   Next: tie the steps to game events (continues, stages) and to the command
+   channel's own traffic (each request opens files; newlib gives each `FILE` a 1
+   KB buffer), which a normal session doesn't have.
 6. Bosses (`vita:mechanics`). Gol and Maia's robot is beaten (session 6): its
    blue, red and yellow stages get their last hit by `poke` (Jak's yellow eco
    shots hug the ground, projectile option 1, and the robot's shot attractor
