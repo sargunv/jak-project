@@ -272,7 +272,7 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --game "${usage_game}" --place "${usage_place}" --frame "${usage_frame}"'
 
 [tasks."vita:mechanics"]
-description = "Ride the flut flut, start the boss fights (Klaww, the dark eco plant) and beat Gol and Maia's robot on the Vita runtime in Vita3K"
+description = "Ride the flut flut and start the boss fights (Klaww, the dark eco plant, Gol and Maia's robot) on the Vita runtime in Vita3K"
 usage = '''
 arg "[check]" var=#true help="flutflut, klaww, dark-eco-plant, gol-and-maia (default: all)"
 flag "--display" help="With the display"
@@ -297,11 +297,11 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-platform.py "${usage_check}"'
 
 [tasks."vita:play"]
-description = "Play Jak 1 in Vita3K from boot through Geyser Rock (its cells given) into Sandover (Jak 2: New Game, the intro, the prison; Jak 3: New Game, the intro, the arena) with the display and sound, pad input through the command channel, then load the save"
+description = "Play Jak 1 in Vita3K from boot through the intro and Geyser Rock (its cells given) into Sandover (Jak 2: New Game, the intro, the prison; Jak 3: New Game, the intro, the arena) with the display and sound, pad input through the command channel, then load the save"
 usage = '''
 flag "--start <point>" help="Start this continue point instead of a new game and the intro (Jak 1)"
 flag "--no-restore" help="Don't boot again to load the save"
-flag "--play-course" help="Play the training course by pad for Geyser Rock's four cells (slow, fragile) instead of giving them (Jak 1)"
+flag "--full-intro" help="Watch the whole intro instead of skipping its scenes after 20 s (Jak 1)"
 flag "--game <game>" default="jak1" help="jak1 (vita-play.py), jak2 (vita-play-jak2.py) or jak3 (vita-play-jak3.py)"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
@@ -309,7 +309,7 @@ run = '''
 if [[ ${usage_game} == jak2 || ${usage_game} == jak3 ]]; then
   python3 vita/scripts/vita-play-${usage_game}.py $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore)
 else
-  python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_play_course:-false} == true ]] && echo --play-course)
+  python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_full_intro:-false} == true ]] && echo --full-intro)
 fi
 '''
 

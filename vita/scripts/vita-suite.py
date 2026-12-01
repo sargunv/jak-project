@@ -5,12 +5,14 @@ Runs out/build/Release-vita/game/opengoal.vpk (mise run vita:runtime) with the d
 all places: once the title screen is up, it sends `start <place>` through the command channel
 (game/vita/vita_commands.cpp) for each continue point of goal_src/jak1/engine/level/level-info.gc
 in turn, asks for the level's status (`method *level* 25 '<level>`, level-status) and the player's
-level and state (`level`) every second, and lets each place run --settle seconds once its level is
-active. A place passes when:
+level and state (`level`) until the level is active, and lets each place run --settle seconds of
+game time (60 frames a second; without the display the game runs as fast as Vita3K goes, several
+hundred frames a second, so that takes a few seconds) once it is. A place passes when:
 
-- its level becomes active within --timeout seconds of the start, and the player (if the place has
-  one) is in one of the two levels the continue point loads (village1-demo-convo, in village1,
-  has the player inside misty's bounds);
+- its level becomes active within --timeout seconds of the start (at least a second of game time
+  after it: before that, the level that's active can be the place's level from before the start),
+  and the player (if the place has one) is in one of the two levels the continue point loads
+  (village1-demo-convo, in village1, has the player inside misty's bounds);
 - the game's log (jak1.log) shows no assert, heap overrun or call to a function without native
   code, and the runtime is still running;
 - Vita3K's log shows no read or write outside the Vita's memory (a Vita would fault there).
@@ -152,6 +154,11 @@ class Vita3K:
             time.sleep(0.2)
         return None
 
+    def frames(self) -> int | None:
+        """Game frames (kernel dispatches) since boot."""
+        m = re.search(r"ok frames (\d+)", self.command("frames") or "")
+        return int(m.group(1)) if m else None
+
     def results(self) -> list[str]:
         """out.txt's results: each the command line, then its answer."""
         cmd_out = self.data / "cmd/out.txt"
@@ -222,9 +229,10 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
         time.sleep(1)
     if not r.startswith("ok"):
         return False, f"start: {r}"
+    f0 = v.frames() or 0
     status, where, active_at = "-", "-", None
     while time.monotonic() - t0 < args.timeout and v.running():
-        time.sleep(1)
+        time.sleep(0.3)
         extra = " 'ignore-borrow" if GAME == "jak3" else ""
         r = v.command(f"method *level* {GAMES[GAME][3]} '{level}{extra}")
         m = re.search(r"symbol (\S+)", r or "")
@@ -235,15 +243,17 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
         )
         where = f"{m.group(1) or m.group(3)} {m.group(2) or ''}".strip() if m else (r or "-")
         player_level = m.group(1) if m else None
-        # at least 3 s after the start: a place in the level that's already active is a new start
-        # (Jak 3 loads some levels under another name: wasall-start wants desert-game, and the
-        # player is in desert)
+        # a second of game time after the start: a place in the level that was already active
+        # is a new start only then (Jak 3 loads some levels under another name: wasall-start
+        # wants desert-game, and the player is in desert)
         in_loads = player_level in loads | {None} or any(
             name.startswith(f"{player_level}-") for name in loads
         )
-        if status == "active" and time.monotonic() - t0 > 3 and in_loads:
-            active_at = time.monotonic() - t0
-            break
+        if status == "active" and in_loads:
+            f = v.frames()
+            if f is not None and f - f0 >= 60:
+                active_at = time.monotonic() - t0
+                break
         if GAME == "jak3" and status.rstrip().endswith("#f") and time.monotonic() - t0 > 3:
             # Jak 3's level-status? answers for a level and the city levels it borrows (ctyinda,
             # the rail levels...): #f while one of those isn't loaded, though the level itself is
@@ -262,8 +272,14 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
                 break
     if active_at is None:
         return False, f"level {level} {status}, player {where} after {args.timeout:.0f} s"
-    settle_end = time.monotonic() + args.settle
+    # --settle seconds of game time, within a real-time limit (with the display, 60 frames a
+    # second are real time too)
+    f_active = v.frames() or f0
+    settle_end = time.monotonic() + max(30, 3 * args.settle)
     while time.monotonic() < settle_end and v.running():
+        f = v.frames()
+        if f is not None and f - f_active >= args.settle * 60:
+            break
         time.sleep(0.5)
     game, emu = v.game_log()[game0:], v.emu_log()[emu0:]
     errors = GAME_ERRORS.findall(game)
@@ -286,7 +302,9 @@ def main() -> int:
     ap.add_argument("--game", choices=list(GAMES), default="jak1")
     ap.add_argument("--vpk", default="", help="default: the game's opengoal.vpk")
     ap.add_argument("--timeout", type=float, default=60, help="seconds for a level to load")
-    ap.add_argument("--settle", type=float, default=10, help="seconds to run once it's active")
+    ap.add_argument(
+        "--settle", type=float, default=10, help="seconds of game time to run once it's active"
+    )
     ap.add_argument("--boot-timeout", type=float, default=120, help="seconds to the title")
     ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     ap.add_argument(

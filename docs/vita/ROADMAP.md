@@ -35,16 +35,19 @@ come after Jak 1; both have started (their own items below).
   vector.gc and res.gc. Speed on a Vita is still to measure.
 - Phase 2 is in goal2c's LLVM IR, and `vita:runtime` builds both games with it:
   GOAL registers in 32 bits where that's exact (Jak 1: 834k of 916k), and a
-  typed calling convention that passes pointer-like and float arguments and
-  pointer-like returns in 32 bits (6465 Jak 1 functions with a typed entry, 39k
-  of 78k call sites; 10000 in Jak 2). The runtime's ARMv7 code is 9.1% smaller,
-  26 per-frame functions have 17% fewer instructions and 32% fewer stack
-  accesses, the Vita reaches all 74 continue points (`vita:suite`), plays from
-  boot (`vita:play`), and matches the desktop's game state frame for frame
-  (`vita:replay-check` at training-start, village1-hut and finalboss-fight, 4203
-  frames each). One difference is open: at finalboss-fight the DMA chain differs
-  in 268 of those frames, a few float ulps in one transfer, from the typed
-  convention's pointer arguments (Next 8). The runtime logs per-frame CPU time
+  typed calling convention that passes pointer-like arguments and returns and
+  floats in 32 bits. A pointer-like argument stays 64-bit where it has to for
+  the same results: GOAL code passes handles through pointer parameters (Next
+  8). Jak 1: 5592 functions with a typed entry; 3149 pointer-like parameters and
+  12820 call arguments stay 64-bit; the VPK is 12.54 MB (12.70 with all
+  pointer-like arguments 64-bit). Measured with every pointer-like argument in
+  32 bits (6465 typed entries, 39k of 78k call sites; 10000 in Jak 2), the
+  runtime's ARMv7 code is 9.1% smaller, 26 per-frame functions have 17% fewer
+  instructions and 32% fewer stack accesses; that build lost handles' pids. The
+  Vita reaches all 74 continue points (`vita:suite`), plays from boot
+  (`vita:play`), and matches the desktop's game state and DMA chain frame for
+  frame (`vita:replay-check` at training-start, village1-hut and
+  finalboss-fight, 4203 frames each). The runtime logs per-frame CPU time
   (`[perf]` lines). Speed on a Vita is still to measure: two VPKs and the steps
   are ready.
 - Jak 1 runs on the Vita runtime in Vita3K. Without a display it boots to the
@@ -80,23 +83,17 @@ come after Jak 1; both have started (their own items below).
   (saved to the memory card), the intro, Geyser Rock with Jak running, jumping
   and attacking under pad input, the warp gate to Sandover, a save there, and a
   second boot that loads it from the title's menu. Pad input comes through the
-  command channel, not deterministic mode. Geyser Rock's training course is
-  played by pad for all four power cells that open the warp gate: the cell on
-  the path and the seven scout flies, along a route planned over the level's
-  collision mesh (`training_course.py`), the precursor door's with blue eco from
-  the vent, and the cliff's, up its ledges and down on the blue eco platform
-  (ways set by hand). Jak rides the flut flut (`vita:mechanics`), Klaww starts
-  his fight, the dark eco plant lowers its head once Jak has killed its aphids
-  by pad, and Gol and Maia's robot is beaten: all four stages, the green one's
-  lurkers shot by pad with yellow eco, each dark eco bomb escaped on the
-  launcher by pad, and the light eco that ends the fight taken by pad (the
-  robot's own hits in the other stages are given), and two of Klaww's three
-  rounds are won by pad (blue eco, the bridge, yellow eco shots, and a run back
-  ahead of his boulder; the third in a driven session); desktop pad scripts
-  replay frame for frame at Klaww's, the dark eco plant's and Gol and Maia's
-  continue points too. The plant isn't beaten yet. With the display, every
-  continue point three times over (222 level loads, 49 minutes) runs in one
-  Vita3K session.
+  command channel, not deterministic mode. The intro's scenes are skipped with
+  triangle after 20 s, and Geyser Rock's four power cells, which open the warp
+  gate, are given through the command channel. Jak rides the flut flut
+  (`vita:mechanics`), and Klaww's, the dark eco plant's and Gol and Maia's
+  fights start and run (the robot's blue stage to its dark eco bomb, its hits
+  given); desktop pad scripts replay frame for frame at those three continue
+  points too. With the display, every continue point three times over (222 level
+  loads, 49 minutes) runs in one Vita3K session. Earlier sessions played the
+  training course, Klaww's rounds and the robot's whole fight by pad; the user
+  decided against scripted playthroughs (slow and flaky), and those scripts are
+  gone (How the plan changed).
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the M3 merges of vita/polish and vita/narrow):
   the desktop `gk`, goalc, decompiler, extractor and render-replay build on
@@ -291,65 +288,57 @@ Jak 1:
      without its stack, and `vita:play` (the training door's cell, which the
      earlier collector broke) and `vita:mechanics` pass.
 
-   Left: newlib's arena reached 175 of its 184 MB in the soak, and 61 MB of
-   what's in use has no known caller (aligned allocations aren't recorded by the
-   heap map); a soak of more passes, or of play rather than level loads, is
-   still to run.
+   The cleanup track found the 61 MB with no known caller: the heap map's owner
+   table kept the latest allocation per slot, so short-lived blocks pushed out
+   long-lived ones' callers (now a table of live blocks), and 32 MB was
+   allocated before `main`, in static constructors: every game's text font bank
+   built its tries (22 MB) and the global profiler its event buffer (9.7 MB). On
+   the Vita both now wait for their first use, and newlib's heap at `main` went
+   from 32 MB to 373 KB. The soak of 222 level loads now peaks at 149 of its 184
+   MB (was 175), with 106 MB in use (measurements, "Long sessions"). Left: a
+   soak of play rather than level loads, and Jak 2's baseline (Jak 2 item 1),
+   which the same fixes should lower (untried).
 
-6. Bosses (`vita:mechanics`). Gol and Maia's robot is beaten (session 6): its
-   blue, red and yellow stages get their last hit by `poke` (Jak's yellow eco
-   shots hug the ground, projectile option 1, and the robot's shot attractor
-   hangs 20 m up; how a player's shot reaches it isn't known), the green stage's
-   green eco lurkers are shot by pad (yellow eco from the arena's pickups, a
-   punch toward the nearest lurker), each dark eco bomb is escaped by pad on the
-   launcher, and the light eco is taken by pad. Runs took 3 to 7 minutes; a
-   missed launcher (Jak not on it in time) costs a death and the fight starts
-   over at the blue stage. Klaww (session 7): two of his three rounds are won by
-   pad in `vita:mechanics klaww` (4 of 4 runs, 109 to 275 s; one more run failed
-   on the saved-stack collector's build, item 5, its bridge stuck), all three
-   with `--klaww-rounds 3` in a driven session (Klaww dies, `ogreboss-die`, 196
-   s after a fresh start) and in 1 of 2 full checks (session 8: Klaww died at
-   955 s after two deaths, each starting the fight over; session 7's run lost
-   Jak on the retreat after round two). Jak is put on the middle of the three
-   isles in the lava (the trail there is platforming); each barrage of stage 1
-   ends in a blue eco boulder whose eco he fetches hopping isles, which
-   assembles the bridge; he leaves the middle isle (stage 2's boulders roll onto
-   it), jumps onto the bridge from a back isle, crosses, and six yellow eco
-   shots win the round. Klaww's big boulder then lands on the ledge (x 203 to
-   217, z -1884 to -1906, lava all round; it kills through invulnerability) and
-   rolls down the bridge, so Jak runs back ahead of it and jumps onto a side
-   isle, where the next barrage starts; the same when Klaww throws it before six
-   hits. Each round won breaks four of the bridge's 16 planks for good, so the
-   way across follows its `dead-joint-count`: the middle, plank to plank, then
-   running double jumps between planks. Left: the third round's crossing is slow
-   (17 s), and the boulder grows full in a second while Jak is over 100 m from
-   Klaww, so it's often thrown before six hits; the retreat after round two
-   sometimes falls when the bridge breaks. The dark eco plant lowers its head
-   once Jak has killed its aphids by pad; the hit needs a bounce off its leaves
-   onto the head, not scripted (the head is solid while lowered, 8 m up; the
-   leaves' positions aren't known).
+6. Bosses: `vita:mechanics` starts each fight and runs it (Klaww's first
+   barrage, the plant going for Jak, the robot's blue stage to its bomb with its
+   hits given). Whole fights on the Vita runtime need a person: by hand on a
+   Vita, or recordings of a person's play replayed
+   (`vita:replay-check --replay`).
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
 8. Phase 2 on a Vita: run `opengoal-jak1-n0t0.vpk` and
    `opengoal-jak1-default.vpk` (both in `~/.cache/jak-vita-port/m3int/`, built
-   from the merged tree; steps in the README's [On a Vita](README.md#on-a-vita))
-   through the same deterministic play and compare their `[perf]` lines, and run
-   the updated bench. Then, if narrowing pays: narrow more by proof (loop
-   counters: `dotimes` keeps an `int` 64-bit, which needs a range analysis), and
-   find which structure-typed registers hold something other than an address
-   (level 2 breaks replays from frame 1). Calls to the C kernel's functions with
-   a typed signature go through an adapter (an extra call): typed entries for
-   them would remove it. Open: at `finalboss-fight` `vita:replay-check`'s game
-   state matches but its DMA chain differs from frame 952 in 268 of 4203 frames
-   (one transfer's floats, a few ulps). The typed convention's pointer-like
-   arguments do it: the same with narrowing off, equal with typed calls off or
-   with `GOAL2C_TYPED_CLASSES` `P` or `f` alone, different with `pP`; the narrow
-   branch's own VPK has it too, so it predates the merge. The pointer arguments
-   are most of the size gain (VPK 12.65 MB untyped, 12.58 with `P`, 12.25 with
-   `pP`), so they stay on. Next: find the function by object (mix per-object
-   `.ll` files of a `pP` and a `P` translation) and compare frame 952's DMA
-   dumps (`GOAL2C_FINGERPRINT_DUMP=952` on both sides).
+   from the merged tree with every pointer-like argument typed; today's default,
+   typed where exact, is
+   `~/.cache/jak-vita-port/cleanup/opengoal-jak1-default.vpk`; steps in the
+   README's [On a Vita](README.md#on-a-vita)) through the same deterministic
+   play and compare their `[perf]` lines, and run the updated bench. Then, if
+   narrowing pays: narrow more by proof (loop counters: `dotimes` keeps an `int`
+   64-bit, which needs a range analysis), and find which structure-typed
+   registers hold something other than an address (level 2 breaks replays from
+   frame 1). Calls to the C kernel's functions with a typed signature go through
+   an adapter (an extra call): typed entries for them would remove it.
+   Pointer-like arguments in 32 bits (`p`) are back on, exactly. The
+   `finalboss-fight` replay's DMA difference (frame 952 on, 268 of 4203 frames,
+   a particle off by about 2 cm; game state equal) was a real bug, not float
+   rounding: `collectables.gc` spawns a part-tracker with
+   `(process->handle self)` as `part-tracker-init`'s
+   `(pointer process-drawable)` argument, which it keeps in a `uint64` for a
+   callback's `handle->process`. In 32 bits the pid was gone, the callback found
+   no process, and the particles stopped following the health pickup (found with
+   `GOAL2C_MEM_DUMP` at frames 951 and 952, diffing the part-tracker). A runtime
+   check (`GOAL2C_CHECK_WIDE=1`) then found `add-rider!`
+   (`collide-shape-rider.gc`) losing the pid of whatever rides a moving platform
+   the same way. Now goal2c keeps a `p` parameter 64-bit where the body, given
+   all 64 bits, reads the upper half, and a call's `p` argument 64-bit (through
+   the adapter to the 64-bit entry) unless its value is proven zero-extended.
+   With the check on, the three replays and `vita:suite` log no lost upper half.
+   What's left 64-bit could narrow further with better proofs: pointer
+   arithmetic (`&+`, `&->`) and `pp` aren't proven zero-extended, and a call
+   that isn't proven could branch to the 64-bit entry instead of going through
+   the adapter. Pointer-like returns (`P`) are still truncated as their type
+   says, as before; no check covers them yet.
 9. The renderer in the game runtime: the distort sprites (heat haze) are off on
    the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
    `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
@@ -367,15 +356,7 @@ Jak 1:
 11. Renderer: run `replay.vpk` on a Vita (README's
     [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame
     time.
-12. The training course's cliff (session 5): its way reached the cell in 3 of 3
-    runs with full health once it went over the thorns at 40 m (two driven runs
-    from a fresh start, and `vita:play`). Before that detour the first
-    `vita:play` died on those thorns, and driven runs lost one or two hits
-    there. The ride down on the blue eco platform needs it at the top, where a
-    new game has it; a fall from the top hurts or kills Jak. A miss elsewhere
-    costs time (the course retries from the nearest waypoint), and nothing above
-    was run more than a few times.
-13. Explained in session 6: `snow-start`'s black frame in `vita:walk` is the
+12. Explained in session 6: `snow-start`'s black frame in `vita:walk` is the
     game's own blackout. The Vita's capture of frame 1600 has display alpha
     (`pmode_alp`) 0: with the display, the Vita's game is in a continue's fade
     there (its log enters snow three times and links the sage's intro scene
@@ -384,12 +365,6 @@ Jak 1:
     38.1 dB. The earlier bisects with `OG_RENDER_ONLY` were all black on the
     Vita for that reason. `vita:frame` now reports `pmode_alp` and `blackout`,
     and `vita:walk` draws a blacked-out place again 800 frames on.
-14. `vita-elf-create` failed once on a runtime build ("Cannot allocate 4580
-    bytes for SCE data at end of segment 0; segment 1 overlaps"): the linker
-    script starts the data segment at the next 64 KB, and when `.text` ends
-    within 4.5 KB of it there's no room for the module info. It depends on the
-    code size, so any change can hit it; a linker script with a gap would fix
-    it.
 
 ## How the plan changed
 
@@ -413,6 +388,16 @@ Jak 1:
   to a big level. The plan sized memory for two levels. Streaming the fr3
   decompression (the plan's pre-encoding wouldn't have helped here) and cutting
   buffers the Vita doesn't use made it fit in the same 365 MB.
+- **No scripted playthroughs.** Sessions 3 to 8 scripted Geyser Rock's training
+  course, Klaww's rounds, the dark eco plant and the robot's whole fight by pad
+  (a route planner over the collision mesh, closed-loop steering, jumps timed by
+  height). They took minutes each and failed now and then on a loaded machine
+  (the precursor door, Klaww's bridge, the robot's light eco), and the user
+  decided against them. Checks now get past such parts with continue-point jumps
+  and the command channel (cells given, a boss's stage hits given, Jak put in
+  place), with short pad inputs where the input itself is checked (run, jump,
+  attack, the flut flut, the warp gate), and recordings of a person's play when
+  there are some. `vita:play` went from 15 to about 4 minutes.
 - **"Playable" is checked by a script, with the training course skipped.**
   `vita:play` drives a new game through the command channel's pad input and
   steers Jak from his position. Collecting Geyser Rock's four cells by pad input
@@ -592,6 +577,15 @@ Toolchain:
 - [x] Unattended runs: install, run, timeout, app and emulator logs, and
       screenshots through a Vulkan layer.
 - [x] `vita/hello`: vitaGL at 960x544, 60 fps in Vita3K.
+- [x] `vita-elf-create` never runs out of room after the code: it appends its
+      SCE data (4.6 KB for the runtime) to the code segment and failed ("segment
+      1 overlaps") whenever the code ended within that of the data segment's 64
+      KB boundary. The runtime and the test apps link with the toolchain's
+      default script plus 16 KB before the data segment
+      (`vita/linker-gap.cmake`). Checked with a small test ELF padded so its
+      code ends 4 bytes to 17 KB short of a boundary (10 sizes): the default
+      script failed at the 3 that left less than its 1.1 KB of SCE data, the gap
+      at none.
 
 Desktop reference (macOS, arm64):
 
@@ -612,6 +606,15 @@ Desktop reference (macOS, arm64):
       `render:compare` visits (one per level, `training-start` to
       `citadel-start`), each in 6 to 8 s from launch, with the player standing
       in the level; all 13 take 3 min 40 s.
+- [x] `goalc-test` runs beside other runtimes on the machine. Its runtimes and
+      compilers met on the fixed DECI2 port 8112, which `Deci2Server` binds with
+      `SO_REUSEPORT`, so another process's runtime there (another checkout's
+      goalc-test, a game) took the tests' connections: `Goal2*` failed with
+      "replaced 0" now and then. Each run now takes three free ports of its own
+      (`OPENGOAL_DECI2_PORT`, read by gk, goalc's listener and the tests; unset,
+      the ports are the usual 8112 to 8114). With a listener held on 8112 by
+      another process, the kernel and variable tests on 8112 hung (the holder
+      took 17 connections) and passed on their own ports (it took none).
 - [x] Native arm64 over x86-64 under Rosetta, for the desktop reference: Rosetta
       2 isn't installed on this Mac (installing it needs an administrator), and
       jak-vita's mixed mode only builds for Linux x86-64 anyway
@@ -766,22 +769,17 @@ Vita runtime (phase 3):
 - [x] `vita:play --start training-start` reaches Sandover (the intro's task is
       closed as the intro's last scene does).
 - [x] The flut flut, ridden by pad input (`vita:mechanics`).
-- [x] Geyser Rock's training course by pad, all four cells: the path's cell, the
-      scout flies, the precursor door's cell with blue eco from the vent, and
-      the cliff's, down on the blue eco platform (`vita:play`).
+- [x] Geyser Rock's training course by pad, all four cells (sessions 3 to 8; the
+      script is gone, see How the plan changed).
 - [x] Shrubs drawn once: since `vita/port`'s shrub pieces, each shrub draw on
       the Vita also ran the desktop's `glMultiDrawElements` with the unsorted
       list's offsets (twice the vertex copies in Vita3K, stray triangles).
       Shrubs are culled by instance group on the Vita (the desktop draws every
       shrub of the level each frame). `ogre-start` 0 skipped draws (was 623),
       `snow-start` draws again.
-- [x] The dark eco plant's fight up to its lowered head (`vita:mechanics`).
-- [x] Gol and Maia's robot to its green stage: the blue stage's dark eco bomb
-      escaped by pad on the launcher (`vita:mechanics`).
-- [x] Gol and Maia's robot beaten (`vita:mechanics`): the green stage's lurkers
-      shot by pad, every bomb escaped, the light eco taken by pad.
-- [x] Klaww's first round won by pad (`vita:mechanics`): blue eco from the
-      isles, the bridge, six yellow eco hits.
+- [x] The dark eco plant's fight up to its lowered head, Gol and Maia's robot
+      beaten and Klaww's rounds won, by pad (sessions 6 to 8; those scripts are
+      gone, `vita:mechanics` now starts each fight and runs it).
 - [x] `snow-start`'s black frame explained: the game's own blackout (a
       continue's fade, display alpha 0 in the capture); `vita:walk` draws such a
       place later.
@@ -820,9 +818,9 @@ Phase 0 spikes:
       Jak 1 runs translated and passes replays and level jumps. Done but for
       recorded play of the vehicle and boss mechanics, which needs a player.
 - [ ] Phase 2: 32-bit values by type, validated the same way. Done where exact,
-      with typed calls, in Vita3K and on the desktop, for both games; one DMA
-      difference at the final boss is open, and numbers on a Vita are still to
-      take.
+      with typed calls (pointer-like arguments 64-bit where a handle can pass
+      through them), in Vita3K and on the desktop, for both games; numbers on a
+      Vita are still to take.
 - [x] Phase 3 milestone: Jak 1 boots without a display and reaches a level, in
       Vita3K (`vita:boot`). Replays and hardware still to do.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
@@ -842,8 +840,9 @@ Phase 0 spikes:
 - [ ] Phase 6: audio and input. Done in Vita3K; the controls and the audio
       thread's load still need a Vita.
 - [x] Jak 1 playable in Vita3K from boot through Geyser Rock into Sandover, with
-      the display, sound, input and saves (`vita:play`; all four of the training
-      course's cells played by pad). On a Vita: still to run.
+      the display, sound, input and saves (`vita:play`; the training course was
+      played by pad in sessions 3 to 8, its cells are given now). On a Vita:
+      still to run.
 - [x] Jak 1 over many levels in one run with the display: every continue point
       three times over (222 level loads, 49 minutes) in one Vita3K session.
 - [ ] Phase 7: 30 fps on hardware.
@@ -1517,6 +1516,16 @@ Session 8: the trees in 4 MB pieces, then vitaGL's pool. The soak is the same
 | and vitaGL +40 (184 MB heap, cd2b61bc9)                  | soak  | 139 of 175                   | 48 of 56        | 222 of 222 in one session, 2935 s; at most 16 MB of GPU buffers in the heap, the smallest "largest free block" at a load 8 MB; 29,114 saved stacks collected           |
 | the same                                                 | suite | -                            | -               | 74 of 74 without the display, 979 s                                                                                                                                    |
 
+Cleanup track: the heap map's table of live blocks, then the font tries and the
+profiler's buffer left for their first use (vitaGL +40, 184 MB heap, as session
+8). Same 222 places, `--out out/vita/soak3`, with up to three other Vita3K runs
+and builds beside it.
+
+| Build                                        | Run  | newlib's heap, used of arena | Level heap peak | Result                                                                    |
+| -------------------------------------------- | ---- | ---------------------------- | --------------- | ------------------------------------------------------------------------- |
+| live-block heap map (as session 8 otherwise) | soak | 137 of 167                   | 48 of 56        | stopped by hand at 188 of 222 (all passed): 32 MB in use before `main`    |
+| and lazy font tries and profiler (333dc3cf8) | soak | 106 of 149                   | 48 of 56        | 222 of 222 in one session, 4431 s; 373 KB in use at `main`, 35 MB of room |
+
 ### Executable memory (Vita3K, provisional)
 
 Method: `mise run vita:run spike`. The app allocates a code block with
@@ -1823,6 +1832,29 @@ builds are `vita:runtime` defaults (narrowing 1, typed calls 1) for both games.
 | Jak 2 Haven City (`vita:boot ... --walk`) | OK: -42.2 dBFS, 18.77 m walked, 0 OpenGL errors                                                |
 | Jak 2 `vita:suite --game jak2`            | 52 of 53 twice (`game-start`, the title's scene; Next 2), then 53 of 53 (755 s) with the fix   |
 | Android (`android:native`)                | arm64 full; x86_64 every C and C++ file, stops at the NDK's yasm (no Rosetta)                  |
+
+### Cleanup (vita/cleanup)
+
+Method: the checks after the cleanup track's changes, on this Mac with other
+tracks' builds and Vita3K runs (load average 20 to 40), Vita3K build 4477, the
+`vita:runtime` default build (narrowing 1, typed calls `pPf` with the exact
+pointer-argument rules, b0fbab02a and after; vita/port merged to 43fa4d227).
+Each Vita3K run has its own state folder.
+
+| Check                                    | Result                                                                                                                                                                |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| goalc-test (CI's filter)                 | 1750 of 1750, on free DECI2 ports                                                                                                                                     |
+| Jak 1 VPK                                | 12.54 MB (12,544,990 bytes); 12.70 with every pointer-like argument 64-bit, 12.22 with every one 32-bit (wrong: handles lost their pids)                              |
+| Jak 1 typed convention                   | 5592 typed entries; 3149 pointer-like parameters and 12820 call arguments stay 64-bit                                                                                 |
+| `vita:replay-check`, 60 s after the jump | `finalboss-fight` (with the desktop run), `training-start`, `village1-hut`: game state and DMA chain equal in all 4203 frames                                         |
+| `GOAL2C_CHECK_WIDE=1` build              | the three replays and `vita:suite` 74/74: no typed call dropped an upper half (before the call-side rule: `add-rider!`, 50+ times at finalboss-fight)                 |
+| `vita:play`                              | OK 3 runs of 4, 3.6 to 4 minutes each, the last two in a row; the other died to Vita3K's `VK_ERROR_DEVICE_LOST` (MoltenVK) while a suite and other tracks' Vita3K ran |
+| `vita:suite` (no display)                | 74 of 74 in 412 and 390 s in a row; earlier 492, 501, 366 and 428 s (was 978); one run 73: a fake ISO read failed in Vita3K, now read again (9aa9979ff)               |
+| `vita:suite` soak per place              | 10 s of game time (600 frames) once the level is active; before, 10 real seconds, thousands of frames without a display                                               |
+| Jak 2 with the same default              | VPK 17.17 MB; 7585 typed entries, 4917 parameters and 25438 call arguments 64-bit; `vita:suite --game jak2` (no display) 53 of 53 in 309 s                            |
+| `vita:mechanics`                         | flutflut, klaww, dark-eco-plant, gol-and-maia ok, 74 s for all four                                                                                                   |
+| newlib's heap at `main`                  | 373 KB (was 32 MB: every game's font tries 22 MB, the profiler's buffer 9.7 MB)                                                                                       |
+| newlib's heap at the title, no display   | 8 MB used (was 39)                                                                                                                                                    |
 
 ### goal2c in mixed mode (desktop, arm64)
 

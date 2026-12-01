@@ -23,9 +23,13 @@ add_compile_options(-Wall -Wextra -O2)
 
 set(VITA_VERSION "00.01")
 
+# Room for vita-elf-create's SCE data after the code, whatever the code's size
+include(linker-gap.cmake)
+
 # vita_create_vpk is a macro that appends to these, so each app starts from its own flags.
 macro(og_vita_app target title_id name)
   cmake_parse_arguments(app "" "" "SFO_FLAGS;FILES" ${ARGN})
+  og_vita_link_with_gap(${target})
   vita_create_self(${target}.self ${target} UNSAFE)
   set(VITA_MKSFOEX_FLAGS "${app_SFO_FLAGS}")
   set(VITA_PACK_VPK_FLAGS "")
@@ -170,8 +174,7 @@ target_link_libraries(replay
 # libstdc++'s std::thread (the loader's thread) finds pthreads through weak symbols, so link all
 # of it
 target_link_options(replay PRIVATE -Wl,--whole-archive -lpthread -Wl,--no-whole-archive)
-# Drop unused code. Besides the size: vita-elf-create needs a few KB free after the code segment,
-# before the data segment's 64 KB boundary, and fails when the code ends just short of it.
+# Drop unused code
 target_compile_options(replay PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(replay PRIVATE -Wl,--gc-sections)
 file(GLOB og_shader_files RELATIVE "${og_root}"

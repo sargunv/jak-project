@@ -6,15 +6,13 @@ run vita:data) as a player would, with pad input sent through the command channe
 
 1. boot to the title and wait for "press start" (target-title-wait);
 2. start, New Game, the first save slot: the game saves to the memory card and starts the intro;
-3. the intro plays until Jak stands at Geyser Rock (training);
+3. the intro plays for --intro-watch seconds, then triangle skips each of its scenes (the PC
+   port's cutscene skip, pc-settings skip-movies?) until Jak stands at Geyser Rock (training);
+   --full-intro watches all of it (about 6 minutes in Vita3K);
 4. at Geyser Rock: run forward, jump, punch, spin, checked by Jak's position, height and states;
-5. the warp gate's switch opens only with Geyser Rock's four power cells: Jak plays the training
-   course for them by pad (training_course.py: the cell on the path, the seven scout fly crates,
-   the precursor door's cell with blue eco from the vent, and the cliff's cell, then down on the
-   blue eco platform). That route is slow and breaks easily, so by default the four cells are
-   given as their pickups give them (adjust *game-info* 'fuel-cell <task>) and the course is
-   skipped; --play-course plays it. A cell the route leaves out (level-nav.py training
-   --no-cliff) is given;
+5. the warp gate's switch opens only with Geyser Rock's four power cells: they're given as their
+   pickups give them (adjust *game-info* 'fuel-cell <task>) through the command channel. The
+   training course isn't played: scripted platforming by pad was slow and flaky;
 6. Jak walks onto the switch, then to the warp gate, steered by the left stick from his position
    (a closed loop: each step corrects the stick for the camera from how he moved the step before),
    and circle, circle uses the gate to Sandover (village1), where he runs;
@@ -40,7 +38,6 @@ import sys
 import time
 import wave
 
-import training_course
 import vita_session
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -370,22 +367,30 @@ def play(p: Play, args):
         p.press("x", wait=10)  # the first slot: empty, so the game saves there
         p.say("new game in slot 1")
 
-    # 3. the intro, until Jak stands at Geyser Rock
+    # 3. the intro, until Jak stands at Geyser Rock: watched for a while, then each scene
+    # skipped with triangle as a player skips it (process-taskable's play-anim)
     p.mark("intro")
-    end = time.monotonic() + args.intro_timeout
+    t_intro = time.monotonic()
+    end = t_intro + args.intro_timeout
     shots = 0
-    next_shot = time.monotonic() + 20
+    next_shot = time.monotonic() + 15
     seen = set()
+    skips = 0
     while time.monotonic() < end and s.alive():
         lev, state = p.level()
         seen.add(lev)
         if lev == "training" and IN_PLAY.match(state):
             break
-        if time.monotonic() > next_shot and shots < 6:
+        if time.monotonic() > next_shot and shots < 3:
             shots += 1
             p.shot(f"intro-{shots}")
-            next_shot = time.monotonic() + 25
+            next_shot = time.monotonic() + 10
+        if not args.full_intro and time.monotonic() - t_intro > args.intro_watch:
+            p.cmd("pad triangle for 4")
+            skips += 1
         time.sleep(2)
+    if skips:
+        p.say(f"intro: triangle {skips} times after {args.intro_watch} s")
     if not (lev == "training" and IN_PLAY.match(state)):
         p.fail(f"no Geyser Rock after the intro (level {lev}, {state}; saw {sorted(seen)})")
         return
@@ -426,38 +431,13 @@ def play(p: Play, args):
     if "target-attack" not in states and "target-running-attack" not in states:
         p.fail("square and circle didn't attack")
 
-    # 5. the four power cells: as their pickups would, or the training course by pad
-    # (training_course.py, --play-course)
-    if not args.play_course:
-        for name, task in TRAINING_CELLS.items():
-            bits = struct.unpack("<I", struct.pack("<f", task))[0]  # the task, as a float's bits
-            r = p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
-            if not r.startswith("ok"):
-                p.fail(f"couldn't give {name}: {r}")
-        p.say(p.cmd("cells") + " (given through the command channel)")
-    else:
-        p.mark("course")
-        # from where Geyser Rock starts: back the way he ran
-        for t in reversed(trail[:-1]):
-            p.steer_to(t[0], t[2], 1.5, max_steps=15)
-        t0 = time.monotonic()
-        played: set = set()
-        done = training_course.course(p, log=p.say, played=played)
-        p.say(
-            f"training course: {'done' if done else 'FAILED'} in {time.monotonic() - t0:.0f} s, "
-            f"played {', '.join(sorted(played)) or 'nothing'}; {p.cmd('cells')}"
-        )
-        p.shot("course")
-        if not done:
-            p.fail("the training course wasn't finished")
-            return
-        trail = []
-        # a cell the route leaves out (made with --no-cliff), as its pickup would
-        for name, task in TRAINING_CELLS.items():
-            if name not in played:
-                bits = struct.unpack("<I", struct.pack("<f", task))[0]
-                p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
-                p.say(f"{name}: given")
+    # 5. the four power cells, as their pickups give them
+    for name, task in TRAINING_CELLS.items():
+        bits = struct.unpack("<I", struct.pack("<f", task))[0]  # the task, as a float's bits
+        r = p.cmd(f"method *game-info* 10 'fuel-cell #x{bits:x} #f")
+        if not r.startswith("ok"):
+            p.fail(f"couldn't give {name}: {r}")
+    p.say(p.cmd("cells") + " (given through the command channel)")
 
     # 6. the switch, then the warp gate
     sw = p.where("warp-gate-switch*")
@@ -594,17 +574,15 @@ if __name__ == "__main__":
     )
     ap.add_argument("--keep-card", action="store_true", help="keep the memory card and settings")
     ap.add_argument(
-        "--play-course",
-        action="store_true",
-        help="play the training course by pad for Geyser Rock's cells instead of giving them "
-        "through the command channel (slow and fragile)",
+        "--full-intro", action="store_true", help="watch the whole intro instead of skipping it"
     )
     ap.add_argument(
-        "--give-cells",
-        action="store_true",
-        help="no effect: giving the cells is the default (kept for old command lines)",
+        "--intro-watch",
+        type=int,
+        default=20,
+        help="seconds of the intro watched before its scenes are skipped",
     )
-    ap.add_argument("--timeout", type=int, default=2400, help="Vita3K's time limit, seconds")
+    ap.add_argument("--timeout", type=int, default=1200, help="Vita3K's time limit, seconds")
     ap.add_argument(
         "--intro-timeout",
         type=int,

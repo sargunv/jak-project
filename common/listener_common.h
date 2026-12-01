@@ -5,6 +5,8 @@
  * Common types shared between the compiler and the runtime for the listener connection.
  */
 
+#include <cstdlib>
+
 #include "common/common_types.h"
 
 /*!
@@ -59,6 +61,22 @@ struct ListenerMessageHeader {
 };
 
 constexpr int DECI2_PORT = 8112;  // TODO - is this a good choice?
+
+/*!
+ * Jak 1's DECI2 port (each later game uses the next one): DECI2_PORT, or OPENGOAL_DECI2_PORT when
+ * set. goalc-test sets it to free ports so that its runtimes and compilers never meet another
+ * process's on the same machine.
+ */
+inline int deci2_base_port() {
+  const char* env = std::getenv("OPENGOAL_DECI2_PORT");
+  if (env) {
+    int port = std::atoi(env);
+    if (port > 0 && port < 65533) {
+      return port;
+    }
+  }
+  return DECI2_PORT;
+}
 
 constexpr int DEBUG_SERVER_PORT = 8128;
 

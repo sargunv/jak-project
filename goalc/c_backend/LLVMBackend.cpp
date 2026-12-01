@@ -35,6 +35,8 @@ class Unsupported : public std::runtime_error {
 }
 
 constexpr const char* kQ = "<4 x float>";  // 128-bit arguments and returns
+//! A typed call's place in the body, expanded in finish (LLFunctionWriter::expand_typed_call).
+constexpr const char* kTypedCallMark = "@typed-call ";
 constexpr const char* kI128 = "i128";
 
 std::string one_line(const std::string& s) {
@@ -81,6 +83,44 @@ constexpr const char* kUintptrMax = "ptrtoint (ptr inttoptr (i64 -1 to ptr) to i
 }  // namespace
 
 namespace {
+//! GOAL2C_DEBUG_WIDE: where a typed call's 'p' argument that isn't proven zero-extended comes
+//! from, through register moves (each first instruction that isn't a move), on stderr.
+void debug_wide_arg(const std::vector<std::string>& lines, const std::string& value) {
+  std::map<std::string, std::string> defs;
+  std::map<std::string, std::vector<std::string>> stores;
+  for (auto& l : lines) {
+    auto eq = l.find(" = ");
+    if (!l.empty() && l[0] == '%' && eq != std::string::npos) {
+      defs[l.substr(0, eq)] = l;
+    } else if (l.rfind("store i64 ", 0) == 0 && l.find("zeroinitializer") == std::string::npos) {
+      auto c = l.find(", ptr ");
+      stores[l.substr(c + 6)].push_back(l.substr(10, c - 10));
+    }
+  }
+  std::set<std::string> seen;
+  std::vector<std::string> todo = {value};
+  while (!todo.empty()) {
+    auto v = todo.back();
+    todo.pop_back();
+    if (!seen.insert(v).second) {
+      continue;
+    }
+    auto d = defs.find(v);
+    if (d == defs.end()) {
+      fprintf(stderr, "[wide-arg] leaf %s\n", v.c_str());
+      continue;
+    }
+    auto p = d->second.find("load i64, ptr %v");
+    if (p != std::string::npos) {
+      for (auto& sv : stores[d->second.substr(p + 14)]) {
+        todo.push_back(sv);
+      }
+      continue;
+    }
+    fprintf(stderr, "[wide-arg] leaf %s\n", d->second.c_str());
+  }
+}
+
 bool pointer_like(const TypeSystem* ts, const TypeSpec& t) {
   try {
     return ts->tc(TypeSpec("structure"), t) || ts->tc(TypeSpec("pointer"), t) ||
@@ -97,9 +137,12 @@ char typed_class(const TypeSystem* ts,
                  const std::string& method_type) {
   // GOAL2C_TYPED_CLASSES limits the classes used, to find which one a problem comes from: p
   // (pointer-like arguments), P (pointer-like returns), f (floats), n (none returns). Default
-  // "pPf": a none return as i32 drops the upper half of what the function leaves in its return
-  // register, and some callers use it (with n, the Vita runtime's DMA broke before the first
-  // level: DirectRenderer saw a GIF tag it doesn't support).
+  // "pPf". n stays off: a none return as i32 drops the upper half of what the function leaves in
+  // its return register, and some callers use it (with n, the Vita runtime's DMA broke before the
+  // first level: DirectRenderer saw a GIF tag it doesn't support). A p argument stays 64-bit
+  // where the callee's body reads its upper half or the caller's value isn't proven
+  // zero-extended (LLFunctionWriter::finish): GOAL code passes handles through pointer
+  // parameters. P returns are truncated as declared.
   static const std::string allowed = [] {
     const char* e = std::getenv("GOAL2C_TYPED_CLASSES");
     return std::string(e ? e : "pPf");
@@ -660,32 +703,24 @@ void LLFunctionWriter::call(const RegVal* ret,
   if (m_opt.typed_calls && m_opt.types && !any_q) {
     auto sig = typed_signature(m_opt.types, f->type());
     if (typed_signature_useful(sig) && sig.size() == args.size() + 2) {
-      m_file->typed_sigs.insert(sig);
-      char ret_class = sig.back();
-      auto fo = mem_ptr(fv);
+      // the arguments' classes are decided in finish: a 'p' argument goes in 32 bits only where
+      // its value is proven to be a zero-extended 32-bit one
+      TypedCall tc;
+      tc.sig = sig;
+      tc.use = sig;
+      tc.fv = fv;
+      tc.vals = vals;
+      tc.fo = mem_ptr(fv);
       // after the 64-bit entry's pointer: the typed entry's, then the code (+4 and +8 on the
       // Vita; +8 and +16 with 64-bit pointers, as in the desktop bench)
-      auto sp = emit(fmt::format("getelementptr ptr, ptr {}, i32 2", fo));
-      auto code = emit(fmt::format("load i32, ptr {}, align 4", sp));
-      auto ok = emit(fmt::format("icmp eq i32 {}, {}", code, (s32)typed_signature_code(sig)));
-      auto tpp = emit(fmt::format("getelementptr ptr, ptr {}, i32 1", fo));
-      auto tp = emit(fmt::format("load ptr, ptr {}, align 4", tpp));
-      auto target =
-          emit(fmt::format("select i1 {}, ptr {}, ptr @g2c_adapt_{}", ok, tp, sig_name(sig)));
-      std::string arglist;
-      for (size_t i = 0; i < vals.size(); i++) {
-        std::string v = vals[i];
-        if (sig[i] != 'w') {
-          v = from_gpr(v, "i32");
-        }
-        arglist += fmt::format("{}{} {}, ", "", typed_ll(sig[i]), v);
-      }
-      // the function object last, for the adapter (the typed entry doesn't declare it)
-      arglist += fmt::format("i32 {}", from_gpr(fv, "i32"));
-      auto r = emit(fmt::format("call {} {}({})", typed_ll(ret_class), target, arglist));
-      if (ret_class != 'w') {
-        r = to_gpr(r, "i32", ret_class == 'f');
-      }
+      auto sp = emit(fmt::format("getelementptr ptr, ptr {}, i32 2", tc.fo));
+      tc.code = emit(fmt::format("load i32, ptr {}, align 4", sp));
+      auto tpp = emit(fmt::format("getelementptr ptr, ptr {}, i32 1", tc.fo));
+      tc.tp = emit(fmt::format("load ptr, ptr {}, align 4", tpp));
+      int k = (int)m_typed_calls.size();
+      m_typed_calls.push_back(tc);
+      line(fmt::format("{}{}", kTypedCallMark, k));
+      auto r = fmt::format("%d{}.r", k);
       write(ret, r);
       return;
     }
@@ -707,6 +742,75 @@ void LLFunctionWriter::call(const RegVal* ret,
   } else {
     write(ret, r);
   }
+}
+
+std::vector<std::string> LLFunctionWriter::expand_typed_call(int k) const {
+  const auto& tc = m_typed_calls.at(k);
+  const auto& use = tc.use;
+  std::vector<std::string> out;
+  auto d = [&](const std::string& n) { return fmt::format("%d{}.{}", k, n); };
+  if (!typed_signature_useful(use)) {
+    // every class 'w': the 64-bit entry, as an untyped call
+    out.push_back(fmt::format("{} = load ptr, ptr {}", d("fp0"), tc.fo));
+    std::string fp = d("fp0");
+    if (m_opt.native_check) {
+      out.push_back(fmt::format("{} = trunc i64 {} to i32", d("f"), tc.fv));
+      out.push_back(
+          fmt::format("{} = call ptr @g2c_native_fn(ptr {}, i32 {})", d("fp"), fp, d("f")));
+      fp = d("fp");
+    }
+    std::string arglist;
+    for (size_t i = 0; i < tc.vals.size(); i++) {
+      arglist += fmt::format("{}i64 {}", i ? ", " : "", tc.vals[i]);
+    }
+    out.push_back(fmt::format("{} = call i64 {}({})", d("r"), fp, arglist));
+    return out;
+  }
+  char ret_class = use.back();
+  out.push_back(
+      fmt::format("{} = icmp eq i32 {}, {}", d("ok"), tc.code, (s32)typed_signature_code(use)));
+  out.push_back(fmt::format("{} = select i1 {}, ptr {}, ptr @g2c_adapt_{}", d("tg"), d("ok"), tc.tp,
+                            sig_name(use)));
+  if (m_opt.check_wide) {
+    // GOAL2C_CHECK_WIDE: a 'p' argument with a nonzero upper half, to a callee whose typed entry
+    // isn't the one expected, loses that half in the adapter. finish proves each 'p' argument
+    // zero-extended; the runtime logs any that isn't.
+    std::string lost = "false";
+    for (size_t i = 0; i < tc.vals.size(); i++) {
+      if (use[i] == 'p') {
+        out.push_back(fmt::format("{} = lshr i64 {}, 32", d(fmt::format("hi{}", i)), tc.vals[i]));
+        out.push_back(fmt::format("{} = icmp ne i64 {}, 0", d(fmt::format("nz{}", i)),
+                                  d(fmt::format("hi{}", i))));
+        out.push_back(fmt::format("{} = or i1 {}, {}", d(fmt::format("lo{}", i)), lost,
+                                  d(fmt::format("nz{}", i))));
+        lost = d(fmt::format("lo{}", i));
+      }
+    }
+    out.push_back(fmt::format("{} = xor i1 {}, true", d("miss"), d("ok")));
+    out.push_back(fmt::format("{} = and i1 {}, {}", d("lost"), lost, d("miss")));
+    out.push_back(fmt::format("{} = trunc i64 {} to i32", d("cf"), tc.fv));
+    out.push_back(fmt::format("call void @g2c_rt_wide_arg(i1 {}, i32 {})", d("lost"), d("cf")));
+  }
+  std::string arglist;
+  for (size_t i = 0; i < tc.vals.size(); i++) {
+    std::string v = tc.vals[i];
+    if (use[i] != 'w') {
+      v = d(fmt::format("a{}", i));
+      out.push_back(fmt::format("{} = trunc i64 {} to i32", v, tc.vals[i]));
+    }
+    arglist += fmt::format("{} {}, ", typed_ll(use[i]), v);
+  }
+  // the function object last, for the adapter (the typed entry doesn't declare it)
+  out.push_back(fmt::format("{} = trunc i64 {} to i32", d("f"), tc.fv));
+  arglist += fmt::format("i32 {}", d("f"));
+  if (ret_class == 'w') {
+    out.push_back(fmt::format("{} = call i64 {}({})", d("r"), d("tg"), arglist));
+  } else {
+    out.push_back(fmt::format("{} = call i32 {}({})", d("c"), d("tg"), arglist));
+    out.push_back(
+        fmt::format("{} = {} i32 {} to i64", d("r"), ret_class == 'f' ? "sext" : "zext", d("c")));
+  }
+  return out;
 }
 
 bool LLFunctionWriter::has_q_signature() const {
@@ -741,7 +845,7 @@ std::string LLFunctionWriter::finish(const std::string& name) {
       (has_q_signature() || typed_sig.size() != params.size() + 2 || m_opt.gpr_bits != 64)) {
     typed_sig.clear();
   }
-  const bool typed = !typed_sig.empty();
+  bool typed = !typed_sig.empty();
   const char typed_ret = typed ? typed_sig.back() : 'w';
 
   // the return and the parameters' stores go in their own lists, then into the text
@@ -770,69 +874,174 @@ std::string LLFunctionWriter::finish(const std::string& name) {
     }
     m_body.resize(ret_start);
   }
-  std::vector<std::string> param_lines;
-  {
+  // the parameters' stores, from the typed entry's i32 arguments (typed_entry) or the 64-bit ones
+  auto make_param_lines = [&](bool typed_entry) {
+    std::vector<std::string> lines;
     size_t before = m_body.size();
     current_ir = -1;
     for (size_t i = 0; i < params.size(); i++) {
       std::string a = fmt::format("%a{}", i);
       if (param_is_q[i]) {
         write_q(params[i], a, kQ);
-      } else if (typed && typed_sig[i] != 'w') {
+      } else if (typed_entry && typed_sig[i] != 'w') {
         write(params[i], to_gpr(a, "i32", typed_sig[i] == 'f'));
       } else {
         write(params[i], a);
       }
     }
     for (size_t i = before; i < m_body.size(); i++) {
-      param_lines.push_back(m_body[i].second);
+      lines.push_back(m_body[i].second);
     }
     m_body.resize(before);
-  }
+    return lines;
+  };
 
   // the body, without indentation: labels end with ':', comments start with ';'
-  std::vector<std::string> code;
-  // every register is zero at entry, as goal2c's C locals are
-  for (auto& [id, t] : m_vars) {
-    code.push_back(fmt::format("store {} zeroinitializer, ptr %v{}", t, id));
-  }
-  for (auto& l : param_lines) {
-    code.push_back(l);
-  }
-  int last_ir = -2;
-  for (auto& [ir_idx, text] : m_body) {
-    if (ir_idx != last_ir) {
-      if (ir_idx >= 0 && ir_idx < end_idx) {
-        if (m_label_targets.count(ir_idx)) {
-          code.push_back(fmt::format("br label %L{}", ir_idx));
-          code.push_back(fmt::format("L{}:", ir_idx));
-        }
-        code.push_back(fmt::format("; {}", one_line(m_env->code().at(ir_idx)->print())));
-      }
-      last_ir = ir_idx;
+  auto assemble = [&](const std::vector<std::string>& param_lines) {
+    std::vector<std::string> code;
+    // every register is zero at entry, as goal2c's C locals are
+    for (auto& [id, t] : m_vars) {
+      code.push_back(fmt::format("store {} zeroinitializer, ptr %v{}", t, id));
     }
-    if (!text.empty()) {
-      code.push_back(text);
-    }
-  }
-  code.push_back(fmt::format("br label %L{}", end_idx));
-  code.push_back(fmt::format("L{}:", end_idx));
-  for (auto& l : ret_lines) {
-    if (!l.empty()) {
+    for (auto& l : param_lines) {
       code.push_back(l);
     }
+    int last_ir = -2;
+    for (auto& [ir_idx, text] : m_body) {
+      if (ir_idx != last_ir) {
+        if (ir_idx >= 0 && ir_idx < end_idx) {
+          if (m_label_targets.count(ir_idx)) {
+            code.push_back(fmt::format("br label %L{}", ir_idx));
+            code.push_back(fmt::format("L{}:", ir_idx));
+          }
+          code.push_back(fmt::format("; {}", one_line(m_env->code().at(ir_idx)->print())));
+        }
+        last_ir = ir_idx;
+      }
+      if (text.rfind(kTypedCallMark, 0) == 0) {
+        for (auto& l : expand_typed_call(std::atoi(text.c_str() + strlen(kTypedCallMark)))) {
+          code.push_back(l);
+        }
+      } else if (!text.empty()) {
+        code.push_back(text);
+      }
+    }
+    code.push_back(fmt::format("br label %L{}", end_idx));
+    code.push_back(fmt::format("L{}:", end_idx));
+    for (auto& l : ret_lines) {
+      if (!l.empty()) {
+        code.push_back(l);
+      }
+    }
+    std::string rv = ret_val;
+    if (!return_reg) {
+      // what goalc leaves in the return register (track_return_reg)
+      code.push_back(fmt::format("%x0.ret = load {}, ptr %x0", gpr()));
+      rv = "%x0.ret";
+    }
+    if (typed && typed_ret != 'w') {
+      code.push_back(fmt::format("%ret.t = trunc i64 {} to i32", rv));
+      code.push_back("ret i32 %ret.t");
+    } else {
+      code.push_back(fmt::format("ret {} {}", return_reg && ret_is_q ? kQ : gpr(), rv));
+    }
+    return code;
+  };
+
+  // Pointer-like arguments in 32 bits, exactly. GOAL code passes 64-bit values through
+  // pointer-typed parameters: collectables.gc gives part-tracker-init a handle (pid in the upper
+  // half) as its (pointer process-drawable) argument, which it keeps in a uint64 for a callback's
+  // handle->process; collide-shape-rider.gc gives add-rider! a handle as its process-drawable.
+  // Truncated, the pid is gone (the finalboss-fight replay's DMA differed: particles that stopped
+  // following a pickup). So, until nothing changes:
+  // - a call's 'p' argument is 'w' unless its value is proven zero-extended (LLVMNarrow's
+  //   classes): the callee's 64-bit entry (through the adapter) then gets all of it;
+  // - this function's 'p' parameter is 'w' if the body, given all 64 bits, can't be narrowed
+  //   there (something reads the upper half). Callers that expect 'p' there see another
+  //   signature code and go through the adapter, with all 64 bits by the rule above.
+  auto vars_i64 = [&](NarrowInput& in) {
+    for (auto& [id, t] : m_vars) {
+      if (t == "i64") {
+        in.candidates.insert(id);
+      }
+    }
+  };
+  for (;;) {
+    bool changed = false;
+    if (!m_typed_calls.empty()) {
+      for (auto& tc : m_typed_calls) {
+        tc.use = tc.sig;
+      }
+      auto analysis = assemble(make_param_lines(typed));
+      NarrowInput in;
+      in.lines = &analysis;
+      in.ptr32 = m_opt.ptr32;
+      vars_i64(in);
+      std::vector<std::pair<int, int>> asked;  // (call, argument)
+      for (size_t k = 0; k < m_typed_calls.size(); k++) {
+        auto& tc = m_typed_calls[k];
+        for (size_t i = 0; i < tc.vals.size(); i++) {
+          if (tc.sig[i] == 'p') {
+            in.query.push_back(tc.vals[i]);
+            asked.push_back({(int)k, (int)i});
+          }
+        }
+      }
+      std::vector<u8> classes;
+      in.query_classes = &classes;
+      in.taken_unknown = true;
+      static const bool debug_wide = std::getenv("GOAL2C_DEBUG_WIDE") != nullptr;
+      std::vector<std::string> before;
+      if (debug_wide) {
+        before = analysis;
+      }
+      narrow_registers(in);
+      for (size_t q = 0; q < asked.size(); q++) {
+        if (!(classes[q] & kNarrowZ)) {
+          m_typed_calls[asked[q].first].use[asked[q].second] = 'w';
+          if (debug_wide) {
+            debug_wide_arg(before, m_typed_calls[asked[q].first].vals[asked[q].second]);
+          }
+        }
+      }
+    }
+    if (typed && std::find(typed_sig.begin(), typed_sig.end() - 2, 'p') != typed_sig.end() - 2) {
+      auto analysis = assemble(make_param_lines(false));
+      NarrowInput in;
+      in.lines = &analysis;
+      in.ptr32 = m_opt.ptr32;
+      vars_i64(in);
+      auto narrowed = narrow_registers(in);
+      for (size_t i = 0; i < params.size(); i++) {
+        if (typed_sig[i] != 'p') {
+          continue;
+        }
+        int id = params[i]->ireg().id;
+        auto vt = m_vars.find(id);
+        if (vt != m_vars.end() && vt->second == "i64" && !narrowed.count(id)) {
+          typed_sig[i] = 'w';
+          m_file->wide_pointer_args++;
+          changed = true;
+        }
+      }
+      if (!typed_signature_useful(typed_sig)) {
+        typed_sig.clear();
+        typed = false;
+      }
+    }
+    if (!changed) {
+      break;
+    }
   }
-  if (!return_reg) {
-    // what goalc leaves in the return register (track_return_reg)
-    code.push_back(fmt::format("%x0.ret = load {}, ptr %x0", gpr()));
-    ret_val = "%x0.ret";
+  for (auto& tc : m_typed_calls) {
+    for (size_t i = 0; i + 2 < tc.sig.size(); i++) {
+      m_file->wide_call_args += tc.sig[i] == 'p' && tc.use[i] == 'w';
+    }
+    if (typed_signature_useful(tc.use)) {
+      m_file->typed_sigs.insert(tc.use);
+    }
   }
-  if (typed && typed_ret != 'w') {
-    code.push_back(fmt::format("%ret.t = trunc i64 {} to i32", ret_val));
-    code.push_back("ret i32 %ret.t");
-  } else {
-    code.push_back(fmt::format("ret {} {}", return_reg && ret_is_q ? kQ : gpr(), ret_val));
-  }
+  std::vector<std::string> code = assemble(make_param_lines(typed));
 
   auto var_types = m_vars;
   if (m_opt.narrow && m_opt.gpr_bits == 64) {
@@ -1372,6 +1581,9 @@ LLFileResult emit_file_llvm(FileEnv* env,
   out += fmt::format("@g2c_fn = internal global [{} x i32] zeroinitializer\n\n",
                      std::max<size_t>(1, state.func_addr_idx.size()));
   out += prelude(isa == emitter::InstructionSet::ARM64) + "\n";
+  if (opt.check_wide) {
+    out += "declare void @g2c_rt_wide_arg(i1, i32) nounwind\n";
+  }
   if (opt.native_check && !opt.mixed) {
     // G2C_NATIVE_CHECK's g2c_native_fn: a native pointer outside the range of the natives the
     // runtime installed is a function object without native code
@@ -1401,6 +1613,8 @@ LLFileResult emit_file_llvm(FileEnv* env,
     out += typed_adapter(sig, opt.native_check && !opt.mixed);
   }
   result.typed_call_sigs = (int)state.typed_sigs.size();
+  result.wide_pointer_args = state.wide_pointer_args;
+  result.wide_call_args = state.wide_call_args;
 
   // link: resolve symbols, statics and function objects
   out += fmt::format("define void @{}_link() nounwind {{\n", file);

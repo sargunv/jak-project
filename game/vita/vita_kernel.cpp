@@ -64,6 +64,7 @@ __attribute__((returns_twice)) int vk_save(vk_ctx* ctx);
 u64 vk_call_on_stack(void* sp, void* fn, u64 a0, u64 a1, u64 a2);
 [[noreturn]] void vk_run_on_stack(void* sp, void* fn, void* then, const u64* args);
 void* g2c_rt_bad_call(uint32_t fn);
+void g2c_rt_wide_arg(bool lost, uint32_t fn);
 
 // ---- goal2c's runtime (goal2c_rt.h), for the generated C ----
 uint8_t* g2c_mem = nullptr;
@@ -90,6 +91,8 @@ struct LinkedSeg {
   u32 start, end;
 };
 std::vector<LinkedSeg> g_linked;
+// installed functions' names by address, for GOAL2C_CHECK_WIDE's log (g2c_rt_wide_arg)
+std::unordered_map<u32, const char*> g_fn_names;
 ObjectFileHeader* g_cur_ofh = nullptr;
 const char* g_cur_obj = "";
 
@@ -364,6 +367,9 @@ u64 k_thread_resume(u64 thread_) {
                    0,
                    0};
     u32 func = (u32)f64(thread, kThreadRreg);
+    // a thread's first run scrubs too, from its stack's top, as the desktop's start does
+    // (g2c_resume_restore with sp at the top): its frames go where other code's frames were
+    scrub_stack(f32(thread, kThreadStackTop), f32(thread, kThreadStackTop));
     vk_run_on_stack(host(f32(thread, kThreadStackTop)), native_of(func),
                     (void*)&k_return_from_thread_dead, args);
   }
@@ -631,6 +637,7 @@ void link_object(const char* name_in, ObjectFileHeader* ofh, u32 entry) {
       g_bootstrap_fn = at;
     }
     set_native(at, fn);
+    g_fn_names[at] = e->name;
     if (e->length >= 12) {
       // the typed calling convention (goalc/c_backend/LLVMBackend.h): the typed entry and its
       // signature's code, or nothing, so typed callers use the 64-bit entry.
@@ -844,6 +851,36 @@ void* g2c_rt_bad_call(uint32_t fn) {
     lg::error("[vita] at the first call to 0:{}", out);
   }
   return (void*)&k_untranslated;
+}
+
+/*!
+ * GOAL2C_CHECK_WIDE=1 (goalc): a typed call passed a pointer-like argument with a nonzero upper
+ * half to a callee whose typed entry isn't the expected one, so its adapter dropped that half.
+ * Harmless unless the callee keeps that parameter in 64 bits (goalc/c_backend/LLVMBackend.cpp,
+ * finish). Logs the callee, the caller's return address and a count, the first 50 times.
+ */
+void g2c_rt_wide_arg(bool lost, uint32_t fn) {
+  static int logged = 0;
+  static u64 count = 0;
+  if (!lost) {
+    return;
+  }
+  count++;
+  if (logged < 50) {
+    logged++;
+    std::string where = "outside any linked object";
+    for (auto it = g_linked.rbegin(); it != g_linked.rend(); ++it) {
+      if (fn >= it->start && fn < it->end) {
+        where = fmt::format("{} segment {} +#x{:x}", it->obj, it->seg, fn - it->start);
+        break;
+      }
+    }
+    auto n = g_fn_names.find(fn);
+    lg::warn(
+        "[vita] wide argument #{}: a typed call to {} (#x{:x}, {}) from {} dropped an upper "
+        "half",
+        count, n != g_fn_names.end() ? n->second : "?", fn, where, __builtin_return_address(0));
+  }
 }
 
 void g2c_rt_break(void) {

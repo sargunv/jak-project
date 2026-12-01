@@ -451,6 +451,10 @@ void Compiler::goal2c_object_file(FileEnv* env,
       }
       if (typed && v.opt.gpr_bits == 64 && !v.opt.mixed) {
         v.opt.typed_calls = true;
+        // GOAL2C_CHECK_WIDE=1: typed calls report pointer arguments whose upper half the
+        // adapter drops (LLOptions::check_wide; the Vita runtime logs them)
+        const char* cw = std::getenv("GOAL2C_CHECK_WIDE");
+        v.opt.check_wide = cw && *cw == '1';
         v.opt.types = &m_ts;
       }
     }
@@ -461,8 +465,10 @@ void Compiler::goal2c_object_file(FileEnv* env,
       lg::print("[goal2ll] {}: {} functions translated, {} not translated -> {}\n", obj_name,
                 res.translated.size(), res.skipped.size(), v.path);
       if (v.opt.typed_calls) {
-        lg::print("[goal2ll]   typed convention: {} functions, {} call signatures\n",
-                  res.typed_functions, res.typed_call_sigs);
+        lg::print(
+            "[goal2ll]   typed convention: {} functions, {} call signatures; kept in 64 bits: {} "
+            "pointer-like parameters, {} call arguments\n",
+            res.typed_functions, res.typed_call_sigs, res.wide_pointer_args, res.wide_call_args);
       }
       if (v.opt.narrow) {
         lg::print(

@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
   game_options.disable_display = disable_display;
   game_options.game_version = game_name_to_version(game_name);
   game_options.server_port =
-      port_number <= 0 ? DECI2_PORT - 1 + (int)game_options.game_version : port_number;
+      port_number <= 0 ? deci2_base_port() - 1 + (int)game_options.game_version : port_number;
 
   // Figure out if the CPU has AVX2 to enable higher performance AVX2 versions of functions.
   setup_cpu_info();

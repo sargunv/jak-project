@@ -24,7 +24,7 @@ jump Jak's velocity differs in its last bits. So both runs flush denormals
 built without fused multiply-adds in the mips2c code (OG_NO_FP_CONTRACT, in
 out/build/desktop-nofma), and then every frame must match. --plain-floats compares with the
 plain desktop build instead, to see the difference; --tolerance N lets N differing state
-frames pass.
+frames pass, --dma-tolerance N as many DMA chain frames.
 
     python3 vita/scripts/vita-replay.py [--place training-start] [--replay script] [--seconds 60]
     python3 vita/scripts/vita-replay.py --game jak2 --place ctysluma-start
@@ -184,6 +184,9 @@ def main() -> int:
         "--tolerance", type=int, default=0, help="differing state frames that still pass"
     )
     ap.add_argument(
+        "--dma-tolerance", type=int, default=0, help="differing DMA chain frames that still pass"
+    )
+    ap.add_argument(
         "--plain-floats",
         action="store_true",
         help="compare with the plain desktop build, denormals kept (to see the drift)",
@@ -242,6 +245,7 @@ def main() -> int:
         v_jump == d_jump
         and len(compared) == len(frames)
         and len(diff_state) <= args.tolerance
+        and len(diff_dma) <= args.dma_tolerance
     )
     print(f"replay: {'ok' if ok else 'FAIL'}; logs in {out.relative_to(ROOT)}")
     return 0 if ok else 1
