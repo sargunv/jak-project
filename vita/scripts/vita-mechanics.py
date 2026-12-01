@@ -269,10 +269,14 @@ def ring_walk(p, to_angle: float, radius: float = ROBOT_RING) -> None:
         training_course.walk(p, x, z, 1.6, timeout=8)
 
 
-def walk_round(p, x: float, z: float, radius: float = 0.5) -> None:
-    """Walks Jak to (x, z) on the arena's floor without crossing its middle: through points 11 m
-    from the centre at most 90 degrees apart (the straight line between two of them stays 7.8 m
-    out, clear of the pool, which Jak falls into within about 6 m)."""
+def walk_round(
+    p, x: float, z: float, radius: float = 0.5, ring: float = 11, step: float = math.pi / 2
+) -> None:
+    """Walks Jak to (x, z) on the arena's floor without crossing its middle: through points `ring`
+    m from the centre at most `step` apart. The defaults keep the straight lines between them 7.8
+    m out, clear of the pool, which Jak falls into within about 6 m in the green stage; after the
+    yellow stage the pool is higher and wider (Jak fell in 11 m out), so the light eco's runs use
+    18 m and 45 degrees (16.6 m)."""
     q = p.pos()
     if not q:
         return
@@ -282,11 +286,11 @@ def walk_round(p, x: float, z: float, radius: float = 0.5) -> None:
     a0 = math.atan2(q[2] - ROBOT_CENTER[1], q[0] - ROBOT_CENTER[0])
     a1 = math.atan2(z - ROBOT_CENTER[1], x - ROBOT_CENTER[0])
     d = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
-    n = int(abs(d) / (math.pi / 2))
+    n = int(abs(d) / step)
     for k in range(1, n + 1):
         t = a0 + d * k / (n + 1)
-        tx = ROBOT_CENTER[0] + 11 * math.cos(t)
-        tz = ROBOT_CENTER[1] + 11 * math.sin(t)
+        tx = ROBOT_CENTER[0] + ring * math.cos(t)
+        tz = ROBOT_CENTER[1] + ring * math.sin(t)
         training_course.walk(p, tx, tz, 1.5, timeout=4)
     training_course.walk(p, x, z, radius, timeout=6)
 
@@ -376,9 +380,9 @@ def take_light_eco(p) -> bool:
         if r < 1:
             time.sleep(0.05)
             return False
-        walk_round(p, mother[0] + dx * 17 / r, mother[2] + dz * 17 / r, 1.5)
+        walk_round(p, mother[0] + dx * 18 / r, mother[2] + dz * 18 / r, 1.5, 18, math.pi / 4)
     else:
-        walk_round(p, c[0], c[2], 0.5)
+        walk_round(p, c[0], c[2], 0.5, 18, math.pi / 4)
     p.say(f"light eco {c[3]} at {c[0]:.1f} {c[2]:.1f}: Jak {p.pos()}")
     return True
 
