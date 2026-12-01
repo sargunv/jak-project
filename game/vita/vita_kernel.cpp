@@ -133,6 +133,7 @@ constexpr u32 kSuspendMagic = 0x53433256;  // "V2CS"
 struct SuspendBuf {
   u32 cookie = 0;  // 0 = free
   u32 pid = 0;
+  u32 thread = 0;  // the thread it's for, to tell when it's gone (susp_collect)
   vk_ctx ctx;
   u8* sp = nullptr;
   std::vector<u8> data;
@@ -162,6 +163,31 @@ void susp_free(u32 id) {
   g_susp[id].cookie = 0;
   g_susp[id].data.clear();
   g_susp_free.push_back(id);
+}
+
+//! Frees the copies of threads that are gone: a process killed while suspended (deactivated by
+//! another, or with its level) is never resumed, and its copy used to stay forever. Over a long
+//! session that was thousands of them, in newlib's heap among the levels' blocks.
+void susp_collect() {
+  // a thread is checked through GOAL memory that may since hold anything (its process gone, the
+  // memory another object's), so every address is checked before it's read
+  auto in_mem = [](u32 addr) { return addr >= 0x1000 && addr + 256 < (u32)EE_MAIN_MEM_SIZE; };
+  for (u32 id = 0; id < g_susp.size(); id++) {
+    const SuspendBuf& b = g_susp[id];
+    if (b.cookie == 0) {
+      continue;
+    }
+    bool alive = in_mem(b.thread) && f32(b.thread, kThreadStack) == kSuspendMagic &&
+                 f32(b.thread, kThreadStack + 4) == id &&
+                 f32(b.thread, kThreadStack + 8) == b.cookie;
+    if (alive) {
+      const u32 proc = f32(b.thread, kThreadProcess);
+      alive = in_mem(proc) && f32(proc, kProcPid) == b.pid;
+    }
+    if (!alive) {
+      susp_free(id);
+    }
+  }
 }
 
 u64 call_native8(u32 fn, const u64* a) {
@@ -216,7 +242,8 @@ u64 k_thread_suspend(u64) {
   u32 id;
   if (found >= 0) {
     id = (u32)found;  // the copy of this thread's last suspension: replaced
-  } else if (!g_susp_free.empty()) {
+  } else if (!g_susp_free.empty() ||
+             (g_susp.size() >= 256 && (susp_collect(), true) && !g_susp_free.empty())) {
     id = g_susp_free.back();
     g_susp_free.pop_back();
   } else {
@@ -230,6 +257,7 @@ u64 k_thread_suspend(u64) {
     buf->sp = sp;
     buf->data.assign(sp, top);
     buf->pid = thread_pid(thread);
+    buf->thread = thread;
     buf->cookie = ++g_susp_cookie ? g_susp_cookie : ++g_susp_cookie;
     g_susp_count++;
     if (buf->data.size() > g_susp_bytes_max) {
@@ -305,6 +333,9 @@ u64 k_thread_resume(u64 thread_) {
   scrub_stack(f32(thread, kThreadStackTop), (u32)(buf->sp - g_ee_main_mem));
   // the kernel runs on its own stack, so the thread's stack can be written back now
   memcpy(buf->sp, buf->data.data(), buf->data.size());
+  // the slot is free for the next suspension (its context stays put until it's reused, and
+  // nothing suspends before the jump)
+  susp_free((u32)id);
   vk_jump(&buf->ctx, 1);
 }
 
@@ -397,7 +428,8 @@ bool may_use_kernel_stack(u32 fn) {
   }
   static std::atomic<bool> logged{false};
   if (!logged.exchange(true)) {
-    lg::error("[vita] GOAL function #x{:x} called from another thread than the game's: not run", fn);
+    lg::error("[vita] GOAL function #x{:x} called from another thread than the game's: not run",
+              fn);
   }
   return false;
 }

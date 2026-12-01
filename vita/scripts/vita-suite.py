@@ -223,11 +223,14 @@ def main() -> int:
     ap.add_argument("--settle", type=float, default=10, help="seconds to run once it's active")
     ap.add_argument("--boot-timeout", type=float, default=120, help="seconds to the title")
     ap.add_argument("--display", action="store_true", help="with the display (default: without)")
+    ap.add_argument(
+        "--out", default="", help="output folder (default out/vita/suite): one per run at a time"
+    )
     args = ap.parse_args()
     global GAME, OUT
     GAME = args.game
     preset, out_name, args_name, _ = GAMES[GAME]
-    OUT = ROOT / "out/vita" / out_name
+    OUT = pathlib.Path(args.out).resolve() if args.out else ROOT / "out/vita" / out_name
     args.vpk = args.vpk or str(ROOT / f"out/build/{preset}/game/opengoal.vpk")
     home = os.environ.get("VITA3K_HOME")
     if not home:

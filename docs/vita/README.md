@@ -619,16 +619,19 @@ up to 60 s for the level to be active and the player in it, and lets it run 10
 s. A place fails on an assert, a heap overrun, a call without native code in the
 game's log, a read or write outside the Vita's memory in Vita3K's, or the
 runtime stopping (Vita3K is started again for the next place). Logs per place go
-to `out/vita/suite/`. Like `vita:data` and `vita:boot`, it uses the state folder
-`$VITA3K_HOME/home-runtime` unless `OG_VITA3K_STATE` names another (one per
-checkout or task, so that runs at the same time don't share a memory card).
-`--game jak2` does the same over the places of Jak 2's desktop suite (53), with
-the levels each continue point wants, level-group's `level-status` (method 28)
-and logs in `out/vita/suite-jak2/`. Jak 2's kernel logs "dkernel: ... (this is
-okay)" when a level defines a type the game already has; that doesn't fail a
-place. The script reads only the result of the command it sent: under load, the
-first command after boot can wait more than its 15 s for the title's loads, and
-its late answer used to be taken for the next command's.
+to `out/vita/suite/` (`--out` names another folder: two runs at once in the same
+folder overwrite each other's session logs). Places may repeat: listing them all
+three times makes a soak of 222 level loads in one session. Like `vita:data` and
+`vita:boot`, it uses the state folder `$VITA3K_HOME/home-runtime` unless
+`OG_VITA3K_STATE` names another (one per checkout or task, so that runs at the
+same time don't share a memory card). `--game jak2` does the same over the
+places of Jak 2's desktop suite (53), with the levels each continue point wants,
+level-group's `level-status` (method 28) and logs in `out/vita/suite-jak2/`. Jak
+2's kernel logs "dkernel: ... (this is okay)" when a level defines a type the
+game already has; that doesn't fail a place. The script reads only the result of
+the command it sent: under load, the first command after boot can wait more than
+its 15 s for the title's loads, and its late answer used to be taken for the
+next command's.
 
 `vita:replay-check` (`vita/scripts/vita-replay.py --place training-start`)
 compares the Vita with the desktop frame by frame. Both runs are deterministic,
