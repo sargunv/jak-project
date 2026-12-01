@@ -360,13 +360,21 @@ def course(p, log=print, played: set | None = None) -> bool:
     (TASKS) whose cells Jak collected."""
     legs = json.loads(ROUTE.read_text())
     done: list = []
+    prev = None
     for lg in legs:
         t0 = time.monotonic()
         ok = False
         died = False
-        for _attempt in range(3):
+        for attempt in range(3):
             if died and not back_to(p, done, log):
                 continue
+            # a leg after a vent needs its eco (the door opens only for Jak with blue eco): after a
+            # death, or when it ran out on the way (the game runs slower when the machine is busy),
+            # back to the vent first
+            if attempt and prev and prev["kind"] == "vent" and blue_eco(p) <= 0:
+                log(f"no blue eco left: back to {prev['target']}")
+                if not leg(p, prev, log):
+                    continue
             ok = leg(p, lg, log)
             if ok:
                 break
@@ -383,4 +391,5 @@ def course(p, log=print, played: set | None = None) -> bool:
         if played is not None and lg["target"] in TASKS:
             played.add(TASKS[lg["target"]])
         done += lg["wps"]
+        prev = lg
     return True
