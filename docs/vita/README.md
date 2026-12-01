@@ -58,9 +58,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
-| `vita/scripts/training_course.py`, `training-route.json`        | Geyser Rock's training course by pad, along a planned route (`vita:play`'s step 5)                   |
-| `vita/scripts/level-nav.py`                                     | Plans routes over a level's collision mesh (the decompiler's `rip_collision`)                        |
-| `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and plays the boss fights in Vita3K (`vita:mechanics`)                           |
+| `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and starts the boss fights in Vita3K (`vita:mechanics`)                          |
 | `vita/scripts/vita-walk.py`                                     | A frame of every level in Vita3K next to the desktop's (`vita:walk`)                                 |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
 | `vita/scripts/vita-jumps.py`                                    | Boots the Vita runtime once per continue point and jumps there (Jak 2, no command channel yet)       |
@@ -468,11 +466,12 @@ GOAL2C_NARROW=1 GOAL2C_TYPED_CALLS=1 build/Release/bin/goalc/goalc ...  # by han
   that calls the 64-bit entry. Mixed mode calls through the runtime, so only the
   Vita uses it. `OG_VITA_NO_TYPED=1` in the runtime's `env.txt` leaves the typed
   entries out, so every typed call goes through its adapter.
-  `GOAL2C_TYPED_CLASSES` (goalc's environment, default `pPf`) picks which
-  classes are 32 bits: `p` pointer-like arguments, `P` pointer-like returns, `f`
-  floats, `n` `none` returns (off: callers use what such a function leaves in
-  its return register). It's how a difference is narrowed down to one class: the
-  open DMA difference at `finalboss-fight` (ROADMAP, Next 8) is `p`'s.
+  `GOAL2C_TYPED_CLASSES` (goalc's environment, default `Pf`) picks which classes
+  are 32 bits: `p` pointer-like arguments, `P` pointer-like returns, `f` floats,
+  `n` `none` returns (off: callers use what such a function leaves in its return
+  register). `p` is off too: with it the replay at `finalboss-fight` differs
+  from the desktop in its DMA chain (ROADMAP, Next 8). The variable is how such
+  a difference is narrowed down to one class.
 
 `mise run desktop:goal2c-suite --narrow 1` checks narrowing on the desktop (the
 desktop can't take level 2 or the typed convention: goal2c's stack addresses
@@ -651,8 +650,13 @@ running then, and allocations inside newlib's own stdio are put on the next
 one). `OG_VITA_HEAP_MAP=<heartbeats>` in `env.txt` maps newlib's heap every that
 many heartbeats: its free blocks by size, the callers of what's in use, and the
 callers of the blocks right after a free block of 64 KB or more (the ones that
-keep free memory apart). Callers come from a table outside the heap that the
-wrapped `_malloc_r` fills, as offsets from `vita::free_main_memory`.
+keep free memory apart). Callers come from a table of the live blocks outside
+the heap that the wrapped allocation functions fill and `free` empties (aligned
+ones too), as offsets from `vita::free_main_memory`; with `OG_VITA_HEAP_MAP` in
+`env.txt` it starts in the first static constructor, so allocations before
+`main` have their callers. `boot.log` also says how much of the heap is in use
+at `main` (373 KB: every game's font tries and the profiler's buffer wait for
+their first use on the Vita).
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
@@ -697,8 +701,11 @@ stack scrubbing).
 `vita:suite` (`vita/scripts/vita-suite.py`) boots the runtime once in Vita3K,
 without the display (`--display` draws), then for each of Jak 1's continue
 points (74; `halfpipe` and `test-zone` aren't on the disc) sends `start`, waits
-up to 60 s for the level to be active and the player in it, and lets it run 10
-s. A place fails on an assert, a heap overrun, a call without native code in the
+up to 60 s for the level to be active and the player in it (a second of game
+time after the start at least, counted in frames), and lets it run 10 s of game
+time (`--settle`, 600 frames: without the display the game isn't paced and runs
+them in about 3 s; the suite took 16 minutes when it waited in real time). A
+place fails on an assert, a heap overrun, a call without native code in the
 game's log, a read or write outside the Vita's memory in Vita3K's, or the
 runtime stopping (Vita3K is started again for the next place). Logs per place go
 to `out/vita/suite/` (`--out` names another folder: two runs at once in the same
@@ -931,9 +938,9 @@ plays the intro, and the sticks and buttons move Jak.
 ### Playing from boot
 
 ```sh
-mise run vita:play                         # about 15 minutes in Vita3K
+mise run vita:play                         # about 4 minutes in Vita3K
 mise run vita:play --start training-start  # skips the menu, the save and the intro
-mise run vita:play --give-cells            # skips the training course
+mise run vita:play --full-intro            # watches the whole intro (6 more minutes)
 ```
 
 (`--start` is for working on the later steps. It closes the intro's task as the
@@ -944,59 +951,24 @@ the intro's art for minutes.)
 the display and sound and pad input sent through the command channel (`pad`),
 not in deterministic mode. From an empty memory card it waits for the title's
 "press start", presses start, New Game and the first slot (the game saves there
-and starts the intro), waits through the intro until Jak stands at Geyser Rock,
-runs him forward, jumps, punches and spins him, plays the training course for
-three of its four power cells, then takes him through the warp gate to Sandover,
-runs him there and saves to the first slot (`auto-save-command 'save`, as a
-checkpoint does). A second boot then loads the save from the title (start, Load
-Game, the first slot) and checks that Jak stands in Sandover.
+and starts the intro), watches 20 s of the intro and then skips its scenes with
+triangle (the PC port's cutscene skip, `skip-movies?`, on by default) until Jak
+stands at Geyser Rock. There it runs him forward, jumps, punches and spins him,
+gives Geyser Rock's four power cells through the command channel as their
+pickups do (`(adjust *game-info* 'fuel-cell <task>)`, `method *game-info* 10`;
+the warp gate's switch wants them), walks him back the way he ran onto the
+gate's switch and to the gate under the left stick, steered from his position
+(`pos`) to the switch's and the gate's (`where`). Circle uses the gate, circle
+again picks Sandover (a press the gate didn't take is made again, as its state
+shows). In Sandover he runs, and the game saves to the first slot
+(`auto-save-command 'save`, as a checkpoint does). A second boot then loads the
+save from the title (start, Load Game, the first slot) and checks that Jak
+stands in Sandover.
 
-Geyser Rock's warp gate opens only once its four power cells are collected.
-`vita:play` plays the training course for them
-(`vita/scripts/training_course.py`): the cell on the path; the seven scout fly
-crates, which are iron, so Jak breaks each with an uppercut (r1 + square) or a
-dive when he lands on top (the seventh fly brings the second cell); the cell
-behind the precursor door; and the cell on top of the cliff. For the door he
-climbs from the meadow past the thorns and up the rock steps to the training
-ground, crosses the plank bridge to the blue eco vent, and runs back with the
-eco through the door, which opens for him. From the door's cell he drops into
-the pond, swims to its shore and jumps out, climbs pillars to the ledge at 28 m
-and its ramp, leaps over a patch of thorns onto a box, makes a duck jump (r1,
-then x with the stick still: up to 7 m, where the double jump makes 6) from the
-step at 45 m to the ledge at 52 m, and two running jumps over gaps to the cell.
-He takes blue eco from the cluster at the top and rides the blue eco platform
-down to the beach, near the gate's switch (the fall from the top hurts or kills
-him). Jak follows a route of waypoints (`training-route.json`) with `walk`, and
-jumps where the route jumps (x held while `walk` steers, then higher, then
-double jumps), climbs up when he catches a ledge's edge, and swims out of the
-pond if he lands in it. The game holds him during hints and a cell's moment
-(`target-grab`); the course waits those out. If he dies he comes back at a
-checkpoint and walks the course's own route back from its waypoint nearest to
-him.
-
-The route comes from `vita/scripts/level-nav.py training` over Geyser Rock's
-collision mesh (the decompiler's `rip_collision`, whose obj now groups faces by
-surface): a 0.5 m grid of floors with walls and headroom, A* with steps, drops
-and jumps of up to 2.5 m, away from edges, crates and training dummies, and away
-from the deadly surfaces. Those (a `deadlyup` pat event: thorns that throw Jak
-up) killed him on the meadow until the planner knew them. The route holds
-positions only, no game data. The ways to the door and up the cliff are set by
-hand in `level-nav.py` (`DOOR_IN`, `DOOR_CELL`, `CLIFF_IN`, `CLIFF_DOWN`) from
-where Jak stood in Vita3K, found by teleporting him above a point and reading
-where he landed: the ripped mesh lacks the vent's plank bridge, its ways past
-the rocks are under overhangs, and the cliff's ledges are too narrow for its
-grid. The cliff's way follows a player's route (the positions in jak-vita's
-recording, `vita/scripts/replays/jak-vita-route.txt`).
-`level-nav.py training --no-cliff` leaves the cliff out and walks back from the
-door (`DOOR_OUT`); `vita:play` then gives that cell as its pickup does.
-
-`--give-cells` gives all four cells through the command channel instead, as
-their pickups do (`(adjust *game-info* 'fuel-cell <task>)`,
-`method *game-info* 10`), and Jak walks back the way he ran. Either way he goes
-onto the gate's switch and to the gate under the left stick, steered from his
-position (`pos`) to the switch's and the gate's (`where`). Circle uses the gate,
-circle again picks Sandover (a press the gate didn't take is made again, as its
-state shows).
+The training course isn't played: the user decided against scripting
+platforming, boss fights and long routes by pad (it took 6 of `vita:play`'s 15
+minutes and failed at the precursor door when the machine was loaded). Checks
+use continue-point jumps, the command channel and short inputs instead.
 
 It fails when a step doesn't happen, on OpenGL errors, on a call without native
 code or a heap overrun in the log, or when a phase (title, menu, intro, Geyser
@@ -1013,56 +985,25 @@ mise run vita:mechanics                     # flutflut, klaww, dark-eco-plant, g
 mise run vita:mechanics flutflut --display
 ```
 
-`vita:mechanics` (`vita/scripts/vita-mechanics.py`) plays what the jumps of
+`vita:mechanics` (`vita/scripts/vita-mechanics.py`) runs what the jumps of
 `vita:suite` only load, one Vita3K run each, without the display (paced at 60
-frames a second with `--headless-fps 60`, as the display would: uncapped, the
-game runs several hundred frames a second and the robot's bombs, timed in
-frames, go off before Jak, steered in real time, gets away) unless `--display`.
-`flutflut` starts `snow-flut-flut`, completes beach-flutflut as a cell pickup
-does and closes village3-button's first stage (the bird waits for both), steers
-Jak to the bird, presses circle as the game asks, and checks that he rides it
-(`target-flut-*`). What x and the stick do then is reported: x jumped in 1 of 5
-runs (with the display), not checked. `klaww` (`ogre-start`) waits out Klaww's
-intro and puts Jak on the middle of the three isles in the lava in front of him
-(`poke` on his root's position: the trail there is a platforming section), then
-plays the whole fight by pad and passes when Klaww dies (`ogreboss-die`). In
-each of the three rounds, the blue eco that a barrage's last boulder leaves on
-an isle, fetched by hopping isles (running double jumps through the middle one),
-assembles the bridge; Jak leaves the middle isle (the bridge's boulders roll
-onto it), jumps onto the bridge from a back isle, crosses it, and shoots Klaww
-with the ledge's yellow eco until he takes the round's six hits. Klaww's big
-boulder then lands on the ledge, which is lava all round, and rolls down the
-bridge, and breaks four of its planks for good: Jak runs back down ahead of it
-and jumps onto a side isle, where the next round's barrage starts (the same
-after a throw, when the boulder grows full before six hits). The way across
-depends on the planks left (read from the bridge's `dead-joint-count`): its
-middle, then plank to plank, then, with eight gone, running double jumps between
-them. A death starts the fight over at round one; the check allows six.
-`gol-and-maia` (`finalboss-fight`) plays the whole fight and passes when the
-robot is beaten. The blue, red and yellow stages each get their last yellow eco
-hit the way `robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set):
-Jak's own shots hug the ground and the robot's target hangs 20 m up. The green
-stage ends when its green eco lurkers are dead, and Jak shoots them by pad:
-yellow eco from the arena's four pickups, then a punch toward the nearest lurker
-(with yellow eco a punch is a shot, which homes in on an enemy near its line).
-Each stage ends in a dark eco bomb, which Jak escapes by pad: blue eco from the
-vent that opens on the arena's ring, round the ring to the launcher, a jump on
-it, and the launch carries him over the blast. Jak walks round the arena's
-middle (a hole into the dark eco pool) through points 11 m out. After the yellow
-stage and its movies, light eco drops fly straight out of the middle and lie 4 s
-where they land; Jak heads for where one will land while it's in the air and
-takes it, and the robot removes itself (the ending starts). Jak is kept
-invulnerable between bombs (the robot's shots, the lurkers), not during one,
-which then never goes off; a death in a bomb starts the fight over at the blue
-stage, and the check keeps going. `dark-eco-plant` (`jungle-tower`) puts Jak in
-the plant's room under the tower (the way down takes blue eco and a launcher),
-keeps him from harm (invulnerable, health kept full: the plant's bite eats him),
-and kills its aphids by pad (`walk` to each, then a spin); the check passes when
-the plant lowers its head (`plant-boss-vulnerable`), the moment Jak would bounce
-off its leaves onto it. Each check fails on the game's errors as `vita:suite`
-does. Output in `out/vita/mechanics/<check>/`. `vita:replay-check` at the
-bosses' continue points compares their first minute with the desktop's frame by
-frame.
+frames a second with `--headless-fps 60`) unless `--display`. The fights aren't
+played by pad. `flutflut` starts `snow-flut-flut`, completes beach-flutflut as a
+cell pickup does and closes village3-button's first stage (the bird waits for
+both), puts Jak by the bird (`poke` on his root's position), presses circle as
+the game asks, checks that he rides it (`target-flut-*`) and that the stick
+moves him. The bosses are started and run with Jak kept from harm (invulnerable,
+health kept full), which runs their code on the Vita: `klaww` (`ogre-start`)
+puts Jak on the middle isle in front of Klaww (the trail there is platforming)
+and passes when Klaww throws his first barrage (`ogreboss-stage1`);
+`dark-eco-plant` (`jungle-tower`) puts Jak in the plant's room under the tower
+and passes when it goes for him (`plant-boss-attack`, `-spawn` or `-eat`);
+`gol-and-maia` (`finalboss-fight`) gives the robot's blue stage its hits the way
+`robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set) and passes
+at the stage's dark eco bomb (`robotboss-blue-dark-bomb`). Each check fails on
+the game's errors as `vita:suite` does. Output in `out/vita/mechanics/<check>/`.
+`vita:replay-check` at the bosses' continue points compares their first minute
+with the desktop's frame by frame.
 
 ## Jak 2
 
