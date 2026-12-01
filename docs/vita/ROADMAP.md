@@ -76,10 +76,11 @@ come after Jak 1; Jak 2's work has started (its own section below).
   by pad, and Gol and Maia's robot is beaten: all four stages, the green one's
   lurkers shot by pad with yellow eco, each dark eco bomb escaped on the
   launcher by pad, and the light eco that ends the fight taken by pad (the
-  robot's own hits in the other stages are given), and Klaww's first of three
-  rounds is won by pad (blue eco, the bridge, yellow eco shots); desktop pad
-  scripts replay frame for frame at Klaww's, the dark eco plant's and Gol and
-  Maia's continue points too. Klaww and the plant aren't beaten yet.
+  robot's own hits in the other stages are given), and two of Klaww's three
+  rounds are won by pad (blue eco, the bridge, yellow eco shots, and a run back
+  ahead of his boulder; the third in a driven session); desktop pad scripts
+  replay frame for frame at Klaww's, the dark eco plant's and Gol and Maia's
+  continue points too. The plant isn't beaten yet.
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the renderer and platform merges): the desktop
   `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
@@ -188,8 +189,35 @@ Jak 1:
    KB buffer), which a normal session doesn't have. The command channel alone
    doesn't do it: two headless sessions at `finalboss-fight` side by side, one
    answering 15,000 requests over 11.7 minutes and one idle, both held the heap
-   at 40 MB (arena 40 and 41 MB) with no growth past boot. The display (the
-   renderer) and deaths and continues are left to try.
+   at 40 MB (arena 40 and 41 MB) with no growth past boot. Session 7 found the
+   display's part: level loads. `vita:suite --display` (74 level loads in one
+   run, about 16 minutes) took the arena to 273 of its 279 MB with up to 229 MB
+   in use, its free memory in about a hundred pieces under 1 MB
+   (`OG_VITA_HEAP_MAP`, a map of newlib's heap with the callers of what's in
+   it). Levels came and went among small long-lived blocks, and vitaGL's level
+   buffers that overflow video memory came and went in the heap too. Now the
+   renderer's loader thread allocates from a level heap of its own (56 MB, peak
+   48 or 49 over every level; it falls back to newlib's heap when full, which
+   hasn't happened), and newlib's heap is 224 MB. The suite with the level heap:
+   arena 165 MB, at most 139 MB in use. Giving vitaGL's main memory pool 32 MB
+   of the heap as well didn't help: village3's 18 MB tie buffer went to the heap
+   all the same, and a run of the suite's places three times over (222 level
+   loads in one session) then ran the 192 MB heap out twice (a 1.7 and a 3 MB
+   `new`, 13 and 27 minutes into a session, arena 190 of 192). The heap map also
+   found a leak, not fixed yet: the native kernel keeps the saved stack of every
+   GOAL thread killed while suspended (10629 of them, about 2.5 MB, after two
+   passes, and its list of them grows). A copy is now freed when its thread
+   resumes, which doesn't reach those. Collecting them by the address a thread
+   had when it suspended freed live threads' copies, since GOAL moves processes
+   in memory, and processes stopped (Klaww's bridge, the training door's cell);
+   it was taken out. Next: collect them by walking the live process tree. On the
+   final build (b33ee3ab2: 224 MB heap, 56 MB level heap) the soak passed 220 of
+   222 places; both stops, 13 and 27 minutes into a session, were a tie tree's
+   vertex buffer with no piece that big (12.5, 24.2 and 36.2 MB asked while the
+   heap had 50 to 60 MB free, its arena at 221 or 222 of 224), after which
+   vitaGL's fallback crashed Vita3K host side. Next: tie and tfrag trees to the
+   GPU in pieces of a few MB, as shrubs are (Jak 2 needs it too), then the saved
+   stacks.
 6. Bosses (`vita:mechanics`). Gol and Maia's robot is beaten (session 6): its
    blue, red and yellow stages get their last hit by `poke` (Jak's yellow eco
    shots hug the ground, projectile option 1, and the robot's shot attractor
@@ -198,20 +226,29 @@ Jak 1:
    punch toward the nearest lurker), each dark eco bomb is escaped by pad on the
    launcher, and the light eco is taken by pad. Runs took 3 to 7 minutes; a
    missed launcher (Jak not on it in time) costs a death and the fight starts
-   over at the blue stage. Klaww's first round is won by pad (session 6): Jak is
-   put on the middle of the three isles in the lava (the trail there is
-   platforming), each barrage of stage 1 ends in a blue eco boulder whose eco he
-   fetches hopping isles, which assembles the bridge (`ogre-bridge` sends Klaww
-   `next-stage`), he jumps onto it from a back isle (it starts about z -1828)
-   and runs to the ledge past it, and six yellow eco shots win the round (stage
-   3, `ogreboss-stage3-hit`). Then Klaww's big boulder rolls down the bridge and
-   kills Jak on the ledge (`attack-invinc`, also at its west edge, x 204.7), the
-   fight starts over, and rounds two and three aren't played. Next: where a
-   player stands for the roll (the ledge runs x 204 to 216, z -1884 to at least
-   -1896; the bridge breaks under the boulder). The dark eco plant lowers its
-   head once Jak has killed its aphids by pad; the hit needs a bounce off its
-   leaves onto the head, not scripted (the head is solid while lowered, 8 m up;
-   the leaves' positions aren't known).
+   over at the blue stage. Klaww (session 7): two of his three rounds are won by
+   pad in `vita:mechanics klaww` (4 of 4 runs, 109 to 275 s; one more run failed
+   on the saved-stack collector's build, item 5, its bridge stuck), all three
+   with `--klaww-rounds 3` in a driven session (Klaww dies, `ogreboss-die`, 196
+   s after a fresh start) but not yet in a full check (1 run: the retreat after
+   round two died). Jak is put on the middle of the three isles in the lava (the
+   trail there is platforming); each barrage of stage 1 ends in a blue eco
+   boulder whose eco he fetches hopping isles, which assembles the bridge; he
+   leaves the middle isle (stage 2's boulders roll onto it), jumps onto the
+   bridge from a back isle, crosses, and six yellow eco shots win the round.
+   Klaww's big boulder then lands on the ledge (x 203 to 217, z -1884 to -1906,
+   lava all round; it kills through invulnerability) and rolls down the bridge,
+   so Jak runs back ahead of it and jumps onto a side isle, where the next
+   barrage starts; the same when Klaww throws it before six hits. Each round won
+   breaks four of the bridge's 16 planks for good, so the way across follows its
+   `dead-joint-count`: the middle, plank to plank, then running double jumps
+   between planks. Left: the third round's crossing is slow (17 s), and the
+   boulder grows full in a second while Jak is over 100 m from Klaww, so it's
+   often thrown before six hits; the retreat after round two sometimes falls
+   when the bridge breaks. The dark eco plant lowers its head once Jak has
+   killed its aphids by pad; the hit needs a bounce off its leaves onto the
+   head, not scripted (the head is solid while lowered, 8 m up; the leaves'
+   positions aren't known).
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
@@ -415,6 +452,17 @@ Jak 1:
   `vita/platform`). Merged into `vita/port`, one runtime draws, plays sound and
   reads the controls; `-DOG_VITA_RENDERER=OFF` still builds the one without a
   display, and the suite and replays run with `--no-display`.
+- **Long sessions are a level-load problem, not a boss-fight one.** The soaks at
+  the final boss pointed at merc and the sprites; a run of every continue point
+  with the display showed the heap's growth comes from levels coming and going.
+  The levels' data now has a heap of its own (the loader thread's allocations),
+  chosen over smaller fixes because it keeps every level's many blocks out of
+  the heap the renderer and the game share. Giving vitaGL's pool more of the
+  heap was tried and undone. What's left is each level's biggest GPU buffer
+  needing one piece.
+- **Klaww's rounds end with a retreat.** The big boulder kills Jak anywhere on
+  the ledge, so the check runs back down the bridge ahead of it to a side isle,
+  and reads how many planks are left to pick its way across.
 
 ## Done
 
@@ -1108,6 +1156,42 @@ the Vita's game (Next, item 13), so it was drawn at 2400.
 | `demo-start`       |  1600 | 84.7 |  7.80 dB |         7.80 dB |       0 |
 | `title-start`      |  1600 |  0.2 | 36.51 dB |        37.05 dB |       0 |
 
+Session 7, the level heap's build (above, "Long sessions"), same method: all 23
+drew with no OpenGL errors and no skipped draws, and the renderers alone are
+within 0.4 dB of session 6 except at `beach-start` (30.96 dB; 32.87 in session 6
+and 30.97 in the first walk: it moves between the two). `snow-start`'s frame
+1600 wasn't blacked out this time (display alpha 1) but is still on the way
+there: the Vita's frame shows village3's lava and the gondola while the
+desktop's is the snow field (loads take longer on the Vita), so the Vita against
+the desktop is 5.6 dB there while the renderers alone are 37.86 dB.
+`out/vita/walk/sheet.png` and `walk.md` are this run's.
+
+| Place              | Frame |  Mean |     PSNR | Renderers alone | Skipped |
+| ------------------ | ----: | ----: | -------: | --------------: | ------: |
+| `training-start`   |  1600 |   6.6 | 25.69 dB |        28.32 dB |       0 |
+| `village1-hut`     |  1600 |   5.7 | 23.75 dB |        27.67 dB |       0 |
+| `beach-start`      |  1600 |   3.4 | 28.52 dB |        30.96 dB |       0 |
+| `jungle-start`     |  1600 |   5.9 | 24.34 dB |        26.47 dB |       0 |
+| `jungle-tower`     |  1600 |   2.8 | 30.68 dB |        36.47 dB |       0 |
+| `misty-start`      |  1600 |   3.5 | 29.32 dB |        35.24 dB |       0 |
+| `firecanyon-start` |  1600 |   3.8 | 28.66 dB |        31.38 dB |       0 |
+| `village2-start`   |  1600 |   3.4 | 29.90 dB |        32.99 dB |       0 |
+| `sunken-start`     |  1600 |   2.6 | 32.12 dB |        39.92 dB |       0 |
+| `sunkenb-start`    |  1600 |   5.2 | 22.81 dB |        39.13 dB |       0 |
+| `swamp-start`      |  1600 |   2.3 | 32.09 dB |        36.83 dB |       0 |
+| `rolling-start`    |  1600 |   4.5 | 28.25 dB |        30.28 dB |       0 |
+| `ogre-start`       |  1600 |   5.4 | 24.80 dB |        34.16 dB |       0 |
+| `village3-start`   |  1600 |   7.1 | 23.88 dB |        36.88 dB |       0 |
+| `snow-start`       |  1600 | 112.4 |  5.62 dB |        37.86 dB |       0 |
+| `maincave-start`   |  1600 |   2.1 | 32.19 dB |        39.00 dB |       0 |
+| `darkcave-start`   |  1600 |   1.7 | 34.77 dB |        40.94 dB |       0 |
+| `robocave-start`   |  1600 |   2.3 | 29.68 dB |        36.65 dB |       0 |
+| `lavatube-start`   |  1600 |   9.8 | 23.23 dB |        32.95 dB |       0 |
+| `citadel-start`    |  1600 |  28.7 | 13.46 dB |        38.23 dB |       0 |
+| `finalboss-start`  |  1600 |   1.6 | 35.87 dB |        43.94 dB |       0 |
+| `demo-start`       |  1600 |  84.7 |  7.80 dB |         7.80 dB |       0 |
+| `title-start`      |  1600 |   0.2 | 36.29 dB |        37.05 dB |       0 |
+
 ### Playing from boot (Vita3K)
 
 `vita:play`, Vita3K 4477 on an M-series Mac mini, an empty memory card. First
@@ -1178,6 +1262,15 @@ Sandover 994 s, saved 1008 s, the save loaded 46 s from boot, no OpenGL errors,
 the heap's peak 177 of 184 MB in the `[vita] memory` lines (arena 193 MB at
 most).
 
+Session 7, the level heap's final build (224 MB heap, 56 MB level heap, the
+saved stacks freed on resume): title 30 s, Geyser Rock 401 s, the course in 550
+s with all four cells by pad, Sandover 1037 s, saved 1051 s, the save loaded 45
+s from boot, no OpenGL errors; newlib's heap at most 144 MB in use of a 164 MB
+arena (heartbeats), the level heap's peak 38 of 56 MB. On the build with the
+saved-stack collector (Next, item 5) the same run failed 2 of 2 times at the
+precursor door's cell, which was never picked up; on the 192 MB build before it,
+it passed (course 428 s, Sandover 916 s, heap 117 of 128 MB).
+
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
 jumped 3.1 to 3.5 m, square ran into an attack. One run's steering pushed Jak
@@ -1225,6 +1318,20 @@ failed with the largest free block 1.1 MB; the runtime stopped. The last growths
 came outside any renderer, 1 KB at a time on one thread (40000005; their caller
 symbolizes to `Trie<ReplaceInfo>::Node::insert`, likely code folded with another
 function's). The arena's steps weren't matched to game events yet.
+
+Session 7, level loads with the display: `vita:suite --display` runs every
+continue point in one Vita3K session (74 level loads, about 16 minutes), and the
+soak runs its places three times over (222). Heartbeats give newlib's heap (used
+of the arena, at most) and the level heap's peak.
+
+| Build                                                    | Run   | newlib's heap, used of arena | Level heap peak | Result                                                                                                            |
+| -------------------------------------------------------- | ----- | ---------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| before (031ccd86e, 279 MB heap)                          | suite | 229 of 273 MB                | -               | 74 of 74                                                                                                          |
+| level heap 64, vitaGL +40 (176 MB heap)                  | suite | 139 of 165                   | 48 of 64        | 74 of 74                                                                                                          |
+| the same                                                 | soak  | -                            | 48              | stopped at `village3-farside`: no 18.6 MB piece for its tie tree                                                  |
+| level heap 56, vitaGL +32 (192 MB heap, 93eab0a2f)       | soak  | 157 of 190                   | 49 of 56        | 220 of 222: stopped 14 and 27 minutes into a session (a 3 MB `new`, largest free block 1.5 MB)                    |
+| and the saved-stack collector (626f7e9d3, taken out)     | soak  | 157 of 190                   | 49 of 56        | 221 of 222: stopped 13 minutes in (a 1.7 MB `new`, arena 190 of 192); the next session ran 36 minutes             |
+| final: level heap 56, vitaGL +0 (224 MB heap, b33ee3ab2) | soak  | 168 of 222                   | 48 of 56        | 220 of 222: stopped 13 and 27 minutes into a session, each on a tie vertex buffer (12.5 to 36.2 MB) with no piece |
 
 ### Executable memory (Vita3K, provisional)
 
