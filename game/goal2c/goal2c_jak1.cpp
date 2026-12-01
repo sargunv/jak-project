@@ -1629,6 +1629,17 @@ u64 det_mips_fn(void* ctx) {
   // (sp-launch-particles-var's sprite fields a launcher doesn't set)
   const u32 size = (g_det_mips_stack[N] + 15) & ~15u;
   memset((u8*)ctx - size, 0, size);
+  // and its ExecutionContext (1280 bytes on the GOAL stack, _mips2c_call_arm64): only the
+  // arguments, s6, s7 and sp (the low 64 bits of 16-byte slots) are set, the rest is what the
+  // stack held. sp-init-fields! xors the random generator with vf2.w before it writes vf2, so
+  // random particle sizes came from dead stack (two runs that filled it with different bytes
+  // differed from frame 2 in the particle sprites).
+  u8* regs = (u8*)ctx;
+  for (int r = 0; r < 32; r++) {
+    const bool set = (r >= 4 && r <= 11) || r == 22 || r == 23 || r == 29;
+    memset(regs + 16 * r + (set ? 8 : 0), 0, set ? 8 : 16);
+  }
+  memset(regs + 512, 0, 1280 - 512);  // fprs, vfs, acc, Q, I, hi, lo
   u64 r = g_det_mips_fns[N](ctx);
   zero_below_sp();
   return r;
