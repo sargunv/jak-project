@@ -77,12 +77,11 @@ std::atomic<u32> g_big_count{0};
 u32 g_big_logged = 0;
 
 // The heap's growth: newlib's malloc asks _sbrk_r for more of the heap when no free block fits
-// (the link wraps it). The allocation that made it grow is noted with its caller, and the heartbeat
+// (the link wraps it), past the largest it has been. The allocation that made it grow is noted with its caller, and the heartbeat
 // logs it: an arena that keeps growing while the bytes in use don't is fragmentation, which ended a
 // long session in an abort (docs/vita/ROADMAP.md, Next). Allocations inside newlib (stdio) don't go
 // through the wrapped malloc, so their growth is put on the next allocation that does.
 std::atomic<u32> g_sbrk_grew{0};  // bytes since the last allocation looked at
-std::atomic<u32> g_sbrk_trimmed{0};  // bytes malloc gave back (free trims the heap's top)
 struct Growth {
   u32 grew, size;
   const void* caller;
@@ -126,10 +125,16 @@ extern "C" {
 void* __real__sbrk_r(struct _reent* r, ptrdiff_t incr);
 void* __wrap__sbrk_r(struct _reent* r, ptrdiff_t incr) {
   void* p = __real__sbrk_r(r, incr);
-  if (incr > 0 && p != (void*)-1) {
-    g_sbrk_grew.fetch_add((u32)incr, std::memory_order_relaxed);
-  } else if (incr < 0 && p != (void*)-1) {
-    g_sbrk_trimmed.fetch_add((u32)-incr, std::memory_order_relaxed);
+  if (p == (void*)-1) {
+    return p;
+  }
+  // only growth past the arena's largest size so far counts: free trims the heap's top and the
+  // next big allocation grows it back, thousands of times a minute with per-frame buffers
+  static ptrdiff_t size = 0, largest = 0;  // malloc holds its lock around this
+  size += incr;
+  if (size > largest) {
+    g_sbrk_grew.fetch_add((u32)(size - largest), std::memory_order_relaxed);
+    largest = size;
   }
   return p;
 }
@@ -272,9 +277,6 @@ void start_watchdog() {
               (unsigned)(mi.uordblks >> 20), (unsigned)(mi.arena >> 20));
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
       console("[vita]   EE: %s", vita_commands::status().c_str());
-      if (const u32 trimmed = g_sbrk_trimmed.exchange(0); trimmed >= 256 * 1024) {
-        console("[vita] heap trimmed %u KB", trimmed >> 10);
-      }
       const u32 grown = g_growth_count.load();
       g_growth_logged = std::max(g_growth_logged, grown > kGrowths ? grown - kGrowths : 0);
       for (; g_growth_logged < grown; g_growth_logged++) {

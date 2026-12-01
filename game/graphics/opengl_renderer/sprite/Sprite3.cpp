@@ -602,8 +602,18 @@ void Sprite3::flush_sprites(SharedRenderState* render_state,
 
   // upload vertex buffer
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+#ifdef __vita__
+  // New storage of the batch's full size each time, then the vertices into it (new storage isn't
+  // in use, so vitaGL writes it in place): storage of each flush's own size, 270 to 430 KB in
+  // newlib's heap, came back in sizes the next flush's didn't fit, and the heap grew.
+  glBufferData(GL_ARRAY_BUFFER, m_vertices_3d.size() * sizeof(SpriteVertex3D), nullptr,
+               GL_STREAM_DRAW);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, m_sprite_idx * sizeof(SpriteVertex3D) * 4,
+                  m_vertices_3d.data());
+#else
   glBufferData(GL_ARRAY_BUFFER, m_sprite_idx * sizeof(SpriteVertex3D) * 4, m_vertices_3d.data(),
                GL_STREAM_DRAW);
+#endif
 
   // two passes through the buckets. first to build the index buffer
   u32 idx_offset = 0;
