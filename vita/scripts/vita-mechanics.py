@@ -1,9 +1,10 @@
-"""Ride Jak 1's flut flut and start its boss fights on the Vita runtime in Vita3K.
+"""Ride Jak 1's flut flut, start its boss fights and beat the last on the Vita runtime in Vita3K.
 
     mise run vita:mechanics                    # all of them
     mise run vita:mechanics klaww flutflut     # some
 
-Each check boots the runtime in Vita3K (without a display unless --display), starts play at a
+Each check boots the runtime in Vita3K (without a display, paced at 60 frames a second, unless
+--display), starts play at a
 continue point (`start`) once the title is up, and plays the mechanic with pad input (`pad`) and
 the game's own functions (`call`, `method`), as vita-play.py does:
 
@@ -22,12 +23,16 @@ the game's own functions (`call`, `method`), as vita-play.py does:
   Jak kills the aphids by pad (steered to each with `walk`, then a spin); the check passes when
   the plant lowers its head (plant-boss-vulnerable), the moment Jak would bounce off its leaves
   onto it.
-- gol-and-maia (finalboss-fight): the robot counts down yellow eco hits in each stage (took-hit,
-  set by its event handler when a shot touches it). Each stage's last hit is given that way, so
-  the blue stage runs as in the fight and ends in a dark eco bomb. Jak escapes it by pad: blue
-  eco from the vent that opens on the arena's ring, round the ring to the launcher, a jump on it,
-  and the launch carries him over the blast. The check passes when the green stage starts (its
-  green eco lurkers, which end it, aren't fought yet).
+- gol-and-maia (finalboss-fight): the whole fight, blue, green, red and yellow stages. The robot
+  counts down yellow eco hits in the blue, red and yellow stages (took-hit, set by its event
+  handler when a shot touches its body high above the arena, which Jak's ground-hugging shots
+  don't reach here); each of those stages' last hit is given that way. The green stage ends when
+  its green eco lurkers are dead: Jak shoots them by pad, yellow eco from the arena's four pickups
+  and a punch toward the nearest lurker. Each stage ends in a dark eco bomb, which Jak escapes by
+  pad: blue eco from the vent that opens on the arena's ring, round the ring to the launcher, a
+  jump on it, and the launch carries him over the blast. After the yellow stage and its movies,
+  light eco falls around the arena; Jak runs round the ring to a drop that landed and takes it,
+  and the robot is beaten (it removes itself). The check passes then.
 
 A check passes when that happens and the game's log shows no assert, heap overrun or call to a
 function without native code (vita-suite.py's checks). Logs and screenshots go to
@@ -237,28 +242,53 @@ ROBOT_CENTER = (3022.4, -4851.1)
 ROBOT_RING = 21.0
 ROBOT_VENT = (3022.4, -4871.2)
 ROBOT_LAUNCHER = (3022.4, -4831.0)
-# the robot's stages the check reaches: the blue one's hits are given, its dark eco bomb escaped
-# on the launcher, and the green one starts. That one ends when its green eco lurkers are dead,
-# which isn't scripted yet (Jak's spins at them didn't kill any), so the red and yellow ones aren't
-# reached.
-ROBOT_STAGES = ["robotboss-blue", "robotboss-green"]
-ROBOT_UNTIL = "robotboss-green-wait"
+# the robot's stages; each ends in a dark eco bomb. The fight is won when Jak takes the light eco
+# that falls after the yellow stage: the robot then removes itself.
+ROBOT_STAGES = ["robotboss-blue", "robotboss-green", "robotboss-red", "robotboss-yellow"]
+# the arena's yellow eco pickups (they come back a while after Jak takes one)
+ROBOT_YELLOW_ECO = ["eco-219", "eco-220", "eco-221", "eco-222"]
+ECO_YELLOW = 1
+FACT_ECO_TYPE = 40
 
 
-def ring_walk(p, to_angle: float) -> None:
+def ring_walk(p, to_angle: float, radius: float = ROBOT_RING) -> None:
     """Walks Jak around the arena's ring (the pool in the middle is dark eco) to an angle, the
     short way."""
     q = p.pos()
     if not q:
         return
+    if q[3] == "target-edge-grab":
+        p.press("x", frames=10, wait=40)
     a = math.atan2(q[2] - ROBOT_CENTER[1], q[0] - ROBOT_CENTER[0])
     d = (to_angle - a + math.pi) % (2 * math.pi) - math.pi
     n = max(1, int(abs(d) / (math.pi / 6)))
     for k in range(1, n + 1):
         t = a + d * k / n
-        x = ROBOT_CENTER[0] + ROBOT_RING * math.cos(t)
-        z = ROBOT_CENTER[1] + ROBOT_RING * math.sin(t)
+        x = ROBOT_CENTER[0] + radius * math.cos(t)
+        z = ROBOT_CENTER[1] + radius * math.sin(t)
         training_course.walk(p, x, z, 1.6, timeout=8)
+
+
+def walk_round(p, x: float, z: float, radius: float = 0.5) -> None:
+    """Walks Jak to (x, z) on the arena's floor without crossing its middle: through points 11 m
+    from the centre at most 90 degrees apart (the straight line between two of them stays 7.8 m
+    out, clear of the pool, which Jak falls into within about 6 m)."""
+    q = p.pos()
+    if not q:
+        return
+    if q[3] == "target-edge-grab":
+        p.press("x", frames=10, wait=40)
+        q = p.pos() or q
+    a0 = math.atan2(q[2] - ROBOT_CENTER[1], q[0] - ROBOT_CENTER[0])
+    a1 = math.atan2(z - ROBOT_CENTER[1], x - ROBOT_CENTER[0])
+    d = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+    n = int(abs(d) / (math.pi / 2))
+    for k in range(1, n + 1):
+        t = a0 + d * k / (n + 1)
+        tx = ROBOT_CENTER[0] + 11 * math.cos(t)
+        tz = ROBOT_CENTER[1] + 11 * math.sin(t)
+        training_course.walk(p, tx, tz, 1.5, timeout=4)
+    training_course.walk(p, x, z, radius, timeout=6)
 
 
 def escape_bomb(p) -> bool:
@@ -274,41 +304,114 @@ def escape_bomb(p) -> bool:
         p.say(f"no blue eco at the vent: {p.pos()}")
         return False
     ring_walk(p, math.pi / 2)
-    training_course.walk(p, *ROBOT_LAUNCHER, 0.5, timeout=8)
-    p.cmd("track 120")
-    p.press("x", frames=10, wait=60)
-    launched = "target-launch" in p.cmd("tracked")
-    p.say(f"launcher: {'launched' if launched else 'not launched'}, {p.pos()}")
-    return launched
+    # a press that doesn't launch (Jak not quite on it) is tried again while the eco lasts
+    for _ in range(3):
+        training_course.walk(p, *ROBOT_LAUNCHER, 0.5, timeout=8)
+        p.cmd("track 120")
+        p.press("x", frames=10, wait=60)
+        if "target-launch" in p.cmd("tracked"):
+            p.say(f"launcher: launched, {p.pos()}")
+            return True
+        if training_course.blue_eco(p) <= 0:
+            break
+    p.say(f"launcher: not launched, {p.pos()}")
+    return False
+
+
+def yellow_eco(p, fact: int) -> float:
+    m = re.search(
+        r"floats \S+ (\S+) words #x([0-9a-f]+)", p.cmd(f"peek #x{fact:x} {FACT_ECO_TYPE} 2")
+    )
+    return float(m.group(1)) if m and int(m.group(2), 16) == ECO_YELLOW else 0.0
+
+
+def shoot_lurker(p, fact: int) -> bool:
+    """One step of the green stage: without yellow eco, Jak fetches it from the nearest pickup;
+    with it, he punches toward the first green eco lurker that's out (a punch with yellow eco is a
+    shot, which homes in on an enemy near its line). Returns whether he shot."""
+    lurker = p.where("green-eco-lurker")
+    if not lurker or "appear" in lurker[3]:
+        time.sleep(0.3)
+        return False
+    if yellow_eco(p, fact) < 1:
+        q = p.pos()
+        eco = [e for e in (p.where(n) for n in ROBOT_YELLOW_ECO) if e and e[3] == "wait"]
+        if not eco or not q:
+            time.sleep(0.3)
+            return False
+        e = min(eco, key=lambda e: math.dist((e[0], e[2]), (q[0], q[2])))
+        walk_round(p, e[0], e[2], 0.4)
+        return False
+    lurker = p.where("green-eco-lurker")
+    if not lurker:
+        return False
+    # the stick toward it turns Jak at once as the punch starts (the blast's fast turn)
+    p.cmd(f"walk {lurker[0]:.1f} {lurker[2]:.1f} 0.1 square 4 max 8")
+    p.wait_frames(40)
+    return True
+
+
+def take_light_eco(p) -> bool:
+    """After the yellow stage light eco drops fly out of the arena's middle, each to a spot 15 to
+    22 m out (at least 12 m from Jak), where it lies 4 s once it lands. Jak heads for where one
+    will land as soon as it's in the air (its flight goes straight out from the middle, which is
+    the pool), round the ring, and walks into it once it's down. Returns whether he went for
+    one."""
+    c = p.where("light-eco-child")
+    seen = (c[3], round(c[0]), round(c[2])) if c else None
+    if seen != getattr(p, "light_eco_seen", None):
+        p.light_eco_seen = seen
+        p.say(f"light eco: {c}, mother {p.where('light-eco-mother')}; Jak {p.pos()}")
+    if not c or c[3] not in (
+        "light-eco-child-appear",
+        "light-eco-child-hit-ground",
+        "light-eco-child-idle",
+    ):
+        time.sleep(0.1)
+        return False
+    mother = p.where("light-eco-mother") or (ROBOT_CENTER[0], 0, ROBOT_CENTER[1])
+    dx, dz = c[0] - mother[0], c[2] - mother[2]
+    if c[3] == "light-eco-child-appear":
+        r = math.hypot(dx, dz)
+        if r < 1:
+            time.sleep(0.05)
+            return False
+        walk_round(p, mother[0] + dx * 17 / r, mother[2] + dz * 17 / r, 1.5)
+    else:
+        walk_round(p, c[0], c[2], 0.5)
+    p.say(f"light eco {c[3]} at {c[0]:.1f} {c[2]:.1f}: Jak {p.pos()}")
+    return True
 
 
 def gol_and_maia(p, seconds: float, states: list[str]) -> None:
-    """The robot takes yellow eco hits in each of its stages: robotboss-handler counts hits-to-go
-    down and sets took-hit when a shot touches it, and the stage moves on at zero. Each stage's
-    last hit is given that way, so the stages, their attacks and the movies between them run as
-    in a fight. Each stage then ends in a dark eco bomb, which Jak escapes by pad on the launcher
-    (escape_bomb) for the next stage to start. Jak's health is kept full and he's invulnerable
-    between the bombs (the robot's shots), not during one, which then never goes off. The check
-    passes when the green stage starts (ROBOT_STAGES).
-    """
+    """The whole robot fight (see the module's docstring). Jak's health is kept full and he's
+    invulnerable between the bombs (the robot's shots, the lurkers), not during one, which then
+    never goes off. The check passes when the robot is beaten."""
     fact = word(p, "target", TARGET_FACT)
+    if fact is None:
+        p.fail("can't read Jak's fields")
+        return
     end = time.monotonic() + seconds
-    hits = 0
+    hits = shots = drops = 0
     escaped = []
     bomb = False  # this bomb was tried
+    beaten = False
     while time.monotonic() < end and p.s.alive():
-        if fact:
-            p.cmd(f"poke #x{fact:x} {FACT_HEALTH} 3.0f")
+        p.cmd(f"poke #x{fact:x} {FACT_HEALTH} 3.0f")
         w = p.where("robotboss")
         state = w[3] if w else ""
-        if w and (not states or states[-1] != state):
-            states.append(state)
-            q = p.pos()
-            p.say(f"robotboss: {state} at {w[0]:.1f} {w[1]:.1f} {w[2]:.1f}; Jak {q}")
-        if state == ROBOT_UNTIL:
+        if not w:
+            # the robot removes itself once Jak has the light eco (asked twice: a missed answer
+            # isn't the robot gone)
+            time.sleep(1)
+            if p.where("robotboss"):
+                continue
+            beaten = any(s.startswith("robotboss-yellow-dark-bomb") for s in states)
+            p.say(f"robotboss gone; Jak {p.pos()}")
             break
-        # kept from harm between the bombs (the green stage's shots and lurkers kill him where
-        # he lands), but not during one: invulnerable, the bomb never goes off
+        if not states or states[-1] != state:
+            states.append(state)
+            p.say(f"robotboss: {state} at {w[0]:.1f} {w[1]:.1f} {w[2]:.1f}; Jak {p.pos()}")
         flags = word(p, "target", TARGET_STATE_FLAGS)
         if flags is not None:
             want = flags & ~INVULNERABLE if "-dark-bomb" in state else flags | INVULNERABLE
@@ -316,23 +419,36 @@ def gol_and_maia(p, seconds: float, states: list[str]) -> None:
                 p.cmd(f"poke target {TARGET_STATE_FLAGS} {want}")
         if "-dark-bomb" not in state:
             bomb = False
-        elif not bomb:
+        elif not bomb and not state.startswith("robotboss-yellow"):
             bomb = True
             if escape_bomb(p):
                 escaped.append(state.split("-dark-bomb")[0])
             continue
+        if state.startswith("robotboss-green"):
+            shots += shoot_lurker(p, fact)
+            continue
+        if state == "robotboss-yellow-dark-bomb-wait":
+            drops += take_light_eco(p)
+            continue
+        if state.startswith("robotboss-yellow-dark-bomb") or "movie" in state:
+            time.sleep(0.5)
+            continue
         # the stage's last hit, as robotboss-handler lands one: hits-to-go to zero, took-hit set
         # (one at a time, the dark eco bombs came between and the stage started its count over)
-        m = re.search(r"words #x([0-9a-f]+)", p.cmd(f"peek robotboss {ROBOT_HITS_TO_GO} 1"))
-        left = int(m.group(1), 16) if m else 0
+        left = word(p, "robotboss", ROBOT_HITS_TO_GO) or 0
         if "-dark-bomb" not in state and 0 < left < 0x80000000:
             p.cmd(f"poke robotboss {ROBOT_HITS_TO_GO} 0 #t")
             hits += 1
         time.sleep(0.5)
-    p.say(f"hits given: {hits}, bombs escaped: {', '.join(escaped) or 'none'}")
+    p.say(
+        f"hits given: {hits}, lurker shots: {shots}, light eco runs: {drops}, "
+        f"bombs escaped: {', '.join(escaped) or 'none'}"
+    )
     for stage in ROBOT_STAGES:
         if not any(s == stage or s.startswith(stage + "-") for s in states):
             p.fail(f"the robot never reached {stage}")
+    if not beaten:
+        p.fail("the robot wasn't beaten")
 
 
 def word(p, obj: str, offset: int) -> int | None:
@@ -416,7 +532,7 @@ def boss(p, place: str, name: str, seconds: float) -> None:
     elif name == "plant-boss":
         dark_eco_plant(p, seconds, states)
     else:
-        gol_and_maia(p, max(seconds, 120), states)
+        gol_and_maia(p, max(seconds, 840), states)
     p.shot(name)
     p.say(f"{name}: states {' '.join(states) or '-'}; Jak: {p.level()[1]}")
 
@@ -449,7 +565,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("checks", nargs="*", help=f"some of {', '.join(CHECKS)} (default: all)")
     ap.add_argument("--seconds", type=float, default=60, help="real seconds a boss fight runs")
-    ap.add_argument("--timeout", type=int, default=600, help="seconds Vita3K may run per check")
+    ap.add_argument("--timeout", type=int, default=1000, help="seconds Vita3K may run per check")
     ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     args = ap.parse_args()
     checks = args.checks or CHECKS
@@ -459,7 +575,10 @@ def main() -> int:
     args_txt = vita_session.data_dir() / "args.txt"
     old_args = args_txt.read_text() if args_txt.exists() else None
     if not args.display:
-        args_txt.write_text("+ --no-display\n")
+        # paced at 60 frames a second, as with the display: without it the game runs as fast as
+        # Vita3K goes (several hundred frames a second), and the robot's bombs, timed in frames,
+        # go off before Jak, steered in real time, reaches the launcher
+        args_txt.write_text("+ --no-display --headless-fps 60\n")
     elif old_args and "--no-display" in old_args.split():
         args_txt.unlink()
     try:

@@ -263,7 +263,7 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --place "${usage_place}" --frame "${usage_frame}"'
 
 [tasks."vita:mechanics"]
-description = "Ride the flut flut and start the boss fights (Klaww, the dark eco plant, Gol and Maia) on the Vita runtime in Vita3K"
+description = "Ride the flut flut, start the boss fights (Klaww, the dark eco plant) and beat Gol and Maia's robot on the Vita runtime in Vita3K"
 usage = '''
 arg "[check]" var=#true help="flutflut, klaww, dark-eco-plant, gol-and-maia (default: all)"
 flag "--display" help="With the display"
