@@ -25,7 +25,11 @@
  *   (process tree, camera, game-info), and GOAL2C_STATE_DETAIL=<frame>,... to see what differs.
  * - GOAL2C_OBJ_GOAL=<obj>,... (or all) / GOAL2C_FN_GOAL=<name>,...: keep those in goalc's code.
  * - GOAL2C_SCRUB_STACK=1: with the native suspend, in deterministic mode, zero the dead part of
- *   the process stack on each resume.
+ *   the process stack on each resume (Jak 3: also when a thread starts, after each C++ or mips2c
+ *   function GOAL calls, and a mips2c function's stack before it runs). GOAL2C_SCRUB_BYTE=<n>
+ *   fills with n instead, to find code that reads dead stack.
+ * - Jak 3's deterministic RpcBusy (game/kernel/common/kdgo.cpp): GOAL2C_RPC_WAIT_MS (2000) bounds
+ *   its wait, GOAL2C_RPC_LOG=1 logs each answer.
  * - GOAL2C_FLUSH_DENORMALS=1 (deterministic mode): float math on the EE thread flushes denormals
  *   to zero, as on the Vita, so a desktop run can be compared with one there.
  * - GOAL2C_MEM_DUMP=<frame>:<start>:<size> (hex, with GOAL2C_FINGERPRINT): GOAL memory at that
