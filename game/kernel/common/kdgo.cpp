@@ -1,5 +1,7 @@
 #include "kdgo.h"
 
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -77,12 +79,57 @@ u64 RpcCall_wrapper(void* _args) {
 /*!
  * Check if the given RPC is busy, by channel.
  */
+u64 (*g_iop_stuck_token)() = nullptr;
+
 u32 RpcBusy(s32 channel) {
   // goal2c deterministic mode (GOAL2C_FINGERPRINT, GOAL2C_RECORD): wait for the IOP instead of
-  // going on, so each load finishes on the same frame in every run. Jak 1 and 2, like the other
+  // going on, so each load finishes on the same frame in every run. Jak 1, 2 and 3, like the other
   // switches (the version is checked each call: tests start runtimes of several games).
   static const bool deterministic = goal2c_runtime::deterministic_mode();
   if (deterministic && goal2c_runtime::game_supported(g_game_version)) {
+    if (g_game_version == GameVersion::Jak3) {
+      // Jak 3's overlord queues a sound bank load behind a DGO load that waits for the EE to
+      // link its last object, so waiting for every RPC would never end. The RPC is busy when it
+      // isn't done and the IOP has stood still for 20 ms waiting for the EE (the DGO waits for
+      // its sync message, the EE's last one, on the DGO channel, is handled, and no file data
+      // moved): what the IOP can do without the EE it does first, so the answer is the same in
+      // every run. After GOAL2C_RPC_WAIT_MS (2000) it's busy anyway, with a warning.
+      static const int wait_ms = [] {
+        const char* e = std::getenv("GOAL2C_RPC_WAIT_MS");
+        return e ? std::atoi(e) : 2000;
+      }();
+      using clock = std::chrono::steady_clock;
+      const auto start = clock::now();
+      auto stuck_since = start;
+      u64 stuck_token = 0;
+      while (sceSifCheckStatRpc(&cd[channel].rpcd)) {
+        const auto now = clock::now();
+        const u64 token = g_iop_stuck_token && !sceSifCheckStatRpc(&cd[DGO_RPC_CHANNEL].rpcd)
+                              ? g_iop_stuck_token()
+                              : 0;
+        if (token && token == stuck_token) {
+          if (now - stuck_since > std::chrono::milliseconds(20)) {
+            return 1;
+          }
+        } else {
+          stuck_token = token;
+          stuck_since = now;
+        }
+        if (now - start > std::chrono::milliseconds(wait_ms)) {
+          static int logged = 0;
+          if (logged++ < 20) {
+            lg::warn(
+                "[goal2c] RPC channel {} still busy after {} ms (IOP waits for EE: {}, DGO RPC "
+                "busy: {})",
+                channel, wait_ms, g_iop_stuck_token && g_iop_stuck_token() != 0,
+                sceSifCheckStatRpc(&cd[DGO_RPC_CHANNEL].rpcd));
+          }
+          return 1;
+        }
+        std::this_thread::yield();
+      }
+      return 0;
+    }
     while (sceSifCheckStatRpc(&cd[channel].rpcd)) {
       std::this_thread::yield();
     }

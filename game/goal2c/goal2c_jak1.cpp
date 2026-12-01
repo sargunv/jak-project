@@ -62,6 +62,8 @@
 #include "game/kernel/jak1/kscheme.h"
 #include "game/kernel/jak2/klisten.h"
 #include "game/kernel/jak2/kscheme.h"
+#include "game/kernel/jak3/klisten.h"
+#include "game/kernel/jak3/kscheme.h"
 #include "game/runtime.h"
 #include "goalc/c_backend/runtime/goal2c_rt.h"
 #ifdef __vita__
@@ -420,16 +422,19 @@ u64 method_set(u32 type_, u32 method_id, u32 method);
 namespace jak2 {
 u64 method_set(u32 type_, u32 method_id, u32 method);
 }
+namespace jak3 {
+u64 method_set(u32 type_, u32 method_id, u32 method);
+}
 
 namespace goal2c_runtime {
 
 namespace {
 
-// ---- the game: Jak 1 or Jak 2 ----
-// What differs between them here: symbols (a Jak 2 symbol's address is odd, and its value is the
-// word before it), the symbol table's functions and fixed symbols, and the layout of the kernel's
-// and the engine's types. Offsets are from the object (a basic's address), as goal_field reads
-// them.
+// ---- the game: Jak 1, Jak 2 or Jak 3 ----
+// What differs between them here: symbols (a Jak 2 or 3 symbol's address is odd, and its value is
+// the word before it), the symbol table's functions and fixed symbols, and the layout of the
+// kernel's and the engine's types. Offsets are from the object (a basic's address), as goal_field
+// reads them. Jak 3 follows Jak 2 except where g_jak3 says otherwise.
 struct Layout {
   int sym_value_off;                       // a symbol's value, from the symbol's address
   int fix_function_type, fix_string_type;  // fixed symbols, from s7
@@ -441,8 +446,13 @@ struct Layout {
       proc_next_state, proc_heap_base, proc_heap_cur, proc_frame_top, proc_end;
   // process-drawable: root, skel, state-time
   u32 pd_root, pd_skel, pd_state_time;
-  // PROCESS_STACK_SIZE: the part of *dram-stack* (DPROCESS_STACK_SIZE, 0x8000) processes run on
+  // PROCESS_STACK_SIZE: the part of *dram-stack* (DPROCESS_STACK_SIZE) processes run on
   u32 process_stack_size;
+  // DPROCESS_STACK_SIZE: *dram-stack*'s size (its top is *kernel-dram-stack*)
+  u32 dram_stack_size;
+  // the fake scratchpad's stack (*fake-scratchpad-stack*): its top, and where the work data
+  // below it ends
+  u32 spad_stack_top, spad_stack_lo;
 };
 constexpr Layout kJak1Layout = {
     .sym_value_off = 0,
@@ -465,6 +475,9 @@ constexpr Layout kJak1Layout = {
     .pd_skel = 120,
     .pd_state_time = 164,
     .process_stack_size = 0x6000,
+    .dram_stack_size = 0x8000,
+    .spad_stack_top = 0x8000,
+    .spad_stack_lo = 0x4000,
 };
 constexpr Layout kJak2Layout = {
     .sym_value_off = -1,
@@ -487,18 +500,53 @@ constexpr Layout kJak2Layout = {
     .pd_skel = 136,
     .pd_state_time = 188,
     .process_stack_size = 0x6000,  // gkernel-h.gc (raised from 0x4000 for goal2c)
+    .dram_stack_size = 0x8000,
+    .spad_stack_top = 0x8000,
+    .spad_stack_lo = 0x4000,
+};
+// Jak 3: process has prev-state before next-state and state-stack after it
+constexpr Layout kJak3Layout = {
+    .sym_value_off = -1,
+    .fix_function_type = jak3_symbols::FIX_SYM_FUNCTION_TYPE,
+    .fix_string_type = jak3_symbols::FIX_SYM_STRING_TYPE,
+    .tree_brother = 16,
+    .tree_child = 20,
+    .proc_status = 36,
+    .proc_pid = 40,
+    .proc_main_thread = 44,
+    .proc_top_thread = 48,
+    .proc_entity = 52,
+    .proc_state = 60,
+    .proc_next_state = 68,
+    .proc_heap_base = 92,
+    .proc_heap_cur = 100,
+    .proc_frame_top = 104,
+    .proc_end = 124,
+    .pd_root = 124,
+    .pd_skel = 136,
+    .pd_state_time = 188,
+    .process_stack_size = 0x8000,  // gkernel-h.gc (PC port)
+    .dram_stack_size = 0x10000,
+    .spad_stack_top = 0x20000,  // scratchpad-end: *fake-scratchpad-size* is 128 kB
+    .spad_stack_lo = 0x10000,
 };
 const Layout* L = &kJak1Layout;
-bool g_jak2 = false;
+bool g_jak2 = false;  // Jak 2 or Jak 3: symbols, kernel and most engine types as Jak 2's
+bool g_jak3 = false;
 
 //! Picks the layout of the game that is starting (when its gcommon links).
 void set_game() {
-  g_jak2 = g_game_version == GameVersion::Jak2;
-  L = g_jak2 ? &kJak2Layout : &kJak1Layout;
+  g_jak3 = g_game_version == GameVersion::Jak3;
+  g_jak2 = g_game_version == GameVersion::Jak2 || g_jak3;
+  L = g_jak3 ? &kJak3Layout : g_jak2 ? &kJak2Layout : &kJak1Layout;
 }
 
 //! A symbol's address, or 0 if it doesn't exist (find, not intern: nothing is allocated).
 u32 find_sym(const char* name) {
+  if (g_jak3) {
+    u32 a = jak3::find_symbol_from_c(0xffff, name).offset;
+    return a > 1 ? a : 0;
+  }
   if (g_jak2) {
     u32 a = jak2::find_symbol_from_c(name).offset;
     return a > 1 ? a : 0;
@@ -527,7 +575,9 @@ u32 method_of(u32 type, int id) {
 }
 //! Sets a type's method, and its children's that inherited it (the kernel's method-set!).
 void set_method(u32 type, int id, u32 fn) {
-  if (g_jak2) {
+  if (g_jak3) {
+    jak3::method_set(type, (u32)id, fn);
+  } else if (g_jak2) {
     jak2::method_set(type, (u32)id, fn);
   } else {
     jak1::method_set(type, (u32)id, fn);
@@ -547,6 +597,10 @@ u32 type_heap_base(u32 type) {
 }
 //! A symbol's name, or null.
 const char* symbol_name(u32 sym) {
+  if (g_jak3) {
+    auto str = jak3::sym_to_string(Ptr<Symbol4<u32>>(sym));
+    return str.offset ? str->data() : nullptr;
+  }
   if (g_jak2) {
     return jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(sym));
   }
@@ -555,6 +609,9 @@ const char* symbol_name(u32 sym) {
 }
 //! *listener-function*'s value, which the kernel runs as a REPL message.
 u32& listener_function() {
+  if (g_jak3) {
+    return jak3::ListenerFunction->value();
+  }
   if (g_jak2) {
     return jak2::ListenerFunction->value();
   }
@@ -1690,10 +1747,10 @@ bool mask_merc_packet(u8* data, u32 size, u32 merc_ctrl_type) {
   if (ptrs + 4 > size) {
     return false;
   }
-  // merc-ctrl: effects inline at +112 of its memory (object + 108), +160 in Jak 2
+  // merc-ctrl: effects inline at +112 of its memory (object + 108), +160 in Jak 2, +176 in Jak 3
   u32 effect0;
   memcpy(&effect0, data + ptrs, 4);
-  u32 ctrl = effect0 - (g_jak2 ? 156 : 108);
+  u32 ctrl = effect0 - (g_jak3 ? 172 : g_jak2 ? 156 : 108);
   if (effect0 < 0x1000 || effect0 >= (u32)EE_MAIN_MEM_SIZE ||
       *Ptr<u32>(ctrl - 4).c() != merc_ctrl_type) {
     return false;
@@ -1987,7 +2044,7 @@ u64 jump_fn() {
     return s7.offset;
   }
   u32 gi_type = *Ptr<u32>(gi - 4).c();
-  u32 get_cont = method_of(gi_type, g_jak2 ? 20 : 18);  // get-continue-by-name
+  u32 get_cont = method_of(gi_type, g_jak3 ? 19 : g_jak2 ? 20 : 18);  // get-continue-by-name
   u64 cont = call_goal_fn(get_cont, gi, g_jump_string);
   if ((u32)cont == (u32)s7.offset || (u32)cont == 0) {
     lg::error("[jump] unknown continue point {}", name);
@@ -2407,8 +2464,8 @@ void state_fingerprint() {
   u32 gi = symbol_value("*game-info*");
   global("*game-info*", gi, basic_size(gi), 0xfff00001);
   if (valid_obj(gi)) {
-    // perm-list, task-perm-list: Jak 1 +96 and +100, Jak 2 +228 and +232
-    const u32 at = g_jak2 ? 228 : 96;
+    // perm-list, task-perm-list: Jak 1 +96 and +100, Jak 2 +228 and +232, Jak 3 +384 and +388
+    const u32 at = g_jak3 ? 384 : g_jak2 ? 228 : 96;
     u32 perm = *Ptr<u32>(gi + at).c(), task_perm = *Ptr<u32>(gi + at + 4).c();
     global("perm-list", perm, inline_array_size(perm), 0xfff00002);
     global("task-perm-list", task_perm, inline_array_size(task_perm), 0xfff00003);
@@ -2482,21 +2539,22 @@ void frame_fingerprint(u32 chain) {
     dump = fopen(path.c_str(), "wb");
     lg::info("[fingerprint] dump in {}", path);
   }
-  // The processes' stack (*dram-stack*, 32 KB in the global heap). Some structures are made with
-  // (new 'stack ...) and the DMA chain points to them there: when the chain is sent, the rest of
-  // that area holds what later calls left (return addresses, C or goalc frames, temporaries).
-  // Those bytes are masked; the strict hash includes them. The same for the desktop's fake
-  // scratchpad stack (*fake-scratchpad-stack*: 64 KB, stack top at +32 KB; the low part is work
-  // data and IS compared). No process runs when the chain is sent: both stacks are dead.
+  // The processes' stack (*dram-stack*, 32 KB in the global heap, 64 KB in Jak 3). Some structures
+  // are made with (new 'stack ...) and the DMA chain points to them there: when the chain is sent,
+  // the rest of that area holds what later calls left (return addresses, C or goalc frames,
+  // temporaries). Those bytes are masked; the strict hash includes them. The same for the desktop's
+  // fake scratchpad stack (*fake-scratchpad-stack*: 64 KB, stack top at +32 KB, 128 KB and +128 KB
+  // in Jak 3; the low part is work data and IS compared). No process runs when the chain is sent:
+  // both stacks are dead.
   struct Range {
     u32 lo, hi;
   };
   Range stacks[2] = {{0, 0}, {0, 0}};
   if (u32 arr = symbol_value("*dram-stack*")) {
-    stacks[0] = {arr - 16, arr + 0x8000 + 16};
+    stacks[0] = {arr - 16, arr + L->dram_stack_size + 16};
   }
   if (u32 base = symbol_value("*fake-scratchpad-stack*")) {
-    stacks[1] = {base + 0x4000, base + 0x8000 + 16};
+    stacks[1] = {base + L->spad_stack_lo, base + L->spad_stack_top + 16};
   }
   u64 stack_masked = 0;
   const u32 merc_ctrl_type = symbol_value("merc-ctrl");
@@ -2628,7 +2686,7 @@ void after_dma_chain(u32 chain) {
     for (int b = 0; b < n; b++) {
       const u32 data = bufs[b] - 4 + 16;
       const u32 base = *Ptr<u32>(bufs[b] + 4).c();  // the first unused byte
-      const u32 length = *Ptr<u32>(bufs[b]).c();     // allocated-length
+      const u32 length = *Ptr<u32>(bufs[b]).c();    // allocated-length
       u32& most = filled[bufs[b]];
       if (base > data) {
         most = std::max(most, std::min(base - data, length));
@@ -2710,12 +2768,12 @@ extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
     // differs between C and goalc frames. Seen at robocave-start: cam-los-spline-collide's C
     // frame changed generic merc's packets later in the frame.
     u32 lo = top;
-    u32 dram = symbol_value("*dram-stack*");  // *kernel-dram-stack* is it + 0x8000
+    u32 dram = symbol_value("*dram-stack*");  // *kernel-dram-stack* is its top
     u32 spad = symbol_value("*fake-scratchpad-stack*");
-    if (valid_goal(dram) && top == dram + 0x8000) {
+    if (valid_goal(dram) && top == dram + L->dram_stack_size) {
       lo = top - L->process_stack_size + 0x200;
-    } else if (spad && top == spad + 0x8000) {
-      lo = spad + 0x4000;
+    } else if (spad && top == spad + L->spad_stack_top) {
+      lo = spad + L->spad_stack_lo;
     }
     if (lo < sp && sp <= top) {
       memset(g_ee_main_mem + lo, 0, sp - lo);

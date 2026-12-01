@@ -1,9 +1,11 @@
 #include "kmachine.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "common/symbols.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
 #include "game/graphics/jak3_texture_remap.h"
@@ -490,14 +492,25 @@ void InitMachine_PCPort() {
                               (void*)kmachine_extras::pc_sr_mode_dump_new_custom_category);
 
   // setup string constants
+  // goal2c deterministic mode: each string takes 256 bytes of the global heap whatever its length
+  // (paths differ between machines), so the heap's layout, and the game-state hashes, compare
+  // between machines (a desktop and the Vita), as Jak 1's
+  auto pc_string = [](const std::string& str) -> u64 {
+    if (!goal2c_runtime::deterministic_mode()) {
+      return make_string_from_c(str.c_str());
+    }
+    u64 mem = make_string(255);
+    u32 n = (u32)std::min<size_t>(str.size(), 255);
+    *Ptr<u32>(mem).c() = n;
+    memcpy(Ptr<u8>(mem + 4).c(), str.data(), n);
+    *Ptr<u8>(mem + 4 + n).c() = 0;
+    return mem;
+  };
   auto user_dir_path = file_util::get_user_config_dir();
-  intern_from_c(-1, 0, "*pc-user-dir-base-path*")->value() =
-      make_string_from_c(user_dir_path.string().c_str());
+  intern_from_c(-1, 0, "*pc-user-dir-base-path*")->value() = pc_string(user_dir_path.string());
   auto settings_path = file_util::get_user_settings_dir(g_game_version);
-  intern_from_c(-1, 0, "*pc-settings-folder*")->value() =
-      make_string_from_c(settings_path.string().c_str());
-  intern_from_c(-1, 0, "*pc-settings-built-sha*")->value() =
-      make_string_from_c(build_revision().c_str());
+  intern_from_c(-1, 0, "*pc-settings-folder*")->value() = pc_string(settings_path.string());
+  intern_from_c(-1, 0, "*pc-settings-built-sha*")->value() = pc_string(build_revision());
 }
 // End PC Stuff
 

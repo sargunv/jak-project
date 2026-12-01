@@ -90,6 +90,24 @@ KEPT_REASONS = (
 EMIT_IN_BUILD_BY_GAME = {
     "jak1": {"res-h", "level-h"},
     "jak2": {"res-h", "level-h", "bounding-box", "geometry", "pckernel-common"},
+    # Jak 3 adds nine (matrix and quaternion's objects are bigger when translated after (mi):
+    # later files change what their macros expand to)
+    "jak3": {
+        "res-h",
+        "level-h",
+        "bounding-box",
+        "geometry",
+        "pckernel-common",
+        "matrix-h",
+        "matrix",
+        "matrix-compose",
+        "quaternion",
+        "art-h",
+        "collide-cache-h",
+        "sparticle-launcher-h",
+        "nav-mesh-h",
+        "spatial-hash-h",
+    },
 }
 FATAL = re.compile(r"\[die\]|\[goal2c\] signal|Segmentation fault|SIGSEGV|unhandled exception")
 
@@ -100,16 +118,18 @@ def objects(selectors: list[str]) -> list[tuple[str, str]]:
     table = json.loads((ROOT / f"goal_src/{GAME}/build/all_objs.json").read_text())
     found = []
     for name, _, version, _, folder in table:
-        if version != 3:
+        if version not in (3, 5):  # code: 3 in Jak 1 and 2, 5 in Jak 3
             continue
         if any(sel in (name, folder) or folder.startswith(sel + "/") for sel in selectors):
             src = f"goal_src/{GAME}/{folder}/{name}.gc"
-            if (ROOT / src).exists():
+            # (Jak 3 lists sources the game doesn't build, e.g. dir-tpages and volcanox)
+            built = (ROOT / f"out/{GAME}/obj" / f"{name}.o").exists()
+            if (ROOT / src).exists() and (built or GAME != "jak3"):
                 found.append((name, src))
     # the PC port's own files (goal_src/<game>/pc) aren't in all_objs.json: those the game builds
-    # (Jak 2 builds three of Jak 1's, see goal_src/jak2/lib/project-lib.gp)
+    # (Jak 2 and 3 build three of Jak 1's, see goal_src/jak2/lib/project-lib.gp)
     shared = []
-    if GAME == "jak2":
+    if GAME in ("jak2", "jak3"):
         jak1_pc = ROOT / "goal_src/jak1/pc"
         shared = [jak1_pc / "pckernel-h.gc", jak1_pc / "pckernel-common.gc"]
         shared.append(jak1_pc / "debug/pc-debug-common.gc")
@@ -705,11 +725,115 @@ JAK2_SUITE_PLACES = [
 JAK2_SUITE_STILL = ["intro-start"]
 JAK2_SUITE_DEBUG = ["ctysluma-start", "sewer-start", "castle-start"]
 
+# Jak 3 (--game jak3): a jump to every -start continue point in goal_src/jak3/engine/level/
+# level-info.gc but the developers' test levels, the desert's connectors between its parts
+# (desert-ab-start...) and the -pre-start/-test-start variants; the opening without input; and
+# places booted with -debug. The reference runs the native kernel too (--native-reference): Jak 3's
+# kernel is Jak 2's, checked there, and goalc's and the native one leave different stack garbage
+# that Jak 3's code reads.
+JAK3_SUITE_PLACES = [
+    "title-start",
+    "vinroom-start",
+    "ctygenb-start",
+    "ctysluma-start",
+    "ctyslumb-start",
+    "ctyslumc-start",
+    "ctyport-start",
+    "ctyport-attack-start",
+    "ctyinda-start",
+    "ctyinda-kg-start",
+    "ctyinda-sniper-start",
+    "ctyindb-start",
+    "stadium-start",
+    "stadiumb-start",
+    "towera-start",
+    "towerb-start",
+    "rubblea-start",
+    "rubblea2-start",
+    "rubbleb-start",
+    "onintent-start",
+    "hiphog-start",
+    "gungame-start",
+    "gungame-1-start",
+    "gungame-2-start",
+    "freehq-start",
+    "comba-start",
+    "combb-start",
+    "combn-start",
+    "railb-start",
+    "railb2-start",
+    "railc-start",
+    "raild-start",
+    "raile-start",
+    "railx-start",
+    "minea-start",
+    "mineb-start",
+    "minec-start",
+    "sewer-start",
+    "sewc-start",
+    "sewd-start",
+    "sewf-start",
+    "sewg-start",
+    "sewh-start",
+    "sewi-start",
+    "sewj-start",
+    "foresta-start",
+    "forest-pillar-start",
+    "forestb-start",
+    "pre-intro-start",
+    "wasintro-start",
+    "wasall-start",
+    "wascitya-start",
+    "wascity-start",
+    "wascityb-start",
+    "wasstada-start",
+    "game-start",
+    "waspala-start",
+    "desert-start",
+    "deserta-start",
+    "desertb-start",
+    "desertb-race-start",
+    "desertb-time-trial-start",
+    "desertb-final-boss-start",
+    "desertc-start",
+    "desertd-start",
+    "deserte-start",
+    "desertf-start",
+    "desertf-stronghold-start",
+    "desertg-start",
+    "desertg-hunt-res-start",
+    "deserth-start",
+    "deswalk-start",
+    "desrally-race-start",
+    "nsta-start",
+    "nstb-start",
+    "templex-start",
+    "templea-start",
+    "templeb-start",
+    "templec-start",
+    "templed-start",
+    "hanga-start",
+    "volcanox-start",
+    "volcanox-vola-start",
+    "volcanoa-start",
+    "lfacrm1-start",
+    "factoryb-start",
+    "factoryc-start",
+    "factoryd-start",
+    "precura-start",
+    "precurd-start",
+    "bikearena-start",
+]
+JAK3_SUITE_STILL = ["intro-start"]
+JAK3_SUITE_DEBUG = ["wasall-start", "ctysluma-start", "templea-start"]
+
 
 def suite_lists() -> tuple[list, list, dict, dict, list, list]:
     """The suite of --game: places, still places, mechanics, scripted, debug, replays."""
     if GAME == "jak2":
         return JAK2_SUITE_PLACES, JAK2_SUITE_STILL, {}, {}, JAK2_SUITE_DEBUG, []
+    if GAME == "jak3":
+        return JAK3_SUITE_PLACES, JAK3_SUITE_STILL, {}, {}, JAK3_SUITE_DEBUG, []
     return (
         SUITE_PLACES,
         SUITE_STILL,
@@ -728,6 +852,7 @@ def suite(args) -> int:
     base += ["--seconds", str(args.seconds)]
     base += ["--timeout", str(args.timeout)] + (["--no-state"] if args.no_state else [])
     base += ["--goalc-kernel"] if args.goalc_kernel else []
+    base += ["--native-reference"] if args.native_reference else []
     places, still, mechanics, scripted, debug, replays = suite_lists()
     for place in places:
         jobs.append((place, [*base, "--jump", place], {}))
@@ -789,7 +914,7 @@ def suite(args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
+    ap.add_argument("--game", choices=["jak1", "jak2", "jak3"], default="jak1")
     ap.add_argument("--objs", nargs="+", default=["engine/math"], help="folders or objects")
     ap.add_argument("--steps", nargs="+", default=["translate", "lib", "check"])
     ap.add_argument("--jump", default="beach-start", help="continue point (level-info.gc)")
@@ -870,6 +995,12 @@ def main() -> int:
         help="keep goalc's kernel asm functions in mixed mode (no GOAL2C_NATIVE_KERNEL)",
     )
     ap.add_argument(
+        "--native-reference",
+        action="store_true",
+        help="the reference runs the native kernel too, so only translated code is compared "
+        "(Jak 3's suite: its goalc kernel and the native one leave different stack garbage)",
+    )
+    ap.add_argument(
         "--mixed-env",
         nargs="+",
         default=[],
@@ -888,6 +1019,8 @@ def main() -> int:
     DEBUG["on"] = args.debug
     if not args.plain_reference:
         REFERENCE.update({"GOAL2C_LIB": str(LIB), "GOAL2C_OBJ_GOAL": "all"})
+        if args.native_reference or args.game == "jak3":
+            REFERENCE["GOAL2C_NATIVE_KERNEL"] = "1"
         SCRUB["GOAL2C_SCRUB_STACK"] = "1"
     if args.flush_denormals:
         SCRUB["GOAL2C_FLUSH_DENORMALS"] = "1"

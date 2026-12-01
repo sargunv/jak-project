@@ -2,6 +2,7 @@
 
 #include "common/util/Assert.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/overlord/jak3/iso.h"
 #include "game/overlord/jak3/iso_api.h"
 #include "game/overlord/jak3/overlord.h"
@@ -498,8 +499,9 @@ void* RPC_Loader(unsigned int, void* msg, int size) {
           wait_status = WaitSema(g_nMusicSemaphore);
         }
 
-        // set music name
-        if ((cmd->bank_name).data[0] == 0) {
+        // set music name (none in goal2c deterministic mode: its stream would play in real
+        // time, see RPC_PLAY in stream.cpp)
+        if ((cmd->bank_name).data[0] == 0 || goal2c_runtime::deterministic_mode()) {
           g_szTargetMusicName[0] = 0;
         } else {
           strcpy(g_szTargetMusicName, cmd->bank_name.data);
