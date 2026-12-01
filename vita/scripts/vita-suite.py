@@ -13,8 +13,8 @@ hundred frames a second, so that takes a few seconds) once it is. A place passes
   after it: before that, the level that's active can be the place's level from before the start),
   and the player (if the place has one) is in one of the two levels the continue point loads
   (village1-demo-convo, in village1, has the player inside misty's bounds);
-- the game's log (jak1.log) shows no assert, heap overrun or call to a function without native
-  code, and the runtime is still running;
+- the game's log (jak1.log) shows no assert, heap overrun, OpenGL error or call to a function
+  without native code, and the runtime is still running;
 - Vita3K's log shows no read or write outside the Vita's memory (a Vita would fault there).
 
 When the runtime stops (an abort or a crash), the place fails and Vita3K starts again for the
@@ -26,7 +26,13 @@ goal2c-mixed.py's Jak 2 suite (any continue point of goal_src/jak2/engine/level/
 be named). A place's levels are those its continue point wants (up to six), the level status is
 level-group's method 28, and the logs go to out/vita/suite-jak2/.
 
+--game jak3 --tasks starts Jak 3's story tasks instead (game-task.gc's tasks with a play continue
+point, arena-training-1 to desert-final-boss), each with the game's progress up to it: before the
+start it sends `call play-task <task> 'debug 'play`, as the debug menu's play does (the game's state
+reset and the task's nodes up to its play node closed), then starts the task's continue point.
+
     python3 vita/scripts/vita-suite.py [--game jak1] [--settle 10] [--display] [place ...]
+    python3 vita/scripts/vita-suite.py --game jak3 --tasks [task ...]
 
 Exit status: 0 when every place passed.
 """
@@ -62,7 +68,11 @@ NOT_ON_DISC = {"halfpipe", "test-zone"}
 # is okay)" when a level's object defines a type the game already had)
 GAME_ERRORS = re.compile(
     r"Message: \[ERROR\]|dkernel: (?!.*\(this is okay\))|has overrun heap"
-    r"|\[vita\] call to .* without native code"
+    r"|\[vita\] call to .* without native code|\[vita\] OpenGL error"
+)
+# the display's memory line (vita_display.cpp log_gl_memory, every 1800 frames)
+MEMORY = re.compile(
+    r"\[vita\] memory \([^)]*\): heap used (\d+) MB of (\d+) MB \(largest free block (\d+) MB\)"
 )
 VITA3K_ERRORS = re.compile(r"Invalid (read|write) at")
 TITLE = "GAMEPLAY: enter title"
@@ -90,6 +100,21 @@ def jak2_places() -> list[tuple[str, str, set[str]]]:
             found[m.group(1)] = (m.group(1), m.group(2), loads | {m.group(2)})
     suite = suite_places_jak2()
     return [found[p] for p in suite if p in found] + [v for k, v in found.items() if k not in suite]
+
+
+def jak3_tasks() -> list[tuple[int, str, str]]:
+    """Jak 3's story tasks with a play continue point: (game-task value, name, continue point), in
+    game-task.gc's order (its game-task-info array is indexed by the game-task enum)."""
+    text = (ROOT / "goal_src/jak3/engine/game/task/game-task.gc").read_text()
+    tasks = []
+    for i, block in enumerate(text.split("(new 'static 'game-task-info")[1:]):
+        name = re.search(r':name "([a-z0-9-]+)"', block)
+        cont = re.search(r':play-continue (?:"|\'\(")([a-z0-9-]+)"', block)
+        if name and cont:
+            tasks.append((i, name.group(1), cont.group(1)))
+    # the story: the side missions (bbush) come after desert-final-boss
+    last = next(i for i, (_, n, _) in enumerate(tasks) if n == "desert-final-boss")
+    return tasks[: last + 1]
 
 
 def suite_places_jak2() -> list[str]:
@@ -193,7 +218,9 @@ def jak2_level_loading(v: Vita3K) -> bool:
     return False
 
 
-def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tuple[bool, str]:
+def check_place(
+    v: Vita3K, place: str, level: str, loads: set[str], args, task: int | None = None
+) -> tuple[bool, str]:
     game0, emu0 = len(v.game_log()), len(v.emu_log())
     t0 = time.monotonic()
     while True:  # start answers busy while a level loads
@@ -217,6 +244,11 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
             # leaves a resetter that sends the player back to the task's continue point after
             # the start (templea-start ended in nsta-cave): stopped too.
             v.command("call kill-by-type resetter *active-pool*")
+        if task is not None:
+            # the game's progress up to the task (its continue point comes back as a string)
+            t = v.command(f"call play-task {task} 'debug 'play")
+            if t is None or not t.startswith("ok") or f'"{place}"' not in t:
+                return False, f"play-task {task}: {t}"
         r = v.command(f"start {place}")
         if r is None and not v.running():
             return False, f"no answer to start ({v.why_stopped()})"
@@ -271,6 +303,8 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
                 active_at = time.monotonic() - t0
                 break
     if active_at is None:
+        if not v.running():
+            return False, f"the runtime stopped ({v.why_stopped()}): level {level} {status}"
         return False, f"level {level} {status}, player {where} after {args.timeout:.0f} s"
     # --settle seconds of game time, within a real-time limit (with the display, 60 frames a
     # second are real time too)
@@ -285,6 +319,10 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
     errors = GAME_ERRORS.findall(game)
     bad_access = len(VITA3K_ERRORS.findall(emu))
     note = f"active after {active_at:.0f} s, player {where}"
+    mem = MEMORY.findall(game)
+    if mem:
+        used, arena = max(int(u) for u, _, _ in mem), max(int(a) for _, a, _ in mem)
+        note += f"; heap <= {used}/{arena} MB, largest free >= {min(int(f) for _, _, f in mem)} MB"
     if not v.running():
         return False, note + "; the runtime stopped"
     if errors:
@@ -308,6 +346,18 @@ def main() -> int:
     ap.add_argument("--boot-timeout", type=float, default=120, help="seconds to the title")
     ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     ap.add_argument(
+        "--tasks",
+        action="store_true",
+        help="Jak 3: start the story's tasks (the places are task names) with their progress",
+    )
+    ap.add_argument(
+        "--headless-fps",
+        type=int,
+        default=-1,
+        help="without the display: the runtime's --headless-fps (default 60 for Jak 3, else 0: "
+        "unpaced)",
+    )
+    ap.add_argument(
         "--out", default="", help="output folder (default out/vita/suite): one per run at a time"
     )
     args = ap.parse_args()
@@ -323,12 +373,24 @@ def main() -> int:
     data = state / "Library/Application Support/Vita3K/Vita3K/fs/ux0/data/opengoal"
     if not (data / f"out/{GAME}/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
-    todo = places()
-    if GAME in ("jak2", "jak3") and not args.places:
+    # (label, continue point, its level, the levels it loads, the task or None)
+    todo = [(p, p, lev, loads, None) for p, lev, loads in places()]
+    if args.tasks:
+        if GAME != "jak3":
+            sys.exit("error: --tasks is for Jak 3")
+        conts = {p: (lev, loads) for _, p, lev, loads, _ in todo}
+        tasks = [t for t in jak3_tasks() if t[2] in conts]
+        if args.places:
+            missing = [p for p in args.places if p not in {n for _, n, _ in tasks}]
+            if missing:
+                sys.exit(f"error: not story tasks: {' '.join(missing)}")
+            tasks = [t for t in tasks if t[1] in args.places]
+        todo = [(name, c, *conts[c], i) for i, name, c in tasks]
+    elif GAME in ("jak2", "jak3") and not args.places:
         suite = set(suite_places_jak2())
         todo = [t for t in todo if t[0] in suite]
-    if args.places:
-        known = {p: (p, lev, loads) for p, lev, loads in todo}
+    elif args.places:
+        known = {t[0]: t for t in todo}
         missing = [p for p in args.places if p not in known]
         if missing:
             sys.exit(f"error: not continue points: {' '.join(missing)}")
@@ -336,7 +398,8 @@ def main() -> int:
     # args.txt: the default command line, without the display unless --display. Jak 3 without the
     # display runs at 60 frames a second, not as fast as it can: its overlord streams the music
     # in real time, and at 300 frames a second ctygenb-start's levels never finished loading
-    paced = " --headless-fps 60" if GAME == "jak3" else ""
+    fps = args.headless_fps if args.headless_fps >= 0 else 60 if GAME == "jak3" else 0
+    paced = f" --headless-fps {fps}" if fps else ""
     (data / args_name).write_text("+\n" if args.display else f"+ --no-display{paced}\n")
     OUT.mkdir(parents=True, exist_ok=True)
     vpk = pathlib.Path(args.vpk).resolve()
@@ -345,25 +408,27 @@ def main() -> int:
     v = None
     session = 0
     try:
-        for place, level, loads in todo:
+        for label, place, level, loads, task in todo:
             if v is None or not v.running():
                 if v is not None:
                     v.stop()
                 session += 1
                 v = Vita3K(state, vpk, OUT / f"session{session}")
                 if not wait_title(v, args.boot_timeout):
-                    results.append((place, False, "didn't reach the title"))
-                    print(f"suite: {place:24} FAIL didn't reach the title", flush=True)
+                    results.append((label, False, "didn't reach the title"))
+                    print(f"suite: {label:24} FAIL didn't reach the title", flush=True)
                     v.stop()
                     v = None
                     continue
             t = time.monotonic()
             game0 = len(v.game_log())
-            ok, note = check_place(v, place, level, loads, args)
-            (OUT / f"{place}.log").write_text(v.game_log()[game0:])
-            results.append((place, ok, note))
+            ok, note = check_place(v, place, level, loads, args, task)
+            if task is not None:
+                note = f"{place}: {note}"
+            (OUT / f"{label}.log").write_text(v.game_log()[game0:])
+            results.append((label, ok, note))
             took = time.monotonic() - t
-            print(f"suite: {place:24} {'ok  ' if ok else 'FAIL'} {took:4.0f} s  {note}", flush=True)
+            print(f"suite: {label:24} {'ok  ' if ok else 'FAIL'} {took:4.0f} s  {note}", flush=True)
     finally:
         if v is not None:
             v.stop()

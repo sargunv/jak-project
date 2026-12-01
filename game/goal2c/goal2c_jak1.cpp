@@ -2137,12 +2137,12 @@ void record_pad_to(const char* path, const CPadInfo* pad, u64 t) {
 }
 
 #if defined(GOAL2C_MIXED_SUPPORTED) || defined(__vita__)
-u64 call_goal_fn(u32 fn, u64 a, u64 b) {
+u64 call_goal_fn(u32 fn, u64 a, u64 b, u64 c = 0) {
 #ifdef __vita__
-  return vita_kernel::call_goal(fn, a, b, 0, g2c_pp);
+  return vita_kernel::call_goal(fn, a, b, c, g2c_pp);
 #else
-  u64 args[2] = {a, b};
-  return host_call(fn, 2, args);
+  u64 args[3] = {a, b, c};
+  return host_call(fn, 3, args);
 #endif
 }
 
@@ -2158,6 +2158,20 @@ u64 jump_fn() {
     return s7.offset;
   }
   u32 gi_type = *Ptr<u32>(gi - 4).c();
+  if (g_jak3 && !g_progress_tasks.empty()) {
+    // Jak 3's progress: (play-task <task> 'debug 'play) for each task, as the debug menu's play
+    // and the speedrun mode's starts do: the game's state reset, and the task's nodes up to its
+    // play node closed (game-task-node). The continue point is still GOAL2C_JUMP's (each task's
+    // own play continue point is in game-task.gc).
+    u32 play_task = symbol_value("play-task");
+    u32 debug = find_sym("debug");
+    for (int task : g_progress_tasks) {
+      u64 cont = play_task && debug ? call_goal_fn(play_task, (u64)task, debug, play) : 0;
+      // a string (its play continue point) or #f
+      lg::info("[jump] progress: (play-task {} 'debug 'play) -> {}", task,
+               valid_goal((u32)cont) ? (const char*)Ptr<u8>((u32)cont + 4).c() : "#f");
+    }
+  }
   u32 get_cont = method_of(gi_type, g_jak3 ? 19 : g_jak2 ? 20 : 18);  // get-continue-by-name
   u64 cont = call_goal_fn(get_cont, gi, g_jump_string);
   if ((u32)cont == (u32)s7.offset || (u32)cont == 0) {
@@ -2179,8 +2193,8 @@ u64 jump_fn() {
   lg::info("[jump] frame {}: (start 'play {})", g_fingerprint_frame, name);
   u64 ret = call_goal_fn(start, play, cont);
   if (g_jak2) {
-    if (!g_progress_tasks.empty() || g_progress_cells >= 0) {
-      lg::warn("[jump] GOAL2C_PROGRESS and GOAL2C_CELLS are for Jak 1 only");
+    if ((!g_jak3 && !g_progress_tasks.empty()) || g_progress_cells >= 0) {
+      lg::warn("[jump] GOAL2C_PROGRESS is for Jak 1 and 3, GOAL2C_CELLS for Jak 1");
     }
     return ret;
   }
