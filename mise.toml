@@ -267,7 +267,7 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --place "${usage_place}" --frame "${usage_frame}"'
 
 [tasks."vita:mechanics"]
-description = "Ride the flut flut, start the boss fights (Klaww, the dark eco plant) and beat Gol and Maia's robot on the Vita runtime in Vita3K"
+description = "Ride the flut flut and start the boss fights (Klaww, the dark eco plant, Gol and Maia's robot) on the Vita runtime in Vita3K"
 usage = '''
 arg "[check]" var=#true help="flutflut, klaww, dark-eco-plant, gol-and-maia (default: all)"
 flag "--display" help="With the display"
@@ -291,14 +291,14 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-platform.py "${usage_check}"'
 
 [tasks."vita:play"]
-description = "Play Jak 1 in Vita3K from boot through Geyser Rock's training course into Sandover with the display and sound, pad input through the command channel, then load the save"
+description = "Play Jak 1 in Vita3K from boot through the intro and Geyser Rock into Sandover with the display and sound, pad input through the command channel, then load the save"
 usage = '''
 flag "--start <point>" help="Start this continue point instead of a new game and the intro"
 flag "--no-restore" help="Don't boot again to load the save"
-flag "--give-cells" help="Give Geyser Rock's four cells instead of playing the training course"
+flag "--full-intro" help="Watch the whole intro instead of skipping its scenes after 20 s"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
-run = 'python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_give_cells:-false} == true ]] && echo --give-cells)'
+run = 'python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_full_intro:-false} == true ]] && echo --full-intro)'
 
 [tasks."vita:suite"]
 description = "Start play at every continue point of Jak 1 (or Jak 2's suite places) on the Vita runtime in Vita3K and check each level loads"
