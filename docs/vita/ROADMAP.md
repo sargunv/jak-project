@@ -224,6 +224,11 @@ Jak 1:
     new game has it; a fall from the top hurts or kills Jak. A miss elsewhere
     costs time (the course retries from the nearest waypoint), and nothing above
     was run more than a few times.
+13. `snow-start` at frame 1600 draws black on the Vita in `vita:walk` (3 of 3
+    runs in session 5) while its own capture draws on the desktop: bisect the
+    renderer kinds together (`OG_RENDER_ONLY` with lists; each of tfrag, sprite
+    and merc alone draws), and look for a full-screen draw or a render target
+    switch in that frame's `OG_VITA_GL_FRAMELOG`.
 
 ## How the plan changed
 
