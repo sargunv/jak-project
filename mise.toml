@@ -92,7 +92,7 @@ description = "Translate all of a game with goal2c and compare it with goalc's c
 usage = '''
 flag "--c" help="Build goal2c's C instead of its LLVM IR"
 flag "--seconds <seconds>" default="60" help="Game time to compare after each jump"
-flag "--game <game>" default="jak1" help="jak1 or jak2"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
 flag "--narrow <level>" default="0" help="GOAL registers in 32 bits where exact: 0 off, 1 on (LLVMNarrow.h)"
 '''
 run = 'python3 vita/scripts/goal2c-mixed.py --game "${usage_game}" --suite --objs kernel engine levels pc --seconds "${usage_seconds}" --narrow "${usage_narrow}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
@@ -244,17 +244,17 @@ description = "Build the Vita data bundle for a game and copy it onto the memory
 usage = '''
 flag "--dest <dir>" help="A folder for the bundle instead (to copy to ux0:data/opengoal on a Vita)"
 flag "--args <args>" help="The runtime's command line (args.txt); default: boot without a display"
-flag "--game <game>" default="jak1" help="jak1 or jak2"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
 run = 'python3 vita/scripts/vita-data.py --game "${usage_game}" ${usage_dest:+--dest "$usage_dest"} ${usage_args:+--args "$usage_args"}'
 
 [tasks."vita:boot"]
-description = "Boot Jak 1 or 2 on the Vita runtime in Vita3K (with the display unless args.txt says otherwise) and check that it reaches a level"
+description = "Boot Jak 1, 2 or 3 on the Vita runtime in Vita3K (with the display unless args.txt says otherwise) and check that it reaches a level"
 usage = '''
 flag "--timeout <seconds>" default="300" help="How long to let it run"
 flag "--place <point>" help="Also start play at this continue point through the command channel"
-flag "--game <game>" default="jak1" help="jak1 or jak2"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
 flag "--audio" help="Dump the sound mixer's output and fail if it's silent at the place"
 flag "--walk" help="With --place: hold the Vita's left stick up and fail unless the player moved"
 '''
@@ -305,10 +305,10 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_give_cells:-false} == true ]] && echo --give-cells)'
 
 [tasks."vita:suite"]
-description = "Start play at every continue point of Jak 1 (or Jak 2's suite places) on the Vita runtime in Vita3K and check each level loads"
+description = "Start play at every continue point of Jak 1 (or Jak 2's and 3's suite places) on the Vita runtime in Vita3K and check each level loads"
 usage = '''
 flag "--settle <seconds>" default="10" help="How long each place runs once its level is active"
-flag "--game <game>" default="jak1" help="jak1 (every continue point) or jak2 (the desktop suite's places)"
+flag "--game <game>" default="jak1" help="jak1 (every continue point), jak2 or jak3 (the desktop suite's places)"
 flag "--display" help="With the display (default: without)"
 arg "[place]" var=#true help="Continue points (default: all)"
 '''
