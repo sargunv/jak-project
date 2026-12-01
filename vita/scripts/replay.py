@@ -42,7 +42,7 @@ sys.path.insert(0, str(ROOT / "vita/scripts"))
 image_diff = __import__("image-diff")
 
 
-def capture(place: str, frame: int, out: pathlib.Path) -> None:
+def capture(place: str, frame: int, out: pathlib.Path, game: str = "jak1") -> None:
     config = tempfile.mkdtemp(prefix="vita-replay-")
     env = dict(
         os.environ,
@@ -56,7 +56,7 @@ def capture(place: str, frame: int, out: pathlib.Path) -> None:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    cmd = [str(GK), "--disable-ansi", "--game", "jak1", "--port", str(port)]
+    cmd = [str(GK), "--disable-ansi", "--game", game, "--port", str(port)]
     cmd += ["--proj-path", str(ROOT), "--config-path", config, "--", "-boot", "-fakeiso"]
     shot = out / f"frame-{frame:05}.png"
     with open(out / "gk.log", "w") as log:

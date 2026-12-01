@@ -40,8 +40,11 @@ class Session:
         timeout: int = 600,
         vpk: pathlib.Path = VPK,
         screenshots: bool = False,
+        game: str = "jak1",
     ):
-        """screenshots: shot() takes a screenshot of Vita3K's window when asked."""
+        """screenshots: shot() takes a screenshot of Vita3K's window when asked. game: jak1 or jak2
+        (its bundle, log/<game>.log)."""
+        self.game = game
         self.out = out
         self.screenshots = screenshots
         self.trigger = None
@@ -50,11 +53,11 @@ class Session:
         self.data = data_dir()
         self.proc = None
         self.start_time = 0.0
-        if not (self.data / "out/jak1/iso/KERNEL.CGO").exists():
+        if not (self.data / f"out/{game}/iso/KERNEL.CGO").exists():
             sys.exit(f"error: no data bundle in {self.data}: run vita-data.py first")
 
     def __enter__(self):
-        for f in ("cmd/in.txt", "cmd/out.txt", "log/jak1.log", "log/boot.log"):
+        for f in ("cmd/in.txt", "cmd/out.txt", f"log/{self.game}.log", "log/boot.log"):
             (self.data / f).unlink(missing_ok=True)
         self.out.mkdir(parents=True, exist_ok=True)
         cmd = [
@@ -69,7 +72,7 @@ class Session:
             "--log",
             "ux0:data/opengoal/log/boot.log",
             "--log",
-            "ux0:data/opengoal/log/jak1.log",
+            f"ux0:data/opengoal/log/{self.game}.log",
         ]
         if self.screenshots:
             self.trigger = self.out / "shot-trigger"
@@ -114,7 +117,7 @@ class Session:
         return not self.trigger.exists()
 
     def log(self) -> str:
-        p = self.data / "log/jak1.log"
+        p = self.data / f"log/{self.game}.log"
         return p.read_text(errors="replace") if p.exists() else ""
 
     def wait_log(self, pattern: str, timeout: float) -> bool:

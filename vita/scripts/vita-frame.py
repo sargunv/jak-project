@@ -36,15 +36,22 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 VPK = ROOT / "out/build/Release-vita/game/opengoal.vpk"
+# --game: the runtime's build, its args file, and the folder prefix of its frames (Jak 1's frames
+# stay where they were)
+GAMES = {
+    "jak1": ("Release-vita", "args.txt"),
+    "jak2": ("Release-vita-jak2", "args-jak2.txt"),
+}
+GAME_DIR = {"jak1": "", "jak2": "jak2/"}
 sys.path.insert(0, str(ROOT / "vita/scripts"))
 replay = __import__("replay")
 
 
-def desktop(place: str, frame: int) -> pathlib.Path:
-    out = ROOT / "out/vita/replay" / f"{place}-{frame}"
+def desktop(place: str, frame: int, game: str = "jak1") -> pathlib.Path:
+    out = ROOT / "out/vita/replay" / f"{GAME_DIR[game]}{place}-{frame}"
     out.mkdir(parents=True, exist_ok=True)
     if not (out / "capture.fcap").exists():
-        replay.capture(place, frame, out)
+        replay.capture(place, frame, out, game)
     if not (out / "desktop-all.png").exists():
         replay.render_replay(out, "desktop-all.png", replay.VITA_RES)
     return out
@@ -70,9 +77,9 @@ def vita(args, out: pathlib.Path) -> dict:
         sys.exit("error: VITA3K_HOME isn't set (mise sets it)")
     state = pathlib.Path(os.environ.get("OG_VITA3K_STATE", os.path.join(home, "home-runtime")))
     data = state / "Library/Application Support/Vita3K/Vita3K/fs/ux0/data/opengoal"
-    if not (data / "out/jak1/iso/KERNEL.CGO").exists():
+    if not (data / f"out/{args.game}/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
-    args_txt = data / "args.txt"
+    args_txt = data / GAMES[args.game][1]
     if args_txt.exists() and "--no-display" in args_txt.read_text().split():
         args_txt.unlink()  # with the display
     shots = data / "frame"
@@ -91,14 +98,16 @@ def vita(args, out: pathlib.Path) -> dict:
     for f in (data / "cmd/in.txt", data / "cmd/out.txt"):
         f.unlink(missing_ok=True)
     run_dir = out / "vita3k"
-    cmd = [str(ROOT / "vita/tools/vita3k-run.sh"), str(VPK), "--out", str(run_dir)]
+    vpk = ROOT / f"out/build/{GAMES[args.game][0]}/game/opengoal.vpk"
+    cmd = [str(ROOT / "vita/tools/vita3k-run.sh"), str(vpk), "--out", str(run_dir)]
     cmd += ["--timeout", str(args.timeout)]
     # Vita3K's window once the game shows frame N and holds it (the game's own png, read back
     # with glReadPixels, is black in Vita3K on macOS: without memory mapping, which MoltenVK
     # lacks, Vita3K doesn't copy what the GPU drew back to the Vita's memory)
     shown = f"ux0:data/opengoal/frame/frame-{args.frame:05}.shown"
     cmd += ["--screenshot-when", f"{shown}:shown"]
-    cmd += ["--log", "ux0:data/opengoal/log/jak1.log", "--log", "ux0:data/opengoal/log/boot.log"]
+    cmd += ["--log", f"ux0:data/opengoal/log/{args.game}.log"]
+    cmd += ["--log", "ux0:data/opengoal/log/boot.log"]
     for c in args.config:
         cmd += ["--config", c]
     env = dict(os.environ, OG_VITA3K_STATE=str(state))
@@ -119,7 +128,7 @@ def vita(args, out: pathlib.Path) -> dict:
         proc.wait()
     (data / "env.txt").unlink(missing_ok=True)
     report: dict = {"vita3k_seconds": round(time.monotonic() - start)}
-    log_path = run_dir / "jak1.log"
+    log_path = run_dir / f"{args.game}.log"
     log = log_path.read_text(errors="replace") if log_path.exists() else ""
     gl_errors = re.findall(r".*\[vita\] OpenGL error.*", log)
     report["opengl_errors"] = len(gl_errors)
@@ -146,6 +155,7 @@ def vita(args, out: pathlib.Path) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--game", choices=list(GAMES), default="jak1")
     ap.add_argument("--place", default="training-start")
     ap.add_argument("--frame", type=int, default=1400)
     ap.add_argument("--timeout", type=int, default=400, help="seconds Vita3K may run")
@@ -158,12 +168,12 @@ def main() -> int:
     ap.add_argument("--steps", default="desktop,vita,compare")
     args = ap.parse_args()
     steps = args.steps.split(",")
-    out = ROOT / "out/vita/frame" / f"{args.place}-{args.frame}"
+    out = ROOT / "out/vita/frame" / f"{GAME_DIR[args.game]}{args.place}-{args.frame}"
     out.mkdir(parents=True, exist_ok=True)
     report: dict = {"place": args.place, "frame": args.frame}
     if "desktop" in steps:
         try:
-            ref_dir = desktop(args.place, args.frame)
+            ref_dir = desktop(args.place, args.frame, args.game)
             shutil.copy(ref_dir / "desktop-all.png", out / "desktop.png")
             shutil.copy(ref_dir / "capture.fcap", out / "desktop.fcap")
         except SystemExit as e:
