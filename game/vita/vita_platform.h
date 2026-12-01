@@ -16,8 +16,8 @@
 // heap (the renderer's loader's data) and vitaGL's main memory pool past its first 8 MB
 // (vita_display.cpp), so that levels coming and going don't fragment newlib's heap.
 #define OG_VITA_JAK1_MAIN_MB 280
-#define OG_VITA_LEVEL_HEAP_MB 64
-#define OG_VITA_JAK1_GL_EXTRA_MB 40
+#define OG_VITA_LEVEL_HEAP_MB 56
+#define OG_VITA_JAK1_GL_EXTRA_MB 32
 
 namespace vita {
 

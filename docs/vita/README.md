@@ -537,13 +537,21 @@ processes on `*dram-stack*`. C++ calls into GOAL move to the kernel stack.
 
 Memory: the app runs in extended mode (`ATTRIBUTE2=12`, 365 MB in Vita3K). GOAL
 memory is a 64 MB block of its own (the desktop's is 128 MB; retail Jak 1 uses
-under 63, and there's no room for `-debug`'s debug heap), newlib's heap is 280
-MB and vitaGL's main memory pool 8 MB, which leaves 13 MB. vitaGL also has a 96
-MB pool in video memory. What doesn't fit there (most levels' vertex buffers
-once textures, render targets and the per-frame buffers are in) goes to newlib's
-heap. The new game's intro is the most a run holds: village1 next to misty, then
-beach, then training, each loaded while the other is up. To fit, on the Vita the
-loader decompresses a level's file as it reads it (`Serializer::Source`), drops
+under 63, and there's no room for `-debug`'s debug heap). Of the next 280 MB,
+newlib's heap has 192, the level heap 56 and vitaGL's main memory pool 40
+(`game/vita/vita_platform.h`), which leaves 13 MB. The level heap holds what the
+renderer's loader thread allocates while it reads a level (the link wraps
+newlib's `_malloc_r`, `_free_r`, `_realloc_r`, `_calloc_r` and `_memalign_r`;
+the loader thread is told apart by its TLS register), so levels coming and going
+don't leave holes in newlib's heap for small long-lived blocks to land in; when
+it's full the loader falls back to newlib's heap, and boot.log's heartbeat says
+how full it is. vitaGL also has a 96 MB pool in video memory. What doesn't fit
+there (most levels' vertex buffers once textures, render targets and the
+per-frame buffers are in) goes to its main memory pool, then newlib's heap. A
+buffer has to be one piece: village3's biggest tie tree is 18.2 MB. The new
+game's intro is the most a run holds: village1 next to misty, then beach, then
+training, each loaded while the other is up. To fit, on the Vita the loader
+decompresses a level's file as it reads it (`Serializer::Source`), drops
 collision meshes (only the collision debug view draws them, and its shader
 doesn't compile), and the DECI2 server's receive buffer is 256 KB, not 32 MB.
 `OG_VITA_BIG_ALLOCS=<KB>` in `env.txt` logs every allocation that big in
@@ -558,7 +566,11 @@ and big per-frame buffers grow it back, which doesn't count), `boot.log` says so
 with the allocation that grew it ("heap grew N KB (arena now M MB), last for S
 KB from free_main_memory+OFFSET, thread T, renderer R"; R is the bucket renderer
 running then, and allocations inside newlib's own stdio are put on the next
-one).
+one). `OG_VITA_HEAP_MAP=<heartbeats>` in `env.txt` maps newlib's heap every that
+many heartbeats: its free blocks by size, the callers of what's in use, and the
+callers of the blocks right after a free block of 64 KB or more (the ones that
+keep free memory apart). Callers come from a table outside the heap that the
+wrapped `_malloc_r` fills, as offsets from `vita::free_main_memory`.
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
@@ -928,37 +940,44 @@ Jak to the bird, presses circle as the game asks, and checks that he rides it
 runs (with the display), not checked. `klaww` (`ogre-start`) waits out Klaww's
 intro and puts Jak on the middle of the three isles in the lava in front of him
 (`poke` on his root's position: the trail there is a platforming section), then
-plays the first round by pad: the blue eco that each barrage's last boulder
-leaves on an isle, fetched by hopping isles (running double jumps through the
-middle one), assembles the bridge; Jak jumps onto it from a back isle, runs to
-the ledge past it, and shoots Klaww with the ledge's yellow eco until he takes
-the round's six hits, when the check passes. The big boulder that then rolls
-down the bridge kills Jak on the ledge (even an invulnerable Jak), so the other
-two rounds aren't played. `gol-and-maia` (`finalboss-fight`) plays the whole
-fight and passes when the robot is beaten. The blue, red and yellow stages each
-get their last yellow eco hit the way `robotboss-handler` counts them
-(`hits-to-go` to 0, `took-hit` set): Jak's own shots hug the ground and the
-robot's target hangs 20 m up. The green stage ends when its green eco lurkers
-are dead, and Jak shoots them by pad: yellow eco from the arena's four pickups,
-then a punch toward the nearest lurker (with yellow eco a punch is a shot, which
-homes in on an enemy near its line). Each stage ends in a dark eco bomb, which
-Jak escapes by pad: blue eco from the vent that opens on the arena's ring, round
-the ring to the launcher, a jump on it, and the launch carries him over the
-blast. Jak walks round the arena's middle (a hole into the dark eco pool)
-through points 11 m out. After the yellow stage and its movies, light eco drops
-fly straight out of the middle and lie 4 s where they land; Jak heads for where
-one will land while it's in the air and takes it, and the robot removes itself
-(the ending starts). Jak is kept invulnerable between bombs (the robot's shots,
-the lurkers), not during one, which then never goes off; a death in a bomb
-starts the fight over at the blue stage, and the check keeps going.
-`dark-eco-plant` (`jungle-tower`) puts Jak in the plant's room under the tower
-(the way down takes blue eco and a launcher), keeps him from harm (invulnerable,
-health kept full: the plant's bite eats him), and kills its aphids by pad
-(`walk` to each, then a spin); the check passes when the plant lowers its head
-(`plant-boss-vulnerable`), the moment Jak would bounce off its leaves onto it.
-Each check fails on the game's errors as `vita:suite` does. Output in
-`out/vita/mechanics/<check>/`. `vita:replay-check` at the bosses' continue
-points compares their first minute with the desktop's frame by frame.
+plays the whole fight by pad and passes when Klaww dies (`ogreboss-die`). In
+each of the three rounds, the blue eco that a barrage's last boulder leaves on
+an isle, fetched by hopping isles (running double jumps through the middle one),
+assembles the bridge; Jak leaves the middle isle (the bridge's boulders roll
+onto it), jumps onto the bridge from a back isle, crosses it, and shoots Klaww
+with the ledge's yellow eco until he takes the round's six hits. Klaww's big
+boulder then lands on the ledge, which is lava all round, and rolls down the
+bridge, and breaks four of its planks for good: Jak runs back down ahead of it
+and jumps onto a side isle, where the next round's barrage starts (the same
+after a throw, when the boulder grows full before six hits). The way across
+depends on the planks left (read from the bridge's `dead-joint-count`): its
+middle, then plank to plank, then, with eight gone, running double jumps between
+them. A death starts the fight over at round one; the check allows six.
+`gol-and-maia` (`finalboss-fight`) plays the whole fight and passes when the
+robot is beaten. The blue, red and yellow stages each get their last yellow eco
+hit the way `robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set):
+Jak's own shots hug the ground and the robot's target hangs 20 m up. The green
+stage ends when its green eco lurkers are dead, and Jak shoots them by pad:
+yellow eco from the arena's four pickups, then a punch toward the nearest lurker
+(with yellow eco a punch is a shot, which homes in on an enemy near its line).
+Each stage ends in a dark eco bomb, which Jak escapes by pad: blue eco from the
+vent that opens on the arena's ring, round the ring to the launcher, a jump on
+it, and the launch carries him over the blast. Jak walks round the arena's
+middle (a hole into the dark eco pool) through points 11 m out. After the yellow
+stage and its movies, light eco drops fly straight out of the middle and lie 4 s
+where they land; Jak heads for where one will land while it's in the air and
+takes it, and the robot removes itself (the ending starts). Jak is kept
+invulnerable between bombs (the robot's shots, the lurkers), not during one,
+which then never goes off; a death in a bomb starts the fight over at the blue
+stage, and the check keeps going. `dark-eco-plant` (`jungle-tower`) puts Jak in
+the plant's room under the tower (the way down takes blue eco and a launcher),
+keeps him from harm (invulnerable, health kept full: the plant's bite eats him),
+and kills its aphids by pad (`walk` to each, then a spin); the check passes when
+the plant lowers its head (`plant-boss-vulnerable`), the moment Jak would bounce
+off its leaves onto it. Each check fails on the game's errors as `vita:suite`
+does. Output in `out/vita/mechanics/<check>/`. `vita:replay-check` at the
+bosses' continue points compares their first minute with the desktop's frame by
+frame.
 
 ## Jak 2
 

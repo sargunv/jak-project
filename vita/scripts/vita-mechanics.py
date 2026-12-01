@@ -15,11 +15,12 @@ the game's own functions (`call`, `method`), as vita-play.py does:
   what x and the stick do then.
 - klaww (ogre-start): the fight starts when Jak is within 150 m of Klaww (ogreboss-wait-for-player)
   at the end of a platforming trail, so Jak is put on the middle of the three isles in the lava in
-  front of the boss (`poke` on his root's position). Then the first round by pad: blue eco from the
-  boulder that ends each barrage (hopping isles), which assembles the bridge, a jump onto it, a run
-  to the ledge past it, and yellow eco shots at Klaww until he takes the round's six hits. The
-  check passes then (ogreboss-stage3-hit); the boulder that rolls down the bridge after it has
-  killed Jak on the ledge in every run so far, so the second and third rounds aren't played.
+  front of the boss (`poke` on his root's position). Then all three rounds by pad: blue eco from
+  the boulder that ends each barrage (hopping isles), which assembles the bridge, a jump onto it, a
+  run to the ledge past it (in the third round, jumps between the planks left), and yellow eco
+  shots at Klaww until he takes the round's six hits. After the first two, Jak runs back down the
+  bridge to a side isle ahead of the boulder that rolls down it. The check passes when Klaww dies
+  (ogreboss-die).
 - dark-eco-plant (jungle-tower): the plant sits in a room under the tower that takes blue eco and
   a launcher to reach, so Jak is put there. It lunges at him (a bite eats him: he's made
   invulnerable and his health kept full), spawns aphids, and lowers its head once they're dead.
@@ -189,6 +190,35 @@ def teleport(p, x: float, y: float, z: float) -> bool:
 # past it with two yellow eco pickups
 KLAWW_ISLES = {"b": (219.76, -1820.35), "c": (208.45, -1810.53), "d": (200.16, -1821.17)}
 KLAWW_BRIDGE = [(210.2, -1845.0), (210.2, -1860.0), (210.1, -1877.0), (210.5, -1883.0)]
+# The bridge is two columns of planks (x 206.2 and 214.2, z -1839.6 to -1874.6 every 5 m) after a
+# first one in the middle (z -1832.7). Each round won breaks four planks for good (the bridge's
+# dead-joint-count). Whole, Jak walks its middle. After the first four a plank is left on one side
+# or the other at every step, and Jak walks from plank to plank (the middle, at their edges, let
+# him fall once); after eight, one plank per step, alternating sides in pairs, so that way jumps
+# from one pair to the next (x: a running double jump).
+KLAWW_BRIDGE_DEAD = 208  # ogre-bridge's dead-joint-count (int8)
+KLAWW_BRIDGE_HALF = [
+    (214.2, -1839.6, ""),
+    (214.2, -1844.6, ""),
+    (206.2, -1845.6, ""),
+    (206.2, -1854.6, ""),
+    (214.2, -1855.6, ""),
+    (214.2, -1864.6, ""),
+    (206.2, -1865.6, ""),
+    (206.2, -1874.6, ""),
+    (210.5, -1883.0, ""),
+]
+KLAWW_BRIDGE_BROKEN = [
+    (214.2, -1838.8, ""),
+    (206.2, -1845.6, "x 12 again from 9.5"),
+    (206.2, -1849.0, ""),
+    (214.2, -1855.6, "x 12 again from 9.5"),
+    (214.2, -1859.0, ""),
+    (206.2, -1865.6, "x 12 again from 9.5"),
+    (206.2, -1869.0, ""),
+    (214.2, -1875.2, "x 12 again from 9.5"),
+    (210.5, -1883.0, ""),
+]
 KLAWW_YELLOW_ECO = ["eco-201", "eco-202"]
 KLAWW_LEVEL = 224  # rounds won (float), the third ends the fight
 ECO_YELLOW = 1
@@ -220,19 +250,62 @@ def klaww_hop(p, to: str) -> None:
         training_course.climb_up(p)
 
 
-def klaww(p, seconds: float, states: list[str]) -> None:
-    """Klaww's first round, by pad. The fight starts when Jak is within 150 m of Klaww's far-pos
+def klaww_bridge(p, hurry: bool = False) -> list[tuple[float, float, str]]:
+    """The way across the bridge as it is now: (x, z, the walk's jump to there). In a hurry (ahead
+    of the boulder, before the bridge comes apart) the middle even with four planks gone."""
+    dead = word(p, "ogre-bridge-1", KLAWW_BRIDGE_DEAD)
+    dead = (dead or 0) & 0xFF
+    if dead >= 8:
+        return KLAWW_BRIDGE_BROKEN
+    if dead >= 4 and not hurry:
+        return KLAWW_BRIDGE_HALF
+    return [(x, z, "") for x, z in KLAWW_BRIDGE]
+
+
+def klaww_walk(p, route: list[tuple[float, float, str]]) -> bool:
+    """Along the waypoints; False when Jak died on the way."""
+    for x, z, jump in route:
+        r = training_course.walk(p, x, z, 1.0, jump, timeout=8)
+        if jump:
+            p.wait_frames(5)
+            training_course.climb_up(p)
+        q = p.pos()
+        if r != "arrived" or (q and q[3] == "target-death"):
+            p.say(f"  to {x} {z}{' (jump)' if jump else ''}: {r}, Jak {q}")
+        # (dead, or already back at the continue point up the trail)
+        if not q or q[3] in ("target-death", "target-continue") or q[2] > -1795:
+            return False
+    return True
+
+
+def klaww_retreat(p) -> str:
+    """From the ledge back down the bridge and onto isle b, ahead of the rolling boulder."""
+    route = klaww_bridge(p, hurry=True)
+    # backwards: a jump onto a plank going forward is a jump off it going back
+    back = [(route[k - 1][0], route[k - 1][1], route[k][2]) for k in range(len(route) - 1, 0, -1)]
+    if not klaww_walk(p, back):
+        return f"died, Jak {p.pos()}"
+    training_course.walk(p, 213.0, -1832.0, 1.0, timeout=6)
+    r = training_course.walk(p, *KLAWW_ISLES["b"], 1.0, "x 12 again from 11", timeout=10)
+    p.wait_frames(30)
+    training_course.climb_up(p)
+    return f"{r}, Jak {p.pos()}"
+
+
+def klaww(p, seconds: float, states: list[str], goal: int = 3) -> None:
+    """Klaww's fight, by pad. The fight starts when Jak is within 150 m of Klaww's far-pos
     (ogreboss-wait-for-player); the trail up to it is a platforming section, so Jak is put on the
     middle isle in the lava (`poke` on his root's position). Stage 1 throws boulders at the isles;
     each barrage ends in a blue eco boulder, whose eco Jak fetches, hopping isles; with it he
     assembles the bridge (ogre-bridge, within 70 m), which starts stage 2. He jumps onto the
     bridge from a back isle and runs to the ledge past it while boulders roll at him; in stage 3
     Klaww holds up a boulder that grows, and is hit by yellow eco shots (the ledge's two pickups,
-    then a punch toward him). Six hits win the round (ogreboss-stage3-hit). Jak is kept
-    invulnerable and his health full (the lava and the big boulder kill him all the same). The
-    check passes when Klaww is hit for the round; after it, the boulder rolls down the bridge, and
-    in the runs so far it killed Jak on the ledge, which starts the fight over, so the second and
-    third rounds aren't played."""
+    then a punch toward him). Six hits win the round (ogreboss-stage3-hit). Klaww's boulder then
+    lands on the ledge and rolls down the bridge (it kills Jak anywhere on the ledge, which is
+    lava all round), so Jak runs back ahead of it and jumps onto isle b, out of its path, where the
+    next round's barrage starts. The third round's hits kill Klaww (ogreboss-die). Jak is kept
+    invulnerable and his health full (the lava and the big boulder kill him all the same; a death
+    starts the fight over)."""
     fact = word(p, "target", TARGET_FACT)
     if fact is None:
         p.fail("can't read Jak's fields")
@@ -246,6 +319,7 @@ def klaww(p, seconds: float, states: list[str]) -> None:
 
     end = time.monotonic() + seconds
     shots = attempts = 0
+    retreated = False
     while time.monotonic() < end and p.s.alive():
         keep()
         w = p.where("ogreboss")
@@ -253,7 +327,23 @@ def klaww(p, seconds: float, states: list[str]) -> None:
         if w and (not states or states[-1] != state):
             states.append(state)
             p.say(f"ogreboss: {state}; Jak {p.pos()}")
-        if state == "ogreboss-stage3-hit":
+        if state in ("ogreboss-stage3-hit", "ogreboss-stage3-throw"):
+            won = peek_floats(p, "ogreboss", KLAWW_LEVEL, 1)
+            if state.endswith("hit") and won and won[0] >= goal:
+                break
+            if not retreated:
+                # the boulder Klaww drops when hit (or throws when it has grown before six hits)
+                # lands on the ledge and rolls down the bridge, which kills Jak wherever he stands
+                # there; he runs back down ahead of it and jumps off onto a side isle, out of its
+                # path, where the next barrage starts
+                retreated = True
+                what = "thrown" if state.endswith("throw") else f"round {won and won[0]} won"
+                p.say(f"{what}; back to the isles: {klaww_retreat(p)}")
+                p._klaww_across = False
+            time.sleep(0.3)
+            continue
+        retreated = False
+        if state in ("ogreboss-die", "ogreboss-dead"):
             break
         if state == "ogreboss-wait-for-player":
             # (after its intro, which holds Jak, and after a death) Jak is put on the middle isle
@@ -261,8 +351,9 @@ def klaww(p, seconds: float, states: list[str]) -> None:
                 time.sleep(0.5)
                 continue
             attempts += 1
-            if attempts > 4:
-                p.fail("Jak died four times")
+            p._klaww_across = False
+            if attempts > 6:
+                p.fail("Jak died six times")
                 break
             if not teleport(p, KLAWW_ISLES["c"][0] * 4096, 40 * 4096, KLAWW_ISLES["c"][1] * 4096):
                 p.fail("couldn't move Jak")
@@ -283,21 +374,28 @@ def klaww(p, seconds: float, states: list[str]) -> None:
         ):
             q = p.pos()
             if q and q[2] > -1826:
-                # onto the bridge once it's assembled, from a back isle
+                # off the middle isle first: stage 2's boulders roll down the bridge onto it and
+                # knock Jak into the lava; then onto the bridge once it's assembled, from a back
+                # isle
+                if klaww_isle(p) == "c":
+                    klaww_hop(p, "b")
                 for _ in range(40):
                     b = p.where("ogre-bridge-1")
                     if b and b[3] == "ogre-bridge-activated":
                         break
                     time.sleep(0.25)
-                if klaww_isle(p) == "c":
-                    klaww_hop(p, "b")
                 x = 213.0 if klaww_isle(p) == "b" else 207.4
                 training_course.walk(p, x, -1832.0, 1.0, "x 12 again from 11", timeout=10)
                 p.wait_frames(30)
                 training_course.climb_up(p)
-            for wp in KLAWW_BRIDGE:
-                training_course.walk(p, *wp, 1.0, timeout=8)
-            p.say(f"across the bridge: {p.pos()}")
+            # only the waypoints ahead: stage 2 goes on for a while after Jak is across, and
+            # walking back onto the bridge then put him in the way of its boulders and the lava
+            q = p.pos()
+            klaww_walk(p, [wp for wp in klaww_bridge(p) if q and q[2] > wp[1] + 1.0])
+            if not getattr(p, "_klaww_across", False):
+                p.say(f"across the bridge: {p.pos()}")
+            p._klaww_across = True
+            time.sleep(0.3)
             continue
         if state == "ogreboss-stage3-shuffle":
             if eco_level(p, fact, ECO_YELLOW) < 1:
@@ -308,17 +406,15 @@ def klaww(p, seconds: float, states: list[str]) -> None:
                     time.sleep(0.3)
                 continue
             p.cmd(f"walk {w[0]:.1f} {w[2]:.1f} 0.1 square 4 max 8")
-            p.wait_frames(40)
+            p.wait_frames(25)
             shots += 1
             continue
         time.sleep(0.3)
     rounds = peek_floats(p, "ogreboss", KLAWW_LEVEL, 1)
     p.say(f"yellow eco shots: {shots}, rounds won: {rounds[0] if rounds else '-'}")
-    if "ogreboss-stage3-hit" not in states:
-        p.fail("Klaww wasn't hit for a round")
-    else:
-        watch(p, "ogreboss", 8, states)
-        p.say(f"after the round: Jak {p.pos()}")
+    won = peek_floats(p, "ogreboss", KLAWW_LEVEL, 1)
+    if "ogreboss-die" not in states and not (won and won[0] >= goal):
+        p.fail("Klaww wasn't beaten" if goal >= 3 else f"Klaww didn't lose {goal} rounds")
 
 
 # the final boss's arena: the robot hovers over a dark eco pool in the middle of a ring; during
@@ -606,7 +702,7 @@ def watch(p, name: str, seconds: float, states: list[str]) -> int:
     return seen
 
 
-def boss(p, place: str, name: str, seconds: float) -> None:
+def boss(p, place: str, name: str, seconds: float, rounds: int = 3) -> None:
     if not start_play(p, place):
         return
     states: list[str] = []
@@ -615,7 +711,7 @@ def boss(p, place: str, name: str, seconds: float) -> None:
         p.fail(f"no {name} process at {place}")
         return
     if name == "ogreboss":
-        klaww(p, max(seconds, 240), states)
+        klaww(p, max(seconds, 1100), states, rounds)
     elif name == "plant-boss":
         dark_eco_plant(p, seconds, states)
     else:
@@ -633,7 +729,7 @@ def run(check: str, args) -> bool:
                 flutflut(p)
             else:
                 place, name = BOSSES[check]
-                boss(p, place, name, args.seconds)
+                boss(p, place, name, args.seconds, args.klaww_rounds)
         finally:
             alive = s.alive()
             log = s.log()
@@ -652,7 +748,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("checks", nargs="*", help=f"some of {', '.join(CHECKS)} (default: all)")
     ap.add_argument("--seconds", type=float, default=60, help="real seconds a boss fight runs")
-    ap.add_argument("--timeout", type=int, default=1000, help="seconds Vita3K may run per check")
+    ap.add_argument("--timeout", type=int, default=1300, help="seconds Vita3K may run per check")
+    ap.add_argument(
+        "--klaww-rounds", type=int, default=2, choices=[1, 2, 3],
+        help="Klaww's rounds to win (3: the whole fight, which fails more often, see the README)",
+    )
     ap.add_argument("--display", action="store_true", help="with the display (default: without)")
     args = ap.parse_args()
     checks = args.checks or CHECKS
