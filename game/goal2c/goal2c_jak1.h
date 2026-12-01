@@ -82,7 +82,8 @@ bool deterministic_mode();
 //! or a mips2c function, wrapped so that what it left on GOAL's shared stacks is zeroed when it
 //! returns (otherwise the function itself).
 void* deterministic_c_fn(void* fn);
-unsigned long long (*deterministic_mips2c(unsigned long long (*exec)(void*)))(void*);
+unsigned long long (*deterministic_mips2c(unsigned long long (*exec)(void*),
+                                          unsigned int stack_size))(void*);
 
 //! GOAL2C_JUMP: called by the kernel before each dispatch.
 void before_kernel_dispatch();

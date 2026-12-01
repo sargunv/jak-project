@@ -1,7 +1,8 @@
 #include "Hfrag.h"
 
-#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "common/log/log.h"
+
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 
 #include "third-party/imgui/imgui.h"
 
@@ -251,12 +252,18 @@ void Hfrag::load_hfrag_level(const std::string& load_name,
                          sizeof(tfrag3::HfragmentVertex),             // stride
                          (void*)offsetof(tfrag3::HfragmentVertex, u)  // offset (0)
   );
+#ifdef __vita__
+  // a float on the Vita, which has no 32-bit integer attributes (the loader converts it)
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(tfrag3::HfragmentVertex),
+                        (void*)offsetof(tfrag3::HfragmentVertex, vi));
+#else
   glVertexAttribIPointer(3,                                            // location 1 in the shader
                          1,                                            // 2 values per vert
                          GL_UNSIGNED_INT,                              // u32
                          sizeof(tfrag3::HfragmentVertex),              // stride
                          (void*)offsetof(tfrag3::HfragmentVertex, vi)  // offset (0)
   );
+#endif
   glActiveTexture(GL_TEXTURE10);
   glGenTextures(1, &lev->time_of_day_texture);
   glBindTexture(GL_TEXTURE_1D, lev->time_of_day_texture);

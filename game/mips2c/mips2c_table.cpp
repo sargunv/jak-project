@@ -917,7 +917,7 @@ void LinkedFunctionTable::reg(const std::string& name, u64 (*exec)(void*), u32 s
 #ifdef __aarch64__
   // x9 is the target, x10 is the stack size, x17 jumps to the trampoline
   // (goal2c deterministic runs, Jak 3: a wrapper that zeroes what it leaves on the stack)
-  written = emit_arm64_mov64(ptr, 9, (u64)goal2c_runtime::deterministic_mips2c(exec));
+  written = emit_arm64_mov64(ptr, 9, (u64)goal2c_runtime::deterministic_mips2c(exec, stack_size));
   written += emit_arm64_mov64(ptr + written, 10, (u64)stack_size);
   written += emit_arm64_mov64(ptr + written, 17, (u64)_mips2c_call_arm64);
   {

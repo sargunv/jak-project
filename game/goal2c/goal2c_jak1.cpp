@@ -1588,6 +1588,7 @@ using CFn8 = u64 (*)(u64, u64, u64, u64, u64, u64, u64, u64);
 using MipsFn = u64 (*)(void*);
 CFn8 g_det_c_fns[kDetSlots];
 MipsFn g_det_mips_fns[kDetSlots];
+u32 g_det_mips_stack[kDetSlots];
 int g_det_c_used = 0, g_det_mips_used = 0;
 
 //! Zero the dead part of *dram-stack* or the fake scratchpad's stack below the caller's sp. Inline:
@@ -1624,6 +1625,10 @@ u64 det_c_fn(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7) {
 }
 template <int N>
 u64 det_mips_fn(void* ctx) {
+  // its MIPS stack, below the context: mips2c code reads fields of its frame it didn't write
+  // (sp-launch-particles-var's sprite fields a launcher doesn't set)
+  const u32 size = (g_det_mips_stack[N] + 15) & ~15u;
+  memset((u8*)ctx - size, 0, size);
   u64 r = g_det_mips_fns[N](ctx);
   zero_below_sp();
   return r;
@@ -1657,10 +1662,11 @@ void* deterministic_c_fn(void* fn) {
   return fn;
 }
 
-u64 (*deterministic_mips2c(u64 (*exec)(void*)))(void*) {
+u64 (*deterministic_mips2c(u64 (*exec)(void*), u32 stack_size))(void*) {
 #if defined(__aarch64__) && !defined(__vita__)
   if (det_wrap_on() && g_det_mips_used < kDetSlots) {
     g_det_mips_fns[g_det_mips_used] = exec;
+    g_det_mips_stack[g_det_mips_used] = stack_size;
     return g_det_mips_table[g_det_mips_used++];
   }
 #endif
@@ -2873,7 +2879,11 @@ void scrub_dead_stack(u32 top, u32 sp) {
     lo = spad + L->spad_stack_lo;
   }
   if (lo < sp && sp <= top) {
-    memset(g_ee_main_mem + lo, 0, sp - lo);
+    // GOAL2C_SCRUB_BYTE=<n>: fill with n instead, to find code that reads dead stack (two runs
+    // with different bytes differ where it does)
+    static const int fill =
+        std::getenv("GOAL2C_SCRUB_BYTE") ? std::atoi(std::getenv("GOAL2C_SCRUB_BYTE")) : 0;
+    memset(g_ee_main_mem + lo, fill, sp - lo);
   }
 }
 }  // namespace
