@@ -562,6 +562,11 @@ def take_light_eco(p) -> bool:
         walk_round(p, mother[0] + dx * 18 / r, mother[2] + dz * 18 / r, 1.5, 18, math.pi / 4)
     else:
         walk_round(p, c[0], c[2], 0.5, 18, math.pi / 4)
+        # a drop at the arena's edge can stop the walk a metre or two short of it (it lies 4 s):
+        # a jump onto it
+        q, still = p.pos(), p.where("light-eco-child")
+        if q and still and math.dist((q[0], q[2]), (still[0], still[2])) < 4:
+            training_course.jump_to(p, still[0], still[1], still[2], hold=6)
     p.say(f"light eco {c[3]} at {c[0]:.1f} {c[2]:.1f}: Jak {p.pos()}")
     return True
 
