@@ -11,7 +11,9 @@ and the renderers' alone (the Vita's frame against its own capture drawn on the 
 writes walk.json and a Markdown table (walk.md) of the numbers.
 
 A level fails when the Vita didn't draw the frame, logged an OpenGL error, or when there's no
-desktop frame to compare. --sheet-only rebuilds the sheet from the last runs.
+desktop frame to compare. When the game itself had blacked out the screen in the Vita's frame (its
+capture's display alpha is 0, as during a continue's fade; vita-frame.py's "blackout"), the place
+is drawn again BLACKOUT_LATER frames on. --sheet-only rebuilds the sheet from the last runs.
 """
 
 import argparse
@@ -29,6 +31,9 @@ suite = __import__("vita-suite")
 # vita-frame.py's comparison of the Vita's frame with the same frame drawn by the desktop's
 # renderer (from the Vita's capture): the renderers alone, whatever frame the game built
 RENDERERS = "vita_vs_desktop_render_of_vita_frame"
+# frames on to draw a place again whose frame the game had blacked out (snow-start at 1600: with
+# the display the Vita's game is in a continue's fade there, at 2400 it shows the level)
+BLACKOUT_LATER = 800
 
 
 def default_places() -> list[str]:
@@ -49,6 +54,7 @@ def run_place(place: str, frame: int, timeout: int) -> dict:
     report_path = ROOT / "out/vita/frame" / f"{place}-{frame}" / "report.json"
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
     report["exit"] = code
+    report["frame"] = frame
     return report
 
 
@@ -71,17 +77,17 @@ def sheet(places: list[str], frame: int, reports: dict) -> None:
     draw = ImageDraw.Draw(img)
     for row, place in enumerate(places):
         y = row * (h + label)
-        d = ROOT / "out/vita/frame" / f"{place}-{frame}"
+        r = reports.get(place, {})
+        d = ROOT / "out/vita/frame" / f"{place}-{r.get('frame', frame)}"
         for col, name in enumerate(["desktop.png", "vita.png"]):
             p = d / name
             if p.exists():
                 img.paste(
                     Image.open(p).convert("RGB").resize((w, h)), (col * w, y + label)
                 )
-        r = reports.get(place, {})
         m = r.get("vita_vs_desktop", {})
         rr = r.get(RENDERERS, {})
-        text = f"{place}: desktop | Vita3K   {verdict(r)}"
+        text = f"{place} ({r.get('frame', frame)}): desktop | Vita3K   {verdict(r)}"
         if m:
             text += f"   vs desktop: mean {m['mean']}, PSNR {m['psnr']} dB"
         if rr:
@@ -105,15 +111,20 @@ def main() -> int:
     reports = json.loads(walk_json.read_text()) if walk_json.exists() else {}
     if not args.sheet_only:
         for place in places:
-            reports[place] = run_place(place, args.frame, args.timeout)
-            r = reports[place]
+            r = run_place(place, args.frame, args.timeout)
+            if r.get("vita", {}).get("blackout"):
+                print(f"{place:24} blacked out at {args.frame}, again later", flush=True)
+                r = run_place(place, args.frame + BLACKOUT_LATER, args.timeout)
+                r["blackout_at"] = args.frame
+            reports[place] = r
             m = r.get("vita_vs_desktop", {})
             print(f"{place:24} {verdict(r):16} {m.get('psnr', '-')} dB", flush=True)
             walk_json.write_text(json.dumps(reports, indent=2) + "\n")
     sheet(places, args.frame, reports)
     lines = [
-        "| Place | Result | Mean | PSNR | > 32 | Renderers alone | Skipped draws | Vita3K s |",
-        "| --- | --- | --: | --: | --: | --: | --: | --: |",
+        "| Place | Frame | Result | Mean | PSNR | > 32 | Renderers alone | Skipped draws "
+        "| Vita3K s |",
+        "| --- | --: | --- | --: | --: | --: | --: | --: | --: |",
     ]
     for place in places:
         r = reports.get(place, {})
@@ -123,7 +134,8 @@ def main() -> int:
         secs = r.get("vita", {}).get("vita3k_seconds", "-")
         skipped = r.get("vita", {}).get("vita3k_skipped_draws", "-")
         lines.append(
-            f"| `{place}` | {verdict(r)} | {m.get('mean', '-')} | {m.get('psnr', '-')} "
+            f"| `{place}` | {r.get('frame', args.frame)} | {verdict(r)} | {m.get('mean', '-')} "
+            f"| {m.get('psnr', '-')} "
             f"| {over} | {rr.get('psnr', '-')} | {skipped} | {secs} |"
         )
     (OUT / "walk.md").write_text("\n".join(lines) + "\n")

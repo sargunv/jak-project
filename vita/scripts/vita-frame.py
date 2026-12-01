@@ -29,6 +29,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -47,6 +48,20 @@ def desktop(place: str, frame: int) -> pathlib.Path:
     if not (out / "desktop-all.png").exists():
         replay.render_replay(out, "desktop-all.png", replay.VITA_RES)
     return out
+
+
+def capture_pmode_alp(fcap: pathlib.Path) -> float | None:
+    """The PS2 display's alpha in a frame capture (FrameCapture::serialize: a u64 size, then zstd
+    of magic, version, game, u64 frame, dma offset, s7 offset, pmode_alp). The game fades the
+    screen with it, to 0 while it waits for a level after a continue (blackout): the runtime then
+    shows black whatever the buckets drew, which render-replay doesn't do. None without zstd."""
+    try:
+        from compression import zstd  # Python 3.14
+    except ImportError:
+        return None
+    data = fcap.read_bytes()
+    header = zstd.decompress(data[8:])[:32]
+    return struct.unpack("<IIiQIIf", header)[6]
 
 
 def vita(args, out: pathlib.Path) -> dict:
@@ -121,6 +136,11 @@ def vita(args, out: pathlib.Path) -> dict:
     shutil.copy(shot, out / "vita.png")
     if fcap.exists():
         shutil.copy(fcap, out / "vita.fcap")
+        alp = capture_pmode_alp(fcap)
+        if alp is not None:
+            report["pmode_alp"] = alp
+            # the game blacked out the screen in this frame (vita.png is black on purpose)
+            report["blackout"] = alp == 0
     return report
 
 
