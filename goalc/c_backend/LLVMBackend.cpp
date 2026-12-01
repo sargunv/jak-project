@@ -97,12 +97,16 @@ char typed_class(const TypeSystem* ts,
                  const std::string& method_type) {
   // GOAL2C_TYPED_CLASSES limits the classes used, to find which one a problem comes from: p
   // (pointer-like arguments), P (pointer-like returns), f (floats), n (none returns). Default
-  // "pPf": a none return as i32 drops the upper half of what the function leaves in its return
-  // register, and some callers use it (with n, the Vita runtime's DMA broke before the first
-  // level: DirectRenderer saw a GIF tag it doesn't support).
+  // "Pf". n stays off: a none return as i32 drops the upper half of what the function leaves in
+  // its return register, and some callers use it (with n, the Vita runtime's DMA broke before the
+  // first level: DirectRenderer saw a GIF tag it doesn't support). p is off: with it the Vita's
+  // replay at finalboss-fight differed from the desktop in its DMA chain (a few ulps of a
+  // particle's position, game state equal), and the typed body of generic-obs's
+  // part-tracker-init alone does it, though its IR reads the same as the 64-bit body's
+  // (docs/vita/ROADMAP.md, Next).
   static const std::string allowed = [] {
     const char* e = std::getenv("GOAL2C_TYPED_CLASSES");
-    return std::string(e ? e : "pPf");
+    return std::string(e ? e : "Pf");
   }();
   auto use = [&](char c) { return allowed.find(c) != std::string::npos; };
   TypeSpec t = t_in;
