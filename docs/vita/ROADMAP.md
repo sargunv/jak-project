@@ -95,14 +95,16 @@ come after Jak 1; both have started (their own items below).
   decided against scripted playthroughs (slow and flaky), and those scripts are
   gone (How the plan changed).
 - The desktop and Android builds still compile with the Vita work merged
-  (checked on `vita/port` after the M3 merges of vita/polish and vita/narrow):
+  (checked on `vita/port` after the M4 merges of vita/jak2 and vita/cleanup):
   the desktop `gk`, goalc, decompiler, extractor and render-replay build on
-  macOS arm64, and goalc-test passes (1749 tests with CI's filter).
+  macOS arm64, and goalc-test passes (1750 tests with CI's filter).
   `android:native` builds arm64 in full (NDK 30.0.16248370). On this Mac its
   x86_64 pass stops at the NDK's yasm, an x86-64 binary that needs Rosetta 2;
   with `ninja -k 0` every C and C++ file of that pass compiles and the extractor
   links, so only the kernel's x86 assembly and the final `gk` link are unchecked
-  there. Linux and Windows are still unchecked.
+  there (the dev tool `sndplay`, which `android:native` doesn't build, doesn't
+  link for Android: no `stdc++fs`, as on the android branch). Linux and Windows
+  are still unchecked.
 
 - Jak 2 ([README](README.md#jak-2)): goal2c translates all of it (840 objects,
   17638 functions), and on the desktop every Jak 2 function runs translated in
@@ -136,12 +138,33 @@ come after Jak 1; both have started (their own items below).
   in Vita3K, plays from boot: `vita-play-jak3.py` starts a New Game, plays
   through the intro's scenes to the arena in Spargus (`wasstada`), walks and
   jumps there, saves, and loads the save on a second boot, with sound in every
-  phase and no OpenGL errors or invalid accesses.
-  `vita:boot --game jak3 --place wasall-start --audio --walk` passes in the
-  desert by Spargus, and `vita:suite --game jak3` starts play at its suite's 90
-  places without the display: 90 of 90 in one Vita3K run.
+  phase and no OpenGL errors or invalid accesses (`vita:play --game jak3`).
+  Since the M4 merge it has Jak 2's level heap too: in that run newlib's heap
+  had at most 116 MB in use (arena 142 of 156) and the level heap peaked at 28
+  of 60. `vita:boot --game jak3 --place wasall-start --audio --walk` passes in
+  the desert by Spargus, and `vita:suite --game jak3` starts play at its suite's
+  90 places without the display: 90 of 90 in one Vita3K run.
 
 ## Next
+
+First, the user's reports from the screenshots (all games):
+
+1. Glows show through walls on the Vita (Jak 2's lamps, eco vents and guards'
+   lights; Jak 1's too). The Vita skips the glow probes (`GlowRenderer.cpp`,
+   `OG_VITA_GLOW_PROBES`), so every glow draws as if visible. Make the probes
+   work instead: vitaGL can sample a depth buffer as a texture (its
+   copy-from-read-framebuffer path), each probe can be a depth-tested draw
+   against the scene's own depth buffer, or, the PS2's way, the probes draw into
+   the render target's alpha and the downsample pass reads it. It must not bring
+   back the lime and orange skies of a mid-frame framebuffer switch. Check Jak 1
+   (village2, the mountain pass) and Jak 2 scenes with glows behind walls.
+2. Square tiles of a different shade across the ocean (Jak 1, Geyser Rock).
+   Likely cause, from reading only: `OceanTexture::make_texture_with_mipmaps`
+   draws each mip level through `glFramebufferTexture2D(..., level i)`, and
+   vitaGL's `glFramebufferTexture2D` drops the level, so every pass draws into
+   level 0 and levels 1 and up are never written. Confirm (dump the levels or
+   compare with the desktop at the same continue point), then fix under
+   `__vita__`, and check Jak 2's ocean too.
 
 Jak 3:
 
@@ -170,12 +193,7 @@ Jak 2:
    the IOP's 11 coroutine stacks (5.6 MB) are what's left of the 78 MB baseline.
    (Jak 2 has no hfrag renderer: `init_bucket_renderers_jak2` makes none.)
 2. Glows through walls: the most visible difference in `vita:walk --game jak2`
-   (measurements). The glow renderer's probes test the scene's depth through a
-   depth texture, which the Vita doesn't have, so every glow shows. The PS2's
-   way would do: draw the probes into the render target's alpha with its own
-   depth test, then read that alpha in the downsample pass (a mid-frame switch
-   of framebuffer that has lost what the frame had drawn in Vita3K before, so
-   check the sky).
+   (measurements). The first of the user's reports above.
 3. The sky's clouds at `mountain-start` streak out from the horizon on the Vita,
    where the desktop draws soft clouds (`vita:walk --game jak2`; the same before
    and after the skull gem fix). It's the renderer on vitaGL, not the runtime:
@@ -217,7 +235,13 @@ Jak 1:
 3. Vita3K on this Mac lost its Vulkan device (MoltenVK: out of device memory,
    then GPU timeouts) in 2 of about 12 runs of the game with the display, once
    with two Vita3K instances at once and once at startup with two Android
-   emulators running. Nothing in the game's log; the run stops.
+   emulators running. Nothing in the game's log; the run stops. Another
+   `vita:play` run (the cleanup track's review) ended when Vita3K shut down 4 s
+   into the intro with "Shutting down game" and no exit from the app, while
+   another track's Vita3K runs were going: likely a quit or SIGTERM from
+   outside. `vita3k-run.sh` could report that case apart ("Vita3K quit without
+   the app exiting") and who sent the signal, so the checks can count it as the
+   host's.
 4. Run `spike`, `spike_ext` and the bench on a Vita (steps at the end of
    [the bench's results](#goal2cs-c-against-its-llvm-ir-phase-0) and in the
    README's [On a Vita](README.md#on-a-vita)). Their numbers replace the Vita3K
@@ -338,7 +362,15 @@ Jak 1:
    arithmetic (`&+`, `&->`) and `pp` aren't proven zero-extended, and a call
    that isn't proven could branch to the 64-bit entry instead of going through
    the adapter. Pointer-like returns (`P`) are still truncated as their type
-   says, as before; no check covers them yet.
+   says, as before; no check covers them yet. A gap the review found, not seen
+   in practice: the callee rule analyzes a body whose own typed calls keep their
+   current 32-bit `p` arguments, so a function that only forwards its `p`
+   parameter to another typed call counts as not reading the upper half and
+   stays `p`; a handle passed to it loses its pid before the next callee, which
+   became `w`, reads it, and `GOAL2C_CHECK_WIDE` can't see it (the value is
+   already zero-extended there). Fix: expand typed calls' `p` arguments as `w`
+   in that analysis, or check `p` parameters in the 64-bit wrappers (a trial of
+   the latter found no case on the suite's and the finalboss replay's paths).
 9. The renderer in the game runtime: the distort sprites (heat haze) are off on
    the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
    `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
@@ -562,6 +594,12 @@ Jak 1:
   the heap the renderer and the game share. Giving vitaGL's pool more of the
   heap was tried and undone. What's left is each level's biggest GPU buffer
   needing one piece.
+- **Jak 3 takes Jak 2's memory layout whole.** Jak 3 was brought up with Jak 2's
+  newlib heap and vitaGL pool but without the level heap Jak 2 got on its own
+  branch at the same time. At the M4 merge Jak 3 took the level heap too, rather
+  than keep a third layout: its play run from New Game then used 116 MB of
+  newlib's 156 and 28 MB of the 60 MB level heap, where newlib alone had held
+  152 MB of 185 before. Its display suite over many levels is still to run.
 - **Klaww's rounds end with a retreat.** The big boulder kills Jak anywhere on
   the ledge, so the check runs back down the bridge ahead of it to a side isle,
   and reads how many planks are left to pick its way across.
@@ -879,8 +917,10 @@ Phase 0 spikes:
         one Vita3K run.
   - [x] Jak 3 from New Game into its first playable area (the arena), with a
         save and a load (`vita-play-jak3.py`).
-  - [ ] Jak 3 with the display over many levels in one run.
   - [ ] The sky's streaks at `mountain-start` (Next).
+  - [ ] Glows hidden behind walls on the Vita, and the ocean's mip levels (the
+        user's reports, Next).
+  - [ ] Jak 3 with the display over many levels in one run.
 
 ## Measurements
 
@@ -1812,6 +1852,35 @@ is the same with and without them), and ProgressRenderer draws the menus, which
 the walk's frames don't show; the play check's screenshots show the title menu,
 the file menus and the save notice on the Vita. Jak 2 has no hfrag or depth-cue
 renderer.
+
+### M4 integration (vita/jak2 and vita/cleanup merged)
+
+Method: the checks after merging both branches into `vita/port` (78c53a5b7), on
+this Mac (load average 4 to 12 from my own jobs), Vita3K build 4477. Vita builds
+are `vita:runtime` defaults (narrowing 1, typed calls with the exact
+pointer-argument rules). Each Vita3K run had a fresh state of its own (a clone
+of `home-runtime`, Vita3K's shader cache removed); at most two headless suites
+ran at once, and each play run ran alone.
+
+| Check                              | Result                                                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| goalc-test (CI's filter)           | 1750 of 1750 in 63 s                                                                                                                                                |
+| `desktop:goal2c-suite` (Jak 1)     | 35 of 35, 162852 frames, 327 s                                                                                                                                      |
+| `desktop:goal2c-suite --game jak2` | 57 of 57, 255134 frames, 451 s                                                                                                                                      |
+| `desktop:goal2c-suite --game jak3` | 94 of 94, 406229 frames, 1830 s                                                                                                                                     |
+| VPKs                               | Jak 1 12,544,510 bytes (808112 of 916088 registers narrowed); Jak 2 17,172,343 (1472108 of 1688408); Jak 3 20,676,926 (1945088 of 2233530)                          |
+| `vita:suite` (no display)          | Jak 1 74 of 74 in 384 s; Jak 2 53 of 53 in 306 s; Jak 3 90 of 90 in 1275 s; each in one Vita3K session                                                              |
+| `vita:play` (Jak 1)                | OK in 216 s: Geyser Rock at 69 s (cells given), Sandover at 153 s, saved at 167 s, restored 45 s into the second boot, 0 OpenGL errors, every phase -28 to -38 dBFS |
+| `vita:play --game jak2`            | OK in 457 s: prison at 373 s, 6.1 m walked, 3.48 m jump, saved at 387 s, restored 65 s into the second boot, 0 OpenGL errors, 0 invalid accesses in both boots      |
+| `vita:play --game jak3`            | OK in 244 s: arena at 191 s, 5.5 m walked, 3.48 m jump, saved at 205 s, restored 34 s into the second boot, 0 OpenGL errors, 0 invalid accesses in both boots       |
+| Jak 3's heap in that run           | newlib at most 116 MB in use, arena 142 of 156, largest free block at least 13 MB; level heap peak 28 of 60, nothing fell back (before the merge: 152 of 185 used)  |
+| Android (`android:native`)         | arm64 full; x86_64 every C and C++ file, stops at the NDK's yasm (no Rosetta)                                                                                       |
+
+Sound in the play runs: Jak 1 title -28.6 dBFS, menu -38.4, intro -32.2, Geyser
+Rock -32.5, the warp -32.2, Sandover -33.7; Jak 2 title -30.4, menu -43.3, intro
+-31.3, prison -46.4; Jak 3 title -40.7, menu -51.2, intro -29.4, arena -31.5.
+Not run after the merge: `vita:replay-check`, `vita:mechanics`, the suites with
+the display, `vita:walk`, and anything on a Vita.
 
 ### M3 integration (vita/polish and vita/narrow merged)
 

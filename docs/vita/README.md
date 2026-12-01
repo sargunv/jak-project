@@ -14,9 +14,10 @@ desktop's ([the display](#the-display)). The renderer's replay app draws frames
 captured on the desktop ([the renderer](#the-renderer)). Also here: the
 toolchain, the emulator set up for unattended runs, the desktop reference on
 macOS, goal2c (GOAL to C and to LLVM IR) checked in the desktop game in mixed
-mode, and the phase 0 spikes and bench, run in Vita3K. Jak 2 plays in Haven City
-([Jak 2](#jak-2)), and Jak 3 in the desert by Spargus and at its continue points
-([Jak 3](#jak-3)), in Vita3K with the display, sound and the Vita's controls.
+mode, and the phase 0 spikes and bench, run in Vita3K. Jak 2 ([Jak 2](#jak-2))
+and Jak 3 ([Jak 3](#jak-3)) reach every suite place and play from New Game (into
+the prison, into Spargus' arena), with a save loaded after a restart, in Vita3K
+with the display, sound and the Vita's controls.
 
 [ROADMAP.md](ROADMAP.md) lists what's done, what's measured, and what's next.
 
@@ -61,6 +62,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
 | `vita/scripts/vita-play-jak2.py`                                | Jak 2's: New Game, the intro, the prison, a save and its load (`vita:play --game jak2`)              |
+| `vita/scripts/vita-play-jak3.py`                                | Jak 3's: New Game, the intro, the arena, a save and its load (`vita:play --game jak3`)               |
 | `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and starts the boss fights in Vita3K (`vita:mechanics`)                          |
 | `vita/scripts/vita-walk.py`                                     | A frame of every level in Vita3K next to the desktop's (`vita:walk`)                                 |
 | `vita/scripts/vita_session.py`                                  | Runs the Vita runtime in Vita3K and drives it through the command channel                            |
@@ -1229,7 +1231,7 @@ export OG_VITA3K_STATE=$VITA3K_HOME/home-jak3     # a Vita3K state of its own (a
 mise run vita:data --game jak3                    # out/jak3's bundle, 5.3 GB
 mise run vita:boot --game jak3 --place wasall-start --audio --walk   # the desert by Spargus
 mise run vita:suite --game jak3                   # every suite place in one Vita3K run
-python3 vita/scripts/vita-play-jak3.py            # New Game to the arena, save, load
+mise run vita:play --game jak3                    # New Game to the arena, save, load
 ```
 
 Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
@@ -1278,14 +1280,15 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   address, which the fingerprint otherwise hashes as the goalc function it
   replaced.
 - The Vita runtime: preset `Release-vita-jak3` (`OGVT00030`, "OpenGOAL Jak 3"),
-  `args-jak3.txt` and `log/jak3.log`, Jak 2's heap and vitaGL pool sizes. Jak
-  3's renderer made 8 DirectRenderers with batches of 0x8000 triangles (6 MB
-  each, as much again in vitaGL); on the Vita they're as small as Jak 2's. hfrag
-  (the desert's height fields) frees its vertices once they're uploaded (16 MB
-  in the desert), and its 32-bit vertex index goes up as a float, which
-  `hfrag.vert`'s VITA path splits with float math: the Vita has neither 32-bit
-  integer attributes nor integer division in shaders, and the vertex program
-  that failed to compile crashed the first hfrag draw.
+  `args-jak3.txt` and `log/jak3.log`, Jak 2's heap and vitaGL pool sizes, the
+  level heap included (since the M4 merge; before it, Jak 3's newlib heap had
+  all 216 MB). Jak 3's renderer made 8 DirectRenderers with batches of 0x8000
+  triangles (6 MB each, as much again in vitaGL); on the Vita they're as small
+  as Jak 2's. hfrag (the desert's height fields) frees its vertices once they're
+  uploaded (16 MB in the desert), and its 32-bit vertex index goes up as a
+  float, which `hfrag.vert`'s VITA path splits with float math: the Vita has
+  neither 32-bit integer attributes nor integer division in shaders, and the
+  vertex program that failed to compile crashed the first hfrag draw.
 - `vita:suite --game jak3` starts play at the desktop suite's places: Jak 3's
   `level-status?` (level-group method 26, with `'ignore-borrow`) answers `#f`
   for a level whose borrowed city levels aren't all in, so the suite also
@@ -1302,9 +1305,8 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   the left stick and jumps, saves with `auto-save-user`, and loads the save from
   a second boot (start, Load Game, the first file). It fails on a silent phase,
   OpenGL errors or invalid accesses in Vita3K's log. Output in
-  `out/vita/play-jak3/`. Without the glow renderer fix from vita/jak2 (glows
-  drawn from this frame's records) the intro's scenes read textures at garbage
-  addresses.
+  `out/vita/play-jak3/`. Without the glow renderer fix (glows drawn from this
+  frame's records) the intro's scenes read textures at garbage addresses.
 - Without the display the runtime runs Jak 3 at 60 frames a second
   (`--headless-fps 60` in `args-jak3.txt`, written by `vita-suite.py` and
   `vita-boot.py --no-display`): its overlord streams music in real time, and at
