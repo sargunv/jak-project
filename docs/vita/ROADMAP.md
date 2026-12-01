@@ -35,14 +35,16 @@ come after Jak 1; Jak 2's work has started (its own section below).
   vector.gc and res.gc. Speed on a Vita is still to measure.
 - Phase 2 is in goal2c's LLVM IR, and `vita:runtime` builds both games with it:
   GOAL registers in 32 bits where that's exact (Jak 1: 834k of 916k), and a
-  typed calling convention that passes float arguments and pointer-like returns
-  in 32 bits. Measured with pointer-like arguments in 32 bits too (6465 Jak 1
-  functions with a typed entry, 39k of 78k call sites; 10000 in Jak 2): the
+  typed calling convention that passes pointer-like arguments and returns and
+  floats in 32 bits. A pointer-like argument stays 64-bit where it has to for
+  the same results: GOAL code passes handles through pointer parameters (Next
+  8). Jak 1: 5592 functions with a typed entry; 3149 pointer-like parameters and
+  12820 call arguments stay 64-bit; the VPK is 12.54 MB (12.70 with all
+  pointer-like arguments 64-bit). Measured with every pointer-like argument in
+  32 bits (6465 typed entries, 39k of 78k call sites; 10000 in Jak 2), the
   runtime's ARMv7 code is 9.1% smaller, 26 per-frame functions have 17% fewer
-  instructions and 32% fewer stack accesses. Those arguments are 64-bit again by
-  default: with them the DMA chain at finalboss-fight differed from the
-  desktop's by a few float ulps (Next 8), and the VPK is 12.61 MB instead of
-  12.22. The Vita reaches all 74 continue points (`vita:suite`), plays from boot
+  instructions and 32% fewer stack accesses; that build lost handles' pids. The
+  Vita reaches all 74 continue points (`vita:suite`), plays from boot
   (`vita:play`), and matches the desktop's game state and DMA chain frame for
   frame (`vita:replay-check` at training-start, village1-hut and
   finalboss-fight, 4203 frames each). The runtime logs per-frame CPU time
@@ -262,30 +264,36 @@ Jak 1:
    frames.
 8. Phase 2 on a Vita: run `opengoal-jak1-n0t0.vpk` and
    `opengoal-jak1-default.vpk` (both in `~/.cache/jak-vita-port/m3int/`, built
-   from the merged tree with pointer-like arguments typed; today's default,
-   without, is `~/.cache/jak-vita-port/cleanup/opengoal-jak1-default.vpk`; steps
-   in the README's [On a Vita](README.md#on-a-vita)) through the same
-   deterministic play and compare their `[perf]` lines, and run the updated
-   bench. Then, if narrowing pays: narrow more by proof (loop counters:
-   `dotimes` keeps an `int` 64-bit, which needs a range analysis), and find
-   which structure-typed registers hold something other than an address (level 2
-   breaks replays from frame 1). Calls to the C kernel's functions with a typed
-   signature go through an adapter (an extra call): typed entries for them would
-   remove it. Pointer-like arguments in 32 bits (`p`) are off by default since
-   the cleanup track: with them the replay at `finalboss-fight` differed from
-   the desktop in its DMA chain from frame 952 (268 of 4203 frames, a few ulps
-   of a particle's position; game state equal). A bisect by object (each
-   object's IR from a `pPf` or a `Pf` translation) found `generic-obs`, and one
-   by function (functions given back their `Pf` bodies) found
-   `part-tracker-init`'s typed body alone. Its IR reads the same as the 64-bit
-   body's; 256 bytes of junk in that body's frame don't change the result, nor
-   does scrubbing the stack at a thread's start or at `reset-and-call`; in the
-   bisect's builds all three of its typed calls went through adapters. Not
-   found. `p` was most of the size gain (VPK 12.22 MB with it, 12.61 without);
-   to bring it back, find what reads differently after `part-tracker-init` (a
-   frame dump with `GOAL2C_FINGERPRINT_DUMP=952`, the part-tracker's heap,
-   `enter-state`'s argument registers, which `go` passes unset). The bisect's
-   tools are in the cleanup notes.
+   from the merged tree with every pointer-like argument typed; today's default,
+   typed where exact, is
+   `~/.cache/jak-vita-port/cleanup/opengoal-jak1-default.vpk`; steps in the
+   README's [On a Vita](README.md#on-a-vita)) through the same deterministic
+   play and compare their `[perf]` lines, and run the updated bench. Then, if
+   narrowing pays: narrow more by proof (loop counters: `dotimes` keeps an `int`
+   64-bit, which needs a range analysis), and find which structure-typed
+   registers hold something other than an address (level 2 breaks replays from
+   frame 1). Calls to the C kernel's functions with a typed signature go through
+   an adapter (an extra call): typed entries for them would remove it.
+   Pointer-like arguments in 32 bits (`p`) are back on, exactly. The
+   `finalboss-fight` replay's DMA difference (frame 952 on, 268 of 4203 frames,
+   a particle off by about 2 cm; game state equal) was a real bug, not float
+   rounding: `collectables.gc` spawns a part-tracker with
+   `(process->handle self)` as `part-tracker-init`'s
+   `(pointer process-drawable)` argument, which it keeps in a `uint64` for a
+   callback's `handle->process`. In 32 bits the pid was gone, the callback found
+   no process, and the particles stopped following the health pickup (found with
+   `GOAL2C_MEM_DUMP` at frames 951 and 952, diffing the part-tracker). A runtime
+   check (`GOAL2C_CHECK_WIDE=1`) then found `add-rider!`
+   (`collide-shape-rider.gc`) losing the pid of whatever rides a moving platform
+   the same way. Now goal2c keeps a `p` parameter 64-bit where the body, given
+   all 64 bits, reads the upper half, and a call's `p` argument 64-bit (through
+   the adapter to the 64-bit entry) unless its value is proven zero-extended.
+   With the check on, the three replays and `vita:suite` log no lost upper half.
+   What's left 64-bit could narrow further with better proofs: pointer
+   arithmetic (`&+`, `&->`) and `pp` aren't proven zero-extended, and a call
+   that isn't proven could branch to the 64-bit entry instead of going through
+   the adapter. Pointer-like returns (`P`) are still truncated as their type
+   says, as before; no check covers them yet.
 9. The renderer in the game runtime: the distort sprites (heat haze) are off on
    the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
    `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
@@ -765,9 +773,9 @@ Phase 0 spikes:
       Jak 1 runs translated and passes replays and level jumps. Done but for
       recorded play of the vehicle and boss mechanics, which needs a player.
 - [ ] Phase 2: 32-bit values by type, validated the same way. Done where exact,
-      with typed calls (pointer-like arguments stay 64-bit: with them the final
-      boss's replay differed in its DMA), in Vita3K and on the desktop, for both
-      games; numbers on a Vita are still to take.
+      with typed calls (pointer-like arguments 64-bit where a handle can pass
+      through them), in Vita3K and on the desktop, for both games; numbers on a
+      Vita are still to take.
 - [x] Phase 3 milestone: Jak 1 boots without a display and reaches a level, in
       Vita3K (`vita:boot`). Replays and hardware still to do.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
@@ -1568,19 +1576,24 @@ builds are `vita:runtime` defaults (narrowing 1, typed calls 1) for both games.
 
 Method: the checks after the cleanup track's changes, on this Mac with other
 tracks' builds and Vita3K runs (load average 20 to 40), Vita3K build 4477, the
-`vita:runtime` default build (narrowing 1, typed calls `Pf`). Each Vita3K run
-has its own state folder.
+`vita:runtime` default build (narrowing 1, typed calls `pPf` with the exact
+pointer-argument rules, b0fbab02a and after; vita/port merged to 43fa4d227).
+Each Vita3K run has its own state folder.
 
-| Check                                    | Result                                                                                                                                            |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| goalc-test (CI's filter)                 | 1749 of 1749, on free DECI2 ports                                                                                                                 |
-| Jak 1 VPK                                | 12.61 MB (12.22 with pointer-like arguments typed)                                                                                                |
-| `vita:replay-check`, 60 s after the jump | `finalboss-fight`, `training-start`, `village1-hut`: game state and DMA chain equal in all 4203 frames                                            |
-| `vita:play`                              | OK in 6 of 6 runs, 3.5 to 5 minutes each (was 15.5); the last two on the final build                                                              |
-| `vita:suite` (no display)                | 74 of 74 in 492, 501, 366 and 428 s (was 978); one run 73: a fake ISO read failed in Vita3K, now read again (9aa9979ff), then two passes in a row |
-| `vita:mechanics`                         | flutflut, klaww, dark-eco-plant, gol-and-maia ok, about 2 minutes for all four                                                                    |
-| newlib's heap at `main`                  | 373 KB (was 32 MB: every game's font tries 22 MB, the profiler's buffer 9.7 MB)                                                                   |
-| newlib's heap at the title, no display   | 8 MB used (was 39)                                                                                                                                |
+| Check                                    | Result                                                                                                                                                                |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| goalc-test (CI's filter)                 | 1750 of 1750, on free DECI2 ports                                                                                                                                     |
+| Jak 1 VPK                                | 12.54 MB (12,544,990 bytes); 12.70 with every pointer-like argument 64-bit, 12.22 with every one 32-bit (wrong: handles lost their pids)                              |
+| Jak 1 typed convention                   | 5592 typed entries; 3149 pointer-like parameters and 12820 call arguments stay 64-bit                                                                                 |
+| `vita:replay-check`, 60 s after the jump | `finalboss-fight` (with the desktop run), `training-start`, `village1-hut`: game state and DMA chain equal in all 4203 frames                                         |
+| `GOAL2C_CHECK_WIDE=1` build              | the three replays and `vita:suite` 74/74: no typed call dropped an upper half (before the call-side rule: `add-rider!`, 50+ times at finalboss-fight)                 |
+| `vita:play`                              | OK 3 runs of 4, 3.6 to 4 minutes each, the last two in a row; the other died to Vita3K's `VK_ERROR_DEVICE_LOST` (MoltenVK) while a suite and other tracks' Vita3K ran |
+| `vita:suite` (no display)                | 74 of 74 in 412 and 390 s in a row; earlier 492, 501, 366 and 428 s (was 978); one run 73: a fake ISO read failed in Vita3K, now read again (9aa9979ff)               |
+| `vita:suite` soak per place              | 10 s of game time (600 frames) once the level is active; before, 10 real seconds, thousands of frames without a display                                               |
+| Jak 2 with the same default              | VPK 17.17 MB; 7585 typed entries, 4917 parameters and 25438 call arguments 64-bit; `vita:suite --game jak2` (no display) 53 of 53 in 309 s                            |
+| `vita:mechanics`                         | flutflut, klaww, dark-eco-plant, gol-and-maia ok, 74 s for all four                                                                                                   |
+| newlib's heap at `main`                  | 373 KB (was 32 MB: every game's font tries 22 MB, the profiler's buffer 9.7 MB)                                                                                       |
+| newlib's heap at the title, no display   | 8 MB used (was 39)                                                                                                                                                    |
 
 ### goal2c in mixed mode (desktop, arm64)
 

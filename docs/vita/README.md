@@ -440,7 +440,8 @@ for both games:
 mise run vita:runtime                       # --narrow 1 --typed 1, the default
 mise run vita:runtime --game jak2           # the same for Jak 2
 mise run vita:runtime --narrow 0 --typed 0  # 64-bit GPRs and calls, as before
-GOAL2C_TYPED_CLASSES=Pf mise run vita:runtime  # typed calls without pointer arguments (untested)
+GOAL2C_TYPED_CLASSES=Pf mise run vita:runtime  # pointer-like arguments all 64-bit
+GOAL2C_CHECK_WIDE=1 mise run vita:runtime      # log typed calls that drop an upper half
 GOAL2C_NARROW=1 GOAL2C_TYPED_CALLS=1 build/Release/bin/goalc/goalc ...  # by hand
 ```
 
@@ -466,12 +467,19 @@ GOAL2C_NARROW=1 GOAL2C_TYPED_CALLS=1 build/Release/bin/goalc/goalc ...  # by han
   that calls the 64-bit entry. Mixed mode calls through the runtime, so only the
   Vita uses it. `OG_VITA_NO_TYPED=1` in the runtime's `env.txt` leaves the typed
   entries out, so every typed call goes through its adapter.
-  `GOAL2C_TYPED_CLASSES` (goalc's environment, default `Pf`) picks which classes
-  are 32 bits: `p` pointer-like arguments, `P` pointer-like returns, `f` floats,
-  `n` `none` returns (off: callers use what such a function leaves in its return
-  register). `p` is off too: with it the replay at `finalboss-fight` differs
-  from the desktop in its DMA chain (ROADMAP, Next 8). The variable is how such
-  a difference is narrowed down to one class.
+  `GOAL2C_TYPED_CLASSES` (goalc's environment, default `pPf`) picks which
+  classes are 32 bits: `p` pointer-like arguments, `P` pointer-like returns, `f`
+  floats, `n` `none` returns (off: callers use what such a function leaves in
+  its return register). The variable is how a difference is narrowed down to one
+  class. A `p` argument is 32 bits only where that's exact: GOAL code passes
+  handles (a pid in the upper half) through pointer parameters, so a function
+  keeps a `p` parameter 64-bit when its body reads the upper half, and a call
+  keeps a `p` argument 64-bit, through the adapter, unless its value is proven
+  zero-extended (`LLFunctionWriter::finish`). goalc's log counts both per file.
+  `GOAL2C_CHECK_WIDE=1` makes each typed call tell the runtime when a `p`
+  argument with a nonzero upper half goes to an adapter, which drops it; the
+  Vita runtime logs `[vita] wide argument` with the callee.
+  `GOAL2C_DEBUG_WIDE=1` prints where each unproven argument comes from.
 
 `mise run desktop:goal2c-suite --narrow 1` checks narrowing on the desktop (the
 desktop can't take level 2 or the typed convention: goal2c's stack addresses
@@ -1413,7 +1421,9 @@ OG_VITA_PERF=300
 
 Run it once with each build (install one VPK, run about two minutes, copy
 `log/jak1.log` off, install the other, run again) and compare the `[perf]`
-lines. Builds of the current tree, 64-bit calls and registers against narrowed
-and typed (the default), are `opengoal-jak1-n0t0.vpk` and
-`opengoal-jak1-default.vpk` in `~/.cache/jak-vita-port/m3int/`; one data bundle
-serves both.
+lines. Builds of the M3 tree, 64-bit calls and registers against narrowed and
+typed, are `opengoal-jak1-n0t0.vpk` and `opengoal-jak1-default.vpk` in
+`~/.cache/jak-vita-port/m3int/` (that typed build passes every pointer-like
+argument in 32 bits, which loses handles' pids; fine for timing). Today's
+default is `~/.cache/jak-vita-port/cleanup/opengoal-jak1-default.vpk`; one data
+bundle serves all three.
