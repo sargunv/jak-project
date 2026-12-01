@@ -142,6 +142,9 @@ std::vector<u32> g_susp_free;
 u32 g_susp_cookie = 0;
 u64 g_susp_count = 0;
 size_t g_susp_bytes_max = 0;
+// for the heartbeat (another thread): slots, slots in use, copies collected (susp_collect)
+std::atomic<u32> g_susp_slots{0}, g_susp_used{0};
+std::atomic<u64> g_susp_collected{0};
 
 u32 thread_pid(u32 thread) {
   u32 proc = f32(thread, kThreadProcess);
@@ -159,9 +162,64 @@ int susp_lookup(u32 thread) {
 }
 
 void susp_free(u32 id) {
+  g_susp_used--;
   g_susp[id].cookie = 0;
-  g_susp[id].data.clear();
+  std::vector<u8>().swap(g_susp[id].data);
   g_susp_free.push_back(id);
+}
+
+// process-tree's brother and child, (pointer process-tree)s (Jak 2's: set in reset())
+u32 kTreeBrother = 16, kTreeChild = 20;
+// g_susp's size at which the next collection runs
+size_t g_susp_collect_at = 256;
+
+/*!
+ * Frees the copies no thread can resume: a process killed while suspended (deactivated by another,
+ * or with its level) never resumes, and its copy used to stay forever (10,629 of them after two
+ * passes of a display soak). Only processes in *active-pool*'s tree run, so a copy is kept when a
+ * thread found there names it as susp_lookup reads it (magic, slot, cookie and its process's pid),
+ * wherever GOAL has moved the process since. Addresses are checked before they're read; a word that
+ * only looks like a thread can keep a copy, never free one that's in use.
+ */
+void susp_collect() {
+  auto in_mem = [](u32 addr) { return addr >= 0x1000 && addr + 256 < (u32)EE_MAIN_MEM_SIZE; };
+  auto deref = [&](u32 p) { return in_mem(p) && p != (u32)s7.offset ? *(u32*)host(p) : 0u; };
+  std::vector<u8> live(g_susp.size(), 0);
+  std::vector<u32> todo = {sym_value(sym("*active-pool*"))};
+  for (int visited = 0; !todo.empty() && visited < 200000; visited++) {
+    const u32 node = todo.back();
+    todo.pop_back();
+    if (!in_mem(node) || node == (u32)s7.offset) {
+      continue;
+    }
+    for (u32 thread : {f32(node, kProcTopThread - 4), f32(node, kProcTopThread)}) {
+      if (in_mem(thread) && in_mem(thread + kThreadStack)) {
+        const int id = susp_lookup(thread);
+        if (id >= 0) {
+          live[id] = 1;
+        }
+      }
+    }
+    for (u32 next : {deref(f32(node, kTreeChild)), deref(f32(node, kTreeBrother))}) {
+      if (next) {
+        todo.push_back(next);
+      }
+    }
+  }
+  size_t kept = 0;
+  for (u32 id = 0; id < g_susp.size(); id++) {
+    if (g_susp[id].cookie == 0) {
+      continue;
+    }
+    if (live[id]) {
+      kept++;
+    } else {
+      susp_free(id);
+      g_susp_collected++;
+    }
+  }
+  g_susp_collect_at = std::max<size_t>(256, 2 * kept);
+  g_susp_used = kept;
 }
 
 u64 call_native8(u32 fn, const u64* a) {
@@ -216,12 +274,14 @@ u64 k_thread_suspend(u64) {
   u32 id;
   if (found >= 0) {
     id = (u32)found;  // the copy of this thread's last suspension: replaced
-  } else if (!g_susp_free.empty()) {
+  } else if (!g_susp_free.empty() ||
+             (g_susp.size() >= g_susp_collect_at && (susp_collect(), !g_susp_free.empty()))) {
     id = g_susp_free.back();
     g_susp_free.pop_back();
   } else {
     id = (u32)g_susp.size();
     g_susp.emplace_back();
+    g_susp_slots = g_susp.size();
   }
   SuspendBuf* buf = &g_susp[id];
   if (vk_save(&buf->ctx) == 0) {
@@ -230,6 +290,9 @@ u64 k_thread_suspend(u64) {
     buf->sp = sp;
     buf->data.assign(sp, top);
     buf->pid = thread_pid(thread);
+    if (buf->cookie == 0) {
+      g_susp_used++;
+    }
     buf->cookie = ++g_susp_cookie ? g_susp_cookie : ++g_susp_cookie;
     g_susp_count++;
     if (buf->data.size() > g_susp_bytes_max) {
@@ -447,12 +510,19 @@ void* native_for_c_function(void* goal_c_fn, bool arg3_is_pp, bool stack_args, c
   return arg3_is_pp ? (void*)d->call_pp : (void*)d->call;
 }
 
+std::string saved_stacks_status() {
+  return fmt::format("saved stacks: {} in use of {} slots, {} collected", g_susp_used.load(),
+                     g_susp_slots.load(), g_susp_collected.load());
+}
+
 void reset() {
   g_jak2 = g_game_version == GameVersion::Jak2;
   if (g_jak2) {
     kProcStatus = 40, kProcPid = 44, kProcTopThread = 52, kProcStackFrameTop = 108;
+    kTreeBrother = 20, kTreeChild = 24;
   } else {
     kProcStatus = 36, kProcPid = 40, kProcTopThread = 48, kProcStackFrameTop = 92;
+    kTreeBrother = 16, kTreeChild = 20;
   }
   g2c_mem = g_ee_main_mem;
   g2c_pp = 0;
@@ -465,6 +535,10 @@ void reset() {
   g_susp_free.clear();
   g_susp_count = 0;
   g_susp_bytes_max = 0;
+  g_susp_collect_at = 256;
+  g_susp_collected = 0;
+  g_susp_slots = 0;
+  g_susp_used = 0;
   g_bootstrap_fn = 0;
   g_sym_running = g_sym_suspended = 0;
   lg::info("[vita] native code for {} objects", n);

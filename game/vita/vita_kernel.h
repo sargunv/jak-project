@@ -17,6 +17,7 @@
  */
 
 #include <cstddef>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -146,6 +147,9 @@ void* native_zero();
 
 //! A new runtime starts (the first kernel object links).
 void reset();
+
+//! The saved stacks of suspended threads, for the heartbeat (any thread).
+std::string saved_stacks_status();
 //! After an object's segments are linked, before its top level runs: puts the native code of
 //! each of its functions in place (entry: the top-level function's GOAL address).
 void link_object(const char* name, ObjectFileHeader* ofh, u32 entry);

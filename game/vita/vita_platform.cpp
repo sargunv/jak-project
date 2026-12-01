@@ -21,6 +21,7 @@
 #include "common/log/log.h"
 
 #include "game/vita/vita_commands.h"
+#include "game/vita/vita_kernel.h"
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
@@ -657,6 +658,7 @@ void start_watchdog() {
       }
       console("[vita]   IOP threads (state/wait): %s", iop::vita_describe_iop().c_str());
       console("[vita]   EE: %s", vita_commands::status().c_str());
+      console("[vita]   %s", vita_kernel::saved_stacks_status().c_str());
       const u32 grown = g_growth_count.load();
       g_growth_logged = std::max(g_growth_logged, grown > kGrowths ? grown - kGrowths : 0);
       for (; g_growth_logged < grown; g_growth_logged++) {
