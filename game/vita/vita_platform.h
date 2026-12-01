@@ -14,12 +14,14 @@
 
 // Jak 1's main memory beside GOAL memory's 64 MB (vita_platform.cpp): newlib's heap, the level
 // heap (the renderer's loader's data, so that levels coming and going don't fragment newlib's
-// heap) and vitaGL's main memory pool past its first 8 MB (vita_display.cpp). With 56 MB of level
-// heap (its peak over every level is 48-49) and 32 MB more for vitaGL, a long run of level loads
-// ran newlib's 192 MB out; with none for vitaGL, newlib's heap has 224.
+// heap) and vitaGL's main memory pool past its first 8 MB (vita_display.cpp). The level heap's peak
+// over every level is 47-49 MB. vitaGL's 40 MB more take the levels' GPU buffers that don't fit in
+// video memory, which in newlib's heap (38 MB of it in a long run) came and went among small
+// long-lived blocks until no piece of 1 MB was left; they fit in the pool since the trees go up in
+// pieces of 4 MB (LoaderStages.cpp). Before that the pool didn't take village3's 18 MB tie buffer.
 #define OG_VITA_JAK1_MAIN_MB 280
 #define OG_VITA_LEVEL_HEAP_MB 56
-#define OG_VITA_JAK1_GL_EXTRA_MB 0
+#define OG_VITA_JAK1_GL_EXTRA_MB 40
 
 namespace vita {
 

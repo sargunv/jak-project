@@ -29,8 +29,8 @@ namespace {
 constexpr int MB = 1024 * 1024;
 // vitaGL's pools. Textures, vertex and index buffers and render targets come from them, video
 // memory (CDRAM) first, then main memory, and when they're full newlib's heap. Main memory is
-// shared with GOAL memory and newlib's heap (vita_platform.cpp). In Vita3K a bigger main memory
-// pool went unused (allocations went to the heap anyway), and with vglUseExtraMem(GL_FALSE)
+// shared with GOAL memory and newlib's heap (vita_platform.cpp). A big tree's buffer once found no
+// piece of the main memory pool that big and went to the heap anyway; with vglUseExtraMem(GL_FALSE)
 // Vita3K crashed host side while the second level loaded (docs/vita/ROADMAP.md).
 constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the renderer doesn't use
 // Its main memory pool holds 3 MB or less with every level we've drawn (the "[vita] memory" log
@@ -38,8 +38,8 @@ constexpr int kLegacyPool = 2 * MB;  // vitaGL's immediate mode, which the rende
 // pool went to (vita_platform.cpp).
 // Jak 2 has 64 MB more, taken from newlib's heap (vita_platform.cpp): its levels' textures and
 // buffers overflow video memory, and in newlib's heap they fragmented it. Jak 1 has
-// OG_VITA_JAK1_GL_EXTRA_MB more (vita_platform.h), 0 now: 32 MB more didn't take village3's 18 MB
-// tie vertex buffer, which went to the heap all the same, and the heap needed the room.
+// OG_VITA_JAK1_GL_EXTRA_MB more (vita_platform.h) for the same reason, now that its trees go to
+// the GPU in pieces of 4 MB (an 18 MB tie buffer found no room in a bigger pool either).
 #ifndef OG_VITA_GAME
 #define OG_VITA_GAME "jak1"
 #endif
