@@ -1030,6 +1030,16 @@ What the first walk found, and why:
   `demo-start` (7.8 dB) lacks the controls screen's texture in `render-replay`
   (its placeholder checkerboard), not on the Vita.
 
+Session 5, after merc's bone ring and sprite's one-size storage (031ccd86e),
+same method (`walk.md` and `sheet.png` remade): 22 of the 23 places are within
+0.7 dB of session 4 on the renderers-alone measure (title-start 36.05 to 37.05),
+no OpenGL errors, no skipped draws. `snow-start` drew black in 3 of 3 runs (2.37
+dB) while its own capture drawn on the desktop shows the snow field: a Vita
+renderer defect again (Next, item 13). It isn't merc's or sprite's change: the
+same black frame with each reverted. With `OG_RENDER_ONLY` set to `tfrag`,
+`sprite` or `merc` alone the frame draws (18.7, 27.3 dB and identical). Not
+found yet; session 4's frame there was a different camera view.
+
 ### Playing from boot (Vita3K)
 
 `vita:play`, Vita3K 4477 on an M-series Mac mini, an empty memory card. First
@@ -1117,9 +1127,11 @@ heap) and then a 13 MB vitaGL allocation did.
 
 A driven session at `finalboss-fight` with the display: the robot's blue stage
 given its hits again and again, Jak dying in each dark eco bomb and coming back
-(`scratch` script, not in the repository), Vita3K 4477. boot.log's heartbeat
-every 5 s of the runtime's clock gives the heap's bytes in use and its arena
-(newlib's sbrk total, which only drops when `free` trims the top).
+(`scratch` script, not in the repository), Vita3K 4477. The first row's session
+was the robot fight's development (launcher escapes among the deaths), not that
+loop. boot.log's heartbeat every 5 s of the runtime's clock gives the heap's
+bytes in use and its arena (newlib's sbrk total, which only drops when `free`
+trims the top).
 
 | Build                                                    | Heartbeat 19    | 39 or 44   | 59         | 79              | later                                                      |
 | -------------------------------------------------------- | --------------- | ---------- | ---------- | --------------- | ---------------------------------------------------------- |
