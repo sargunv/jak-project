@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Drive a real PS Vita over Wi-Fi through vitacompanion (FTP on 1337, commands on 1338).
+
+The Vita needs HENkaku with unsafe homebrew on and the vitacompanion plugin. Set VITA_IP.
+
+  vita-hw.py ping
+  vita-hw.py put <local> <ux0:remote>        upload a file (folders are created)
+  vita-hw.py put-dir <local-dir> <ux0:dir>   upload a folder, skipping same-size files already there
+  vita-hw.py get <ux0:remote> <local>        download a file
+  vita-hw.py ls <ux0:dir>
+  vita-hw.py rm <ux0:remote>
+  vita-hw.py install <vpk>                   upload a VPK and install it
+  vita-hw.py launch <TITLEID> | kill | reboot
+  vita-hw.py run <TITLEID> <ux0:log> [--until TEXT] [--timeout S] [--out FILE]
+      launch an installed app, poll its log until TEXT appears (or the app's log stops growing
+      for 30 s), download the log, then close the app
+"""
+
+import argparse
+import contextlib
+import ftplib
+import os
+import socket
+import sys
+import time
+
+FTP_PORT = 1337
+CMD_PORT = 1338
+
+
+def ip():
+    v = os.environ.get("VITA_IP")
+    if not v:
+        sys.exit("set VITA_IP to the Vita's address")
+    return v
+
+
+def cmd(text):
+    with socket.create_connection((ip(), CMD_PORT), timeout=5) as s:
+        s.sendall((text + "\n").encode())
+        try:
+            s.settimeout(2)
+            reply = s.recv(4096).decode(errors="replace").strip()
+        except (TimeoutError, ConnectionResetError):
+            reply = ""
+    print(f">> {text}" + (f": {reply}" if reply else ""))
+    return reply
+
+
+def remote(path):
+    # ux0:data/x -> ux0:/data/x, the form vitacompanion's FTP server takes
+    dev, _, rest = path.partition(":")
+    return f"{dev}:/{rest.lstrip('/')}"
+
+
+def ftp():
+    f = ftplib.FTP()
+    f.connect(ip(), FTP_PORT, timeout=30)
+    f.login()
+    f.set_pasv(True)
+    return f
+
+
+def mkdirs(f, rdir):
+    dev, _, rest = rdir.partition(":/")
+    cur = f"{dev}:"
+    for part in [p for p in rest.split("/") if p]:
+        cur = f"{cur}/{part}"
+        with contextlib.suppress(ftplib.error_perm):
+            f.mkd(cur)
+
+
+def size(f, rpath):
+    try:
+        f.voidcmd("TYPE I")
+        return f.size(rpath)
+    except ftplib.error_perm:
+        return None
+
+
+def put(f, local, rpath):
+    mkdirs(f, rpath.rsplit("/", 1)[0])
+    with open(local, "rb") as fh:
+        f.storbinary(f"STOR {rpath}", fh, blocksize=1 << 16)
+
+
+def get(f, rpath, local):
+    with open(local, "wb") as fh:
+        f.retrbinary(f"RETR {rpath}", fh.write)
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("op")
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--until", default=None)
+    ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args()
+    op, args = a.op, a.args
+
+    if op == "ping":
+        f = ftp()
+        print(f.nlst(remote("ux0:")))
+        f.quit()
+    elif op == "put":
+        f = ftp()
+        put(f, args[0], remote(args[1]))
+        f.quit()
+    elif op == "put-dir":
+        f = ftp()
+        base = remote(args[1]).rstrip("/")
+        n = skipped = 0
+        for root, _, files in os.walk(args[0]):
+            for name in files:
+                lp = os.path.join(root, name)
+                rp = base + "/" + os.path.relpath(lp, args[0]).replace(os.sep, "/")
+                if size(f, rp) == os.path.getsize(lp):
+                    skipped += 1
+                    continue
+                put(f, lp, rp)
+                n += 1
+                print(f"{rp} ({os.path.getsize(lp) >> 10} KB)")
+        print(f"uploaded {n}, already there {skipped}")
+        f.quit()
+    elif op == "get":
+        f = ftp()
+        get(f, remote(args[0]), args[1])
+        f.quit()
+    elif op == "ls":
+        f = ftp()
+        f.retrlines(f"LIST {remote(args[0])}")
+        f.quit()
+    elif op == "rm":
+        f = ftp()
+        f.delete(remote(args[0]))
+        f.quit()
+    elif op == "install":
+        rp = "ux0:data/opengoal/install/" + os.path.basename(args[0])
+        cmd("destroy")
+        f = ftp()
+        put(f, args[0], remote(rp))
+        f.quit()
+        cmd(f"vpk {remote(rp)}")
+        print("installing; vitacompanion doesn't say when it's done: wait ~20 s, then launch")
+    elif op == "launch":
+        cmd(f"launch {args[0]}")
+    elif op in ("kill", "destroy"):
+        cmd("destroy")
+    elif op == "reboot":
+        cmd("reboot")
+    elif op == "run":
+        title, rlog = args[0], remote(args[1])
+        out = a.out or os.path.basename(args[1])
+        f = ftp()
+        with contextlib.suppress(ftplib.error_perm):
+            f.delete(rlog)
+        f.quit()
+        cmd(f"launch {title}")
+        start = last_change = time.time()
+        last = -1
+        while time.time() - start < a.timeout:
+            time.sleep(5)
+            try:
+                f = ftp()
+                n = size(f, rlog)
+                if n is not None and n != last:
+                    last, last_change = n, time.time()
+                    if a.until:
+                        get(f, rlog, out)
+                        with open(out, errors="replace") as fh:
+                            found = a.until in fh.read()
+                        if found:
+                            f.quit()
+                            break
+                f.quit()
+            except (OSError, ftplib.Error) as e:
+                print(f"(poll: {e})")
+            if last >= 0 and not a.until and time.time() - last_change > 30:
+                break
+        f = ftp()
+        get(f, rlog, out)
+        f.quit()
+        cmd("destroy")
+        print(f"log: {out} ({os.path.getsize(out)} bytes, {time.time() - start:.0f} s)")
+    else:
+        sys.exit(f"unknown op {op}")
+
+
+if __name__ == "__main__":
+    main()

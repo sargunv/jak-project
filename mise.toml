@@ -210,6 +210,10 @@ args=(--timeout "${usage_timeout}")
 vita/tools/vita3k-run.sh "$vpk" "${args[@]}"
 """
 
+[tasks."vita:hw"]
+description = "Drive a real Vita over Wi-Fi through vitacompanion: upload, install, launch, fetch logs (needs VITA_IP)"
+run = 'vita/tools/vita-hw.py "$@"'
+
 [tasks."vita:goal2c"]
 description = "Translate all of Jak 1's GOAL code to LLVM IR (or C) for the Vita runtime (out/goal2c/vita/jak1)"
 usage = 'flag "--c" help="goal2c C instead of its LLVM IR"'

@@ -1417,7 +1417,12 @@ own). Never commit it.
 
 Install a VPK with VitaShell, or with
 [vitacompanion](https://github.com/devnoname120/vitacompanion) over FTP (port
-1337). The apps write their logs to `ux0:data/opengoal/`. The apps are unsafe
+1337). The apps write their logs to `ux0:data/opengoal/`. `mise run vita:hw`
+(`vita/tools/vita-hw.py`) drives a Vita with vitacompanion from this machine, so
+agents can test on hardware unattended: set `VITA_IP`, then
+`vita:hw install <vpk>`, `vita:hw put-dir <dir> ux0:data/opengoal` (skips files
+already there), `vita:hw run <TITLEID> <ux0:log> --until <text>` (launches,
+waits, fetches the log, closes the app) and `vita:hw get`. The apps are unsafe
 homebrew (`vita_create_self ... UNSAFE`), which the spikes need for the kernel
 memory calls.
 
