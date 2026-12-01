@@ -551,22 +551,12 @@ if(VITA)
         SceAppMgr_stub SceAppUtil_stub ScePower_stub SceCtrl_stub SceTouch_stub SceAudio_stub
         SceNet_stub SceNetCtl_stub
         m z)
-    # Drop unused code (with the renderer it's ~18 MB). Besides the size: vita-elf-create needs a few
-    # KB free after the code segment, before the data segment's 64 KB boundary, and fails when the
-    # code ends just short of it (as the replay app found, vita/CMakeLists.txt).
+    # Drop unused code (with the renderer it's ~18 MB).
     target_compile_options(runtime PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(gk PRIVATE -Wl,--gc-sections)
-    # That room, always: the toolchain's default linker script with 8 KB more before the data
-    # segment's alignment, so vita-elf-create never finds the code ending just short of it.
-    execute_process(COMMAND "${CMAKE_LINKER}" --verbose OUTPUT_VARIABLE og_vita_ld_verbose)
-    string(REGEX REPLACE "^.*\n=+\n(.*)\n=+\n.*$" "\\1" og_vita_ld_script "${og_vita_ld_verbose}")
-    string(REPLACE ". = DATA_SEGMENT_ALIGN (" ". = . + 0x2000;\n  . = DATA_SEGMENT_ALIGN ("
-                   og_vita_ld_script "${og_vita_ld_script}")
-    if(NOT og_vita_ld_script MATCHES "\\. = \\. \\+ 0x2000;")
-        message(FATAL_ERROR "couldn't add room before the data segment to the default linker script")
-    endif()
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gk-vita.ld" "${og_vita_ld_script}")
-    target_link_options(gk PRIVATE "-Wl,-T,${CMAKE_CURRENT_BINARY_DIR}/gk-vita.ld")
+    # Room for vita-elf-create's SCE data after the code, whatever the code's size
+    include("${PROJECT_SOURCE_DIR}/vita/linker-gap.cmake")
+    og_vita_link_with_gap(gk)
     # OG_VITA_BIG_ALLOCS's log of big allocations, the heap's growth with the allocation that
     # grew it, OG_VITA_HEAP_MAP's callers, and the level heap (game/vita/vita_platform.cpp)
     target_link_options(gk PRIVATE -Wl,--wrap=malloc -Wl,--wrap=memalign -Wl,--wrap=_Znwj
