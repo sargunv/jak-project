@@ -135,6 +135,17 @@ Ptr<u32> symbol(const std::string& name) {
 
 std::string symbol_name(u32 sym) {
   if (game().jak2) {
+    // the same for Jak 2 (a word that only looked like a basic's type had a garbage name pointer:
+    // `get *progress-process*`, a ppointer, read a "name" outside the Vita's memory). The name's
+    // string is at the word SYM_TO_STRING_OFFSET from the symbol, in the symbol table.
+    s64 d = (s64)sym - (s64)s7.offset;
+    if (d <= -0x8000 || d >= 0x8000 || (d & 3) != 0) {  // as is_jak2_symbol
+      return "";
+    }
+    u32 str = *(u32*)host(sym + jak2::SYM_TO_STRING_OFFSET);
+    if (str < 0x100000 || str >= EE_MAIN_MEM_SIZE - 0x100) {
+      return "";
+    }
     return jak2::symbol_name_cstr(*Ptr<Symbol4<u32>>(sym));
   }
   // a word that isn't a symbol (peek of a value that only looked like a basic) has no name, where
