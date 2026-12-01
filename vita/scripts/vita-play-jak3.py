@@ -165,7 +165,7 @@ def run(args) -> bool:
             p.failures.append(f"{len(gl_errors)} OpenGL errors in {run_dir}")
         for bad in re.findall(
             r".*(?:has overrun heap|\[vita\] call to .* without native code|"
-            r"Exception thrown from graphics loop).*",
+            r"differs from the one translated|Exception thrown from graphics loop).*",
             log,
         )[:5]:
             p.failures.append(bad)

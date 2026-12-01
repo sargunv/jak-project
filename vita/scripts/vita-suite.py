@@ -194,6 +194,11 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
             # then calls the dead level's code and sends the game back to the title. Stopped
             # first, while its level is still there.
             v.command("call kill-by-type scene-player *active-pool*")
+        if GAME == "jak3":
+            # A task the place before failed (nstb's hover run, while the suite was at templex)
+            # leaves a resetter that sends the player back to the task's continue point after
+            # the start (templea-start ended in nsta-cave): stopped too.
+            v.command("call kill-by-type resetter *active-pool*")
         r = v.command(f"start {place}")
         if r is None and not v.running():
             return False, "no answer to start (runtime stopped)"
