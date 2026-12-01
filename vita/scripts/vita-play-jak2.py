@@ -149,11 +149,15 @@ def run(args) -> bool:
             log,
         )[:5]:
             p.failures.append(bad)
+        # Invalid accesses while the game runs. Session.stop() ends Vita3K with SIGTERM, and Vita3K
+        # unmaps the game's memory while its threads (the EE worker's sleep loop) still run: reads
+        # after "Shutting down game" are that teardown, not the game, and are only reported.
         emu = out / run_dir / "vita3k.log"
-        bad = len(re.findall(r"Invalid (?:read|write) at", emu.read_text(errors="replace"))) if (
-            emu.exists()
-        ) else 0
-        print(f"{run_dir}: invalid accesses in Vita3K's log: {bad}")
+        text = emu.read_text(errors="replace") if emu.exists() else ""
+        running, _, teardown = text.partition("[run]: Shutting down game")
+        bad = len(re.findall(r"Invalid (?:read|write) at", running))
+        late = len(re.findall(r"Invalid (?:read|write) at", teardown))
+        print(f"{run_dir}: invalid accesses in Vita3K's log: {bad} (after shutdown began: {late})")
         if bad:
             p.failures.append(f"{bad} invalid accesses in {run_dir}")
     # sound: each phase must be audible
