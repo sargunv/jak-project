@@ -14,6 +14,8 @@ A level fails when the Vita didn't draw the frame, logged an OpenGL error, or wh
 desktop frame to compare. When the game itself had blacked out the screen in the Vita's frame (its
 capture's display alpha is 0, as during a continue's fade; vita-frame.py's "blackout"), the place
 is drawn again BLACKOUT_LATER frames on. --sheet-only rebuilds the sheet from the last runs.
+
+--game jak2 walks one place per level of goal2c-mixed.py's Jak 2 suite, into out/vita/walk-jak2/.
 """
 
 import argparse

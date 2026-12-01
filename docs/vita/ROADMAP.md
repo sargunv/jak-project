@@ -122,41 +122,47 @@ come after Jak 1; Jak 2's work has started (its own section below).
   levels' shrub trees go to the GPU in 4 MB pieces, so strip and atoll load
   whole; the sweep of every suite place with the display is in the measurements.
   `vita:suite --game jak2` starts play at the 53 suite places in one Vita3K run:
-  53 of 53 without the display, with narrowing and typed calls (VPK 16.6 MB).
-  With it, newlib's heap runs out after a dozen level loads (50 or 51 of 53
-  pass; see Next).
+  53 of 53 without the display, with narrowing and typed calls (VPK 16.6 MB),
+  and 53 of 53 with it, in one session (the level heap, the renderer's per-level
+  draws in it, and 30 MB less baseline). `vita:play --game jak2` plays a new
+  game from the title through the intro's four scenes into the prison, walks and
+  jumps there with sound, saves, and loads the save after a restart.
+  `vita:walk --game jak2` puts a frame of every level next to the desktop's
+  (measurements, "Every Jak 2 level").
 
 ## Next
 
 Jak 2:
 
-1. Memory over a long run of Jak 2 with the display.
-   `vita:suite --game jak2 --display` (every place in one Vita3K run) loses the
-   runtime 2 or 3 times in 53 places: newlib's heap is at 150 to 180 MB of its
-   216 while a level loads next to two others, and a 2 to 4 MB vector fails (the
-   shrub index list, `index_lowering::to_triangles`, `vitagl_compat`'s CPU copy
-   of an index buffer). The big blocks are gone (trees are unpacked 1 MB at a
-   time); what's left is the baseline: 96 MB of the heap is used once the
-   renderer is created, before any level. Find what holds it
-   (`OG_VITA_BIG_ALLOCS`), and whether the heap and vitaGL's 72 MB pool can be
-   rebalanced. Tie and tfrag trees now go to the GPU in 4 MB pieces too (Jak 1's
-   session 8; untried on Jak 2, whose atoll tie LOD 0 is 34 MB); a piece vitaGL
-   has no memory for is skipped ("no memory in one piece"). Then Jak 2's other
-   renderers (hfrag's 32-bit vertex index), and `vita-replay`-style captures of
-   each.
-2. `demo-start` (left out of the desktop suite): the jump leaves ctywide's
+1. Jak 2's memory margin. `vita:suite --game jak2 --display` now passes every
+   place in one session, but newlib's arena reached 153 MB of its 156 there (145
+   of 156 with the profiler's 9.5 MB back), and the level heap's peak was 49
+   of 60. A soak (the suite's places three times over, as Jak 1's) would show
+   whether that holds; the renderers' CPU buffers sized for the desktop
+   (DirectRenderer 5 MB, Merc2 5 MB, Generic2 4.7 MB, merc vertices 4 MB) and
+   the IOP's 11 coroutine stacks (5.6 MB) are what's left of the 78 MB baseline.
+   Then Jak 2's other renderers (hfrag's 32-bit vertex index).
+2. Glows through walls: the most visible difference in `vita:walk --game jak2`
+   (measurements). The glow renderer's probes test the scene's depth through a
+   depth texture, which the Vita doesn't have, so every glow shows. The PS2's
+   way would do: draw the probes into the render target's alpha with its own
+   depth test, then read that alpha in the downsample pass (a mid-frame switch
+   of framebuffer that has lost what the frame had drawn in Vita3K before, so
+   check the sky). Also `oracle-start`'s green eco disc, black on the Vita.
+3. `demo-start` (left out of the desktop suite): the jump leaves ctywide's
    `traffic-manager` running after its level is gone, in freed memory. A jump
    that kills it, or a demo-start reached the game's own way. A jump from the
    title while its intro scene plays fails the same way and more: the scene's
    cleanup calls the dead title level's code and the game goes back to the title
    (`game-start` failed twice in `vita:suite --game jak2`). The suite now stops
-   the scene first (`kill-by-type scene-player`) and waits out level loads;
-   `start` itself could do both.
-3. `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
-   no-FMA build needs Jak 2's deterministic fixes) and a `vita:play` from New
-   Game into Haven City; mechanics and progress (`GOAL2C_PROGRESS` is Jak 1's:
-   Jak 2's tasks are `game-task-node`s).
-4. Jak 2's data bundle is 5 GB (4.3 GB of it streams and music); a Vita's memory
+   the scene first (`kill-by-type scene-player`) and waits out level loads, and
+   so does the deterministic jump (`GOAL2C_JUMP`, desktop and Vita); `start`
+   itself could do both.
+4. `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
+   no-FMA build needs Jak 2's deterministic fixes); the play from the prison on
+   (the fortress escape into Haven City) by the command channel; mechanics and
+   progress (`GOAL2C_PROGRESS` is Jak 1's: Jak 2's tasks are `game-task-node`s).
+5. Jak 2's data bundle is 5 GB (4.3 GB of it streams and music); a Vita's memory
    card holds it, but copying it takes time.
 
 Jak 1:
@@ -814,9 +820,12 @@ Phase 0 spikes:
         unexplained).
   - [x] A Jak 2 `vita:suite` (`--game jak2`): 53 of 53 places in one Vita3K run
         without the display.
-  - [ ] Jak 2 with the display over many levels in one run (50 of 53 in one run;
-        the heap runs out).
-  - [ ] Jak 2 from New Game, with saves.
+  - [x] Jak 2 with the display over many levels in one run (53 of 53 suite
+        places in one Vita3K session).
+  - [x] Jak 2 from New Game, with saves (`vita:play --game jak2`: the intro to
+        the prison, a save and its load after a restart).
+  - [x] A frame of every Jak 2 level next to the desktop's
+        (`vita:walk --game     jak2`).
 
 ## Measurements
 
@@ -1542,6 +1551,115 @@ build 4477.
 | Haven City boot on the final Jak 2 VPK               | OK: -43.0 dBFS, 10.2 m walked (machine loaded: two other Vita3K runs), 0 GL errors                                                                 |
 | Jak 1 on the final VPK (the loader changes run too)  | `vita:play` OK, 0 GL errors, every phase audible; `vita:suite` 74 of 74, 987 s                                                                     |
 | Desktop suites on the final tree (133aadeaf)         | Jak 2 57 of 57 (251135 frames, 621 s); Jak 1 35 of 35 (162023 frames, 378 s)                                                                       |
+
+### Jak 2 over every level, from New Game, and every level drawn (Vita3K)
+
+On `vita/jak2`, Vita3K build 4477, the Mac mini loaded by other agents' runs
+(load average about 20, three or four Vita3K instances at once).
+
+| Check                                                             | Result                                                                                                                                                                       |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| newlib's heap at 5 s, before the EE starts                        | 98 MB before; 78 MB with the compact tries (20 MB of font bank nodes); 69 MB with the profiler's ring at 256 events (9.5 MB)                                                 |
+| `vita:suite --game jak2 --display`, level heap 80                 | 50 of 53, 3 sessions: newlib (136 MB) ran out of a 2 MB piece at 111 MB used                                                                                                 |
+| The same, level heap 48 (newlib 168)                              | 52 of 53, 2 sessions: `Shrub::set_up_vita_chunks` (render thread) found no 2 MB piece at `dig3-start`                                                                        |
+| The same, level heap 60 + the renderer's draws                    | 53 of 53 in one session, 775 s: newlib used at most 116 MB, arena at most 153 of 156, level heap peak 49 of 60, 0 OpenGL errors                                              |
+| The same with the profiler's 9.5 MB back (final)                  | 53 of 53 in one session, 792 s: newlib used at most 111 MB, arena at most 145 of 156, largest free block at a load at least 10 MB, level heap peak 49 of 60, 0 OpenGL errors |
+| `vita:play --game jak2` (final)                                   | OK: prison 375 s after boot, saved at 393 s, restored into the prison 72 s after the second boot, 0 OpenGL errors, 0 invalid accesses                                        |
+| `desktop:goal2c-suite --game jak2` (jump kills the title's scene) | 57 of 57, 251328 frames, 686 s; again with the music fade change: 57 of 57, 251418 frames, 534 s                                                                             |
+| Jak 1 on the same tree                                            | `vita:suite` 74 of 74 in 992 s; `vita:play --give-cells` OK (Sandover in 525 s, save restored in 53 s, 0 OpenGL errors, every phase audible)                                 |
+| goalc-test (CI's filter)                                          | 1749 of 1749                                                                                                                                                                 |
+
+`vita:play --game jak2` (`vita-play-jak2.py`): the title's menu, New Game, the
+first file (the game writes the save there), the intro's four scenes (Samos'
+hut, the rift, Haven City's square, the prison; levels village1, introcst,
+ctyindb, introcst, prison) in about 5 minutes, the save icon's notice closed,
+then in the prison the left stick (6.1 m walked) and x (a 3.5 m jump), a save
+through `auto-save-user`, and on a second boot Load Game and the first file (its
+thumbnail shows) back into the prison. Phases' sound: title -31 dBFS, menu -43,
+intro -31, prison -46. 0 OpenGL errors in both boots. Of four runs, the first
+two lost a menu press (the script now waits for the menu to take input) and one
+had 5 invalid reads in Vita3K: the command channel's own `get` of a `ppointer`
+(fixed).
+
+`vita:walk --game jak2`: frame 1600 at each level's first suite place (the jump
+600 frames after Jak appears, deterministic on both sides), 52 places, all
+drawn, 0 OpenGL errors, 0 draws Vita3K skipped (5 places hung in deterministic
+mode after "Unload music" until the music fade fix and were drawn again).
+"Renderers alone" compares the Vita's frame with its own capture drawn by
+`render-replay` on the desktop (the renderer's number: median 32.5 dB, 21.7 to
+43.7); "Game's frame" compares that capture's drawing with the desktop game's
+frame (whether the Vita's game code built the same frame: the city's levels,
+with their traffic and crowds, don't). The sheet, desktop left and Vita right,
+is `out/vita/walk-jak2/sheet.png`.
+
+| Place            | Mean |     PSNR |  > 32 | Renderers alone | Game's frame | Vita3K |
+| ---------------- | ---: | -------: | ----: | --------------: | -----------: | -----: |
+| `prison-start`   |  5.9 | 24.93 dB |  8.8% |        25.99 dB |     33.75 dB |   73 s |
+| `vinroom-start`  | 13.3 | 20.31 dB | 22.7% |        21.87 dB |      27.7 dB |   47 s |
+| `sewer-start`    | 21.5 | 18.09 dB | 29.2% |        22.72 dB |     19.86 dB |   73 s |
+| `sewesc-start`   |  4.8 | 25.44 dB |  4.8% |        25.99 dB |      35.3 dB |   70 s |
+| `tomb-start`     |  4.5 | 26.94 dB |  3.7% |        34.93 dB |     27.61 dB |   66 s |
+| `tombd-start`    |  1.9 | 33.28 dB |  1.8% |        33.62 dB |     43.99 dB |   60 s |
+| `tombboss-start` |  1.2 | 36.44 dB |  0.3% |        40.01 dB |     38.67 dB |   64 s |
+| `under-start`    |  7.6 | 26.83 dB |  4.8% |         34.6 dB |     27.62 dB |   60 s |
+| `palcab-start`   |  4.2 | 21.97 dB |  3.2% |         37.1 dB |      22.0 dB |   76 s |
+| `palent-start`   |  2.3 | 33.74 dB |  0.4% |        38.56 dB |     35.06 dB |   87 s |
+| `forexita-start` |  1.1 | 38.14 dB |  0.2% |        42.46 dB |      39.9 dB |   91 s |
+| `forresca-start` |  2.1 | 32.22 dB |  1.8% |        32.85 dB |     40.75 dB |   70 s |
+| `fordumpa-start` |  1.7 | 34.01 dB |  0.8% |        37.25 dB |     36.29 dB |   61 s |
+| `fordumpc-start` |  8.1 | 25.37 dB |  6.9% |        29.75 dB |     28.17 dB |   62 s |
+| `strip-start`    |  2.0 | 30.78 dB |  1.9% |        37.11 dB |      31.8 dB |   86 s |
+| `ruins-start`    |  1.7 | 32.96 dB |  1.5% |        33.47 dB |     42.26 dB |  132 s |
+| `atoll-start`    |  4.9 | 29.95 dB |  0.8% |        30.51 dB |     38.87 dB |  154 s |
+| `mountain-start` |  5.1 |  27.2 dB |  3.9% |        31.21 dB |     28.92 dB |   86 s |
+| `forest-start`   |  3.1 | 32.07 dB |  1.2% |         34.3 dB |     35.32 dB |  140 s |
+| `mincan-start`   |  1.0 | 38.17 dB |  0.3% |        43.65 dB |     39.35 dB |   60 s |
+| `ctygena-start`  |  9.6 | 19.04 dB | 10.9% |        24.67 dB |     20.36 dB |   58 s |
+| `ctygenb-start`  | 10.1 | 19.69 dB | 14.0% |        24.03 dB |     21.31 dB |   56 s |
+| `ctygenc-start`  |  7.7 |  19.8 dB |  6.6% |        21.74 dB |     23.77 dB |   58 s |
+| `ctysluma-start` |  9.1 | 19.96 dB | 10.1% |        30.58 dB |     20.35 dB |   55 s |
+| `ctyslumb-start` |  8.8 | 19.51 dB |  9.8% |        32.52 dB |     19.71 dB |   56 s |
+| `ctyslumc-start` |  5.6 | 22.48 dB |  5.3% |        33.67 dB |     22.79 dB |   54 s |
+| `ctyport-start`  |  6.4 | 22.01 dB |  6.8% |        33.97 dB |     22.25 dB |  122 s |
+| `ctyfarma-start` |  3.4 | 29.44 dB |  3.5% |        39.04 dB |     29.86 dB |   81 s |
+| `ctyfarmb-start` |  6.4 | 21.79 dB |  5.1% |        29.66 dB |     22.56 dB |   97 s |
+| `ctyinda-start`  |  4.0 | 25.08 dB |  5.9% |        39.95 dB |     25.22 dB |   67 s |
+| `ctyindb-start`  |  3.8 | 22.24 dB |  3.7% |        43.68 dB |      22.3 dB |   72 s |
+| `consite-start`  |  4.3 | 29.23 dB |  2.0% |        37.35 dB |     29.08 dB |   71 s |
+| `stadium-start`  |  3.7 | 24.67 dB |  4.8% |        29.84 dB |     26.26 dB |  100 s |
+| `stadiumb-start` |  2.8 | 28.72 dB |  1.8% |        29.99 dB |     34.56 dB |  110 s |
+| `stadiumc-start` |  6.2 | 25.21 dB |  6.0% |        25.78 dB |     35.01 dB |   95 s |
+| `stadiumd-start` |  1.9 | 34.19 dB |  0.8% |         36.8 dB |      37.1 dB |   77 s |
+| `skatea-start`   |  3.9 | 28.67 dB |  2.3% |        34.44 dB |     29.51 dB |   62 s |
+| `onintent-start` |  3.6 | 24.76 dB |  3.5% |        29.25 dB |     26.71 dB |   78 s |
+| `kiosk-start`    |  6.8 | 22.62 dB |  7.0% |        25.33 dB |     26.34 dB |   64 s |
+| `oracle-start`   |  6.2 | 22.47 dB |  8.0% |        23.24 dB |     27.32 dB |   44 s |
+| `hideout-start`  |  3.2 | 27.53 dB |  3.1% |        28.69 dB |     33.94 dB |   47 s |
+| `hiphog-start`   |  3.2 |  26.5 dB |  2.7% |         29.1 dB |     29.92 dB |   53 s |
+| `gungame-start`  |  1.3 |  35.0 dB |  0.4% |        39.38 dB |     36.46 dB |   49 s |
+| `dig1-start`     | 24.5 | 17.17 dB | 39.8% |        32.12 dB |     17.39 dB |   74 s |
+| `dig3-start`     |  2.8 | 29.18 dB |  1.5% |        29.57 dB |     39.86 dB |   58 s |
+| `caspad-start`   |  4.8 | 22.34 dB |  9.0% |        22.82 dB |     39.25 dB |   75 s |
+| `castle-start`   |  1.4 | 36.32 dB |  0.3% |        40.06 dB |     38.35 dB |   61 s |
+| `casboss-start`  |  4.3 |  25.1 dB |  4.6% |        25.41 dB |     36.45 dB |   76 s |
+| `village1-start` |  4.4 | 29.49 dB |  2.7% |        30.57 dB |     35.85 dB |   99 s |
+| `nest-start`     |  1.1 | 39.96 dB |  0.1% |        42.54 dB |     43.37 dB |   75 s |
+| `nestb-start`    |  7.5 | 27.04 dB |  3.0% |        41.64 dB |     27.14 dB |   68 s |
+| `title-start`    | 93.7 |  6.75 dB | 90.1% |        26.35 dB |      6.66 dB |   62 s |
+
+What the low ones show (desktop, the Vita's capture on the desktop, the Vita):
+
+- Glows (sprite glow: lamps, the eco vents, the guards' red lights) all show on
+  the Vita, through walls and in front of Jak, because their occlusion probes
+  need the scene's depth as a texture and the Vita has none (README, Jak 2).
+  This is most of the difference at `vinroom`, `caspad`, `kiosk`, `casboss`, the
+  city's levels at night (`ctygen*`: rows of street lamps) and `prison`.
+- `oracle-start`: a green eco disc on the left is black on the Vita (its
+  animated texture; not found yet).
+- `title-start`: the desktop game draws the title's demo screen as a
+  checkerboard at frame 1600, the Vita its intro scene (the game's frames
+  differ; the renderers alone are 26.4 dB).
+- `sewer-start`: the same glows, and the game's frame differs (an enemy's pose).
 
 ### M3 integration (vita/polish and vita/narrow merged)
 
