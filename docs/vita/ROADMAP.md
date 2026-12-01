@@ -33,16 +33,20 @@ come after Jak 1; Jak 2's work has started (its own section below).
   builds both routes into one VPK, links clang's objects with VitaSDK, and runs
   in Vita3K with both agreeing. LLVM's code is 43% smaller over math.gc,
   vector.gc and res.gc. Speed on a Vita is still to measure.
-- Phase 2 is in goal2c's LLVM IR, and `vita:runtime` builds with it: GOAL
-  registers in 32 bits where that's exact (848k of 916k), and a typed calling
-  convention that passes pointer-like and float arguments and pointer-like
-  returns in 32 bits (6465 functions with a typed entry, 39k of 78k call sites).
-  The runtime's ARMv7 code is 9.1% smaller, 28 per-frame functions have 17%
-  fewer instructions and 32% fewer stack accesses, and the Vita still matches
-  the desktop frame for frame (`vita:replay-check` at three places, 4203 frames
-  each) and reaches all 74 continue points (`vita:suite`). The runtime logs
-  per-frame CPU time (`[perf]` lines). Speed on a Vita is still to measure: two
-  VPKs and the steps are ready.
+- Phase 2 is in goal2c's LLVM IR, and `vita:runtime` builds both games with it:
+  GOAL registers in 32 bits where that's exact (Jak 1: 834k of 916k), and a
+  typed calling convention that passes pointer-like and float arguments and
+  pointer-like returns in 32 bits (6465 Jak 1 functions with a typed entry, 39k
+  of 78k call sites; 10000 in Jak 2). The runtime's ARMv7 code is 9.1% smaller,
+  26 per-frame functions have 17% fewer instructions and 32% fewer stack
+  accesses, the Vita reaches all 74 continue points (`vita:suite`), plays from
+  boot (`vita:play`), and matches the desktop's game state frame for frame
+  (`vita:replay-check` at training-start, village1-hut and finalboss-fight, 4203
+  frames each). One difference is open: at finalboss-fight the DMA chain differs
+  in 268 of those frames, a few float ulps in one transfer, from the typed
+  convention's pointer arguments (Next 8). The runtime logs per-frame CPU time
+  (`[perf]` lines). Speed on a Vita is still to measure: two VPKs and the steps
+  are ready.
 - Jak 1 runs on the Vita runtime in Vita3K. Without a display it boots to the
   title screen in about 5 s and, through the command channel, starts play at
   each of the 74 continue points on the disc with Jak in the level
@@ -94,14 +98,14 @@ come after Jak 1; Jak 2's work has started (its own section below).
   continue point three times over (222 level loads, 49 minutes) runs in one
   Vita3K session.
 - The desktop and Android builds still compile with the Vita work merged
-  (checked on `vita/port` after the renderer and platform merges): the desktop
-  `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
-  goalc-test passes (1740 tests with CI's filter). `android:native` builds arm64
-  in full (NDK 30.0.16248370). On this Mac its x86_64 pass stops at the NDK's
-  yasm, an x86-64 binary that needs Rosetta 2; with `ninja -k 0` every C and C++
-  file of that pass compiles and the extractor links, so only the kernel's x86
-  assembly and the final `gk` link are unchecked there. Linux and Windows are
-  still unchecked.
+  (checked on `vita/port` after the M3 merges of vita/polish and vita/narrow):
+  the desktop `gk`, goalc, decompiler, extractor and render-replay build on
+  macOS arm64, and goalc-test passes (1749 tests with CI's filter).
+  `android:native` builds arm64 in full (NDK 30.0.16248370). On this Mac its
+  x86_64 pass stops at the NDK's yasm, an x86-64 binary that needs Rosetta 2;
+  with `ninja -k 0` every C and C++ file of that pass compiles and the extractor
+  links, so only the kernel's x86 assembly and the final `gk` link are unchecked
+  there. Linux and Windows are still unchecked.
 
 - Jak 2 ([README](README.md#jak-2)): goal2c translates all of it (840 objects,
   17638 functions), and on the desktop every Jak 2 function runs translated in
@@ -118,8 +122,9 @@ come after Jak 1; Jak 2's work has started (its own section below).
   levels' shrub trees go to the GPU in 4 MB pieces, so strip and atoll load
   whole; the sweep of every suite place with the display is in the measurements.
   `vita:suite --game jak2` starts play at the 53 suite places in one Vita3K run:
-  53 of 53 without the display. With it, newlib's heap runs out after a dozen
-  level loads (50 or 51 of 53 pass; see Next).
+  53 of 53 without the display, with narrowing and typed calls (VPK 16.6 MB).
+  With it, newlib's heap runs out after a dozen level loads (50 or 51 of 53
+  pass; see Next).
 
 ## Next
 
@@ -141,7 +146,12 @@ Jak 2:
    each.
 2. `demo-start` (left out of the desktop suite): the jump leaves ctywide's
    `traffic-manager` running after its level is gone, in freed memory. A jump
-   that kills it, or a demo-start reached the game's own way.
+   that kills it, or a demo-start reached the game's own way. A jump from the
+   title while its intro scene plays fails the same way and more: the scene's
+   cleanup calls the dead title level's code and the game goes back to the title
+   (`game-start` failed twice in `vita:suite --game jak2`). The suite now stops
+   the scene first (`kill-by-type scene-player`) and waits out level loads;
+   `start` itself could do both.
 3. `vita:replay-check` (`vita-replay.py --game jak2` is ready; the desktop's
    no-FMA build needs Jak 2's deterministic fixes) and a `vita:play` from New
    Game into Haven City; mechanics and progress (`GOAL2C_PROGRESS` is Jak 1's:
@@ -276,15 +286,25 @@ Jak 1:
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
-8. Phase 2 on a Vita: run `opengoal-64bit.vpk` and `opengoal-narrow-typed.vpk`
-   (both in `~/.cache/jak-vita-port/bench-narrow/`, steps in the README's
-   [On a Vita](README.md#on-a-vita)) through the same deterministic play and
-   compare their `[perf]` lines, and run the updated bench. Then, if narrowing
-   pays: narrow more by proof (loop counters: `dotimes` keeps an `int` 64-bit,
-   which needs a range analysis), and find which structure-typed registers hold
-   something other than an address (level 2 breaks replays from frame 1). Calls
-   to the C kernel's functions with a typed signature go through an adapter (an
-   extra call): typed entries for them would remove it.
+8. Phase 2 on a Vita: run `opengoal-jak1-n0t0.vpk` and
+   `opengoal-jak1-default.vpk` (both in `~/.cache/jak-vita-port/m3int/`, built
+   from the merged tree; steps in the README's [On a Vita](README.md#on-a-vita))
+   through the same deterministic play and compare their `[perf]` lines, and run
+   the updated bench. Then, if narrowing pays: narrow more by proof (loop
+   counters: `dotimes` keeps an `int` 64-bit, which needs a range analysis), and
+   find which structure-typed registers hold something other than an address
+   (level 2 breaks replays from frame 1). Calls to the C kernel's functions with
+   a typed signature go through an adapter (an extra call): typed entries for
+   them would remove it. Open: at `finalboss-fight` `vita:replay-check`'s game
+   state matches but its DMA chain differs from frame 952 in 268 of 4203 frames
+   (one transfer's floats, a few ulps). The typed convention's pointer-like
+   arguments do it: the same with narrowing off, equal with typed calls off or
+   with `GOAL2C_TYPED_CLASSES` `P` or `f` alone, different with `pP`; the narrow
+   branch's own VPK has it too, so it predates the merge. The pointer arguments
+   are most of the size gain (VPK 12.65 MB untyped, 12.58 with `P`, 12.25 with
+   `pP`), so they stay on. Next: find the function by object (mix per-object
+   `.ll` files of a `pP` and a `P` translation) and compare frame 952's DMA
+   dumps (`GOAL2C_FINGERPRINT_DUMP=952` on both sides).
 9. The renderer in the game runtime: the distort sprites (heat haze) are off on
    the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
    `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
@@ -755,7 +775,8 @@ Phase 0 spikes:
       Jak 1 runs translated and passes replays and level jumps. Done but for
       recorded play of the vehicle and boss mechanics, which needs a player.
 - [ ] Phase 2: 32-bit values by type, validated the same way. Done where exact,
-      with typed calls, in Vita3K and on the desktop; numbers on a Vita still to
+      with typed calls, in Vita3K and on the desktop, for both games; one DMA
+      difference at the final boss is open, and numbers on a Vita are still to
       take.
 - [x] Phase 3 milestone: Jak 1 boots without a display and reaches a level, in
       Vita3K (`vita:boot`). Replays and hardware still to do.
@@ -1521,6 +1542,26 @@ build 4477.
 | Haven City boot on the final Jak 2 VPK               | OK: -43.0 dBFS, 10.2 m walked (machine loaded: two other Vita3K runs), 0 GL errors                                                                 |
 | Jak 1 on the final VPK (the loader changes run too)  | `vita:play` OK, 0 GL errors, every phase audible; `vita:suite` 74 of 74, 987 s                                                                     |
 | Desktop suites on the final tree (133aadeaf)         | Jak 2 57 of 57 (251135 frames, 621 s); Jak 1 35 of 35 (162023 frames, 378 s)                                                                       |
+
+### M3 integration (vita/polish and vita/narrow merged)
+
+Method: the checks after merging both branches into `vita/port`, on this Mac
+with other jobs and up to four Vita3K runs at once (Vita3K build 4477). Vita
+builds are `vita:runtime` defaults (narrowing 1, typed calls 1) for both games.
+
+| Check                                     | Result                                                                                         |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| goalc-test (CI's filter)                  | 1749 of 1749                                                                                   |
+| `desktop:goal2c-suite` (Jak 1)            | 35 of 35, 161825 frames, 347 s                                                                 |
+| `desktop:goal2c-suite --game jak2`        | 57 of 57, 254233 frames, 486 s (56 of 57 before restoring the mixed-mode fixes polish dropped) |
+| Jak 1 VPK                                 | 12.2 MB; 834328 of 916088 registers narrowed, 6465 typed entries                               |
+| Jak 1 `vita:suite`                        | 74 of 74 in 978 s                                                                              |
+| Jak 1 `vita:play`                         | OK: course by pad, Sandover, save loaded after a restart, 0 OpenGL errors, 875 s of sound      |
+| Jak 1 `vita:replay-check`                 | training-start, village1-hut: state and DMA equal; finalboss-fight: state equal, DMA 268/4203  |
+| Jak 2 VPK                                 | 16.6 MB (17.3 before narrowing); 1517881 of 1688408 narrowed, 10000 typed entries              |
+| Jak 2 Haven City (`vita:boot ... --walk`) | OK: -42.2 dBFS, 18.77 m walked, 0 OpenGL errors                                                |
+| Jak 2 `vita:suite --game jak2`            | 52 of 53 twice (`game-start`, the title's scene; Next 2), then 53 of 53 (755 s) with the fix   |
+| Android (`android:native`)                | arm64 full; x86_64 every C and C++ file, stops at the NDK's yasm (no Rosetta)                  |
 
 ### goal2c in mixed mode (desktop, arm64)
 

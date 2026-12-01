@@ -435,11 +435,14 @@ and VitaSDK links it with the rest. `-mthumb` matters:
 
 Phase 2 of the plan, in goal2c's LLVM IR: GOAL registers in 32 bits where that
 doesn't change a result, and 32-bit arguments and returns by GOAL type. Both are
-off unless asked for in goalc's environment, and `vita:runtime` turns them on:
+off unless asked for in goalc's environment, and `vita:runtime` turns them on
+for both games:
 
 ```sh
 mise run vita:runtime                       # --narrow 1 --typed 1, the default
+mise run vita:runtime --game jak2           # the same for Jak 2
 mise run vita:runtime --narrow 0 --typed 0  # 64-bit GPRs and calls, as before
+GOAL2C_TYPED_CLASSES=Pf mise run vita:runtime  # typed calls without pointer arguments (untested)
 GOAL2C_NARROW=1 GOAL2C_TYPED_CALLS=1 build/Release/bin/goalc/goalc ...  # by hand
 ```
 
@@ -465,6 +468,11 @@ GOAL2C_NARROW=1 GOAL2C_TYPED_CALLS=1 build/Release/bin/goalc/goalc ...  # by han
   that calls the 64-bit entry. Mixed mode calls through the runtime, so only the
   Vita uses it. `OG_VITA_NO_TYPED=1` in the runtime's `env.txt` leaves the typed
   entries out, so every typed call goes through its adapter.
+  `GOAL2C_TYPED_CLASSES` (goalc's environment, default `pPf`) picks which
+  classes are 32 bits: `p` pointer-like arguments, `P` pointer-like returns, `f`
+  floats, `n` `none` returns (off: callers use what such a function leaves in
+  its return register). It's how a difference is narrowed down to one class: the
+  open DMA difference at `finalboss-fight` (ROADMAP, Next 8) is `p`'s.
 
 `mise run desktop:goal2c-suite --narrow 1` checks narrowing on the desktop (the
 desktop can't take level 2 or the typed convention: goal2c's stack addresses
@@ -1205,6 +1213,14 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   in one Vita3K run, went from 47 of 53 (7 runtime deaths) to 50 or 51 of 53 (2
   or 3): smaller vectors still fail with the heap at 150 to 180 MB of 216
   ([ROADMAP](ROADMAP.md) Next).
+- `vita:suite --game jak2` starts its first place from the title. A jump while
+  the title's intro scene (`title-disk-intro`) plays kills the title level under
+  the scene, whose cleanup then calls that level's freed code (`call to #x0`)
+  and sends the game back to the title. So the suite stops the scene first
+  (`call kill-by-type scene-player *active-pool*` on the command channel), and
+  for Jak 2 also waits until no level is loading (`level-get-with-status`): Jak
+  2 links a DGO's code before it sets `loading-level`, which `start`'s busy
+  check reads.
 
 ## Develop
 
@@ -1448,3 +1464,10 @@ GOAL2C_FLUSH_DENORMALS=1
 GOAL2C_JUMP=village1-hut
 OG_VITA_PERF=300
 ```
+
+Run it once with each build (install one VPK, run about two minutes, copy
+`log/jak1.log` off, install the other, run again) and compare the `[perf]`
+lines. Builds of the current tree, 64-bit calls and registers against narrowed
+and typed (the default), are `opengoal-jak1-n0t0.vpk` and
+`opengoal-jak1-default.vpk` in `~/.cache/jak-vita-port/m3int/`; one data bundle
+serves both.

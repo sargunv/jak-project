@@ -162,10 +162,33 @@ def wait_title(v: Vita3K, timeout: float) -> bool:
     return False
 
 
+def jak2_level_loading(v: Vita3K) -> bool:
+    """Is some level of Jak 2's *level* between its load's start and its birth?"""
+    for status in ("loading", "loading-bt", "loading-done", "login"):
+        # level-group's level-get-with-status (method 29): a level, or #f
+        r = v.command(f"method *level* 29 '{status}")
+        if r is None or not r.startswith("ok") or not r.rstrip().endswith("#f"):
+            return True
+    return False
+
+
 def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tuple[bool, str]:
     game0, emu0 = len(v.game_log()), len(v.emu_log())
     t0 = time.monotonic()
     while True:  # start answers busy while a level loads
+        if GAME == "jak2" and jak2_level_loading(v):
+            # Jak 2 links a DGO's code before it sets loading-level (start's busy check): not in
+            # the middle of a load
+            if time.monotonic() - t0 > args.timeout:
+                return False, "a level stayed loading"
+            time.sleep(1)
+            continue
+        if GAME == "jak2":
+            # The title's intro scene (title-disk-intro): a start while it plays kills the title
+            # level under it, and the scene's cleanup (load-state's restore-load-state-and-cleanup)
+            # then calls the dead level's code and sends the game back to the title. Stopped
+            # first, while its level is still there.
+            v.command("call kill-by-type scene-player *active-pool*")
         r = v.command(f"start {place}")
         if r is None and not v.running():
             return False, "no answer to start (runtime stopped)"
