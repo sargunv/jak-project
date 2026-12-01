@@ -809,6 +809,18 @@ void GlowRenderer::flush(SharedRenderState* render_state, ScopedProfilerNode& pr
   // unoccluded, as if every probe passed. OG_VITA_GLOW_PROBES=1 runs the probes anyway.
   static const bool probes = std::getenv("OG_VITA_GLOW_PROBES") != nullptr;
   if (!probes) {
+    // the sprites' own quads (what probe_and_copy_* make last): without them draw_sprites read
+    // records and vertices no frame had written (Jak 2's glows: textures at garbage addresses)
+    for (u32 sidx = 0; sidx < m_next_sprite; sidx++) {
+      add_sprite_pass_3(m_sprite_data_buffer[sidx], sidx);
+    }
+    glBindVertexArray(m_ogl.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+    glBufferData(GL_ARRAY_BUFFER, m_next_vertex * sizeof(Vertex), m_vertex_buffer.data(),
+                 GL_STREAM_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ogl.index_buffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, m_next_index * sizeof(u32), m_index_buffer.data(),
+                 GL_STREAM_DRAW);
     GLint old_viewport[4];
     glGetIntegerv(GL_VIEWPORT, old_viewport);
     auto& last = m_ogl.downsample_fbos[kDownsampleIterations - 1];
