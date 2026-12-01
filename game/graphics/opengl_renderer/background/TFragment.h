@@ -126,6 +126,12 @@ class TFragment : public BucketRenderer {
     const tfrag3::BVH* vis = nullptr;
     const u32* index_data = nullptr;
     u64 draw_mode = 0;
+#ifdef __vita__
+    // the tree's pieces (LevelData::TfragChunks): a vertex array per piece, each draw's piece
+    std::vector<GLuint> chunk_vaos;
+    std::vector<GLuint> chunk_buffers;
+    const std::vector<u16>* draw_chunk = nullptr;
+#endif
 
     void reset_stats() {
       rendered_this_frame = false;

@@ -98,38 +98,20 @@ void vita_buffer_data(GLenum target,
 }
 
 /*!
- * Where the Vita cuts a shrub tree's vertices into pieces of at most max_verts: a piece may start
- * only at a vertex no strip uses together with the one before, so every strip's vertices are in
- * one piece. Returns the first vertex of each piece and, last, the vertex count. A tree of at most
- * max_verts is one piece. (vitaGL needs each buffer in one piece of memory: strip's shrub tree is
- * 30 MB, which it doesn't find once a level's textures are in.)
+ * Where the Vita cuts a tree's n vertices into pieces of at most max_verts, given cover: cover[v] >
+ * 0 (summed from 0 to v) when some strip uses vertices v - 1 and v. A piece may start only at a
+ * vertex no strip uses together with the one before, so every strip's vertices are in one piece.
+ * Returns the first vertex of each piece and, last, n. A tree of at most max_verts is one piece.
+ * (vitaGL needs each buffer in one piece of memory: strip's shrub tree is 30 MB, and Klaww's tie
+ * tree 24 MB, which it doesn't find once a few levels have come and gone.)
  */
-std::vector<u32> shrub_chunk_starts(const tfrag3::ShrubTree& tree, u32 max_verts) {
-  const u32 n = tree.packed_vertices.total_vertex_count;  // (not unpacked: ShrubLoadStage)
+std::vector<u32> chunk_starts(u32 n, const std::vector<s32>& cover, u32 max_verts) {
   std::vector<u32> starts = {0};
   if (n <= max_verts) {
     if (n) {
       starts.push_back(n);
     }
     return starts;
-  }
-  // cover[v] > 0 (summed): some strip uses vertices v - 1 and v
-  std::vector<s32> cover(n + 2, 0);
-  for (const auto& draw : tree.static_draws) {
-    const u32* idx = tree.indices.data() + draw.first_index_index;
-    u32 i = 0;
-    while (i < draw.num_indices) {
-      u32 lo = UINT32_MAX, hi = 0;
-      for (; i < draw.num_indices && idx[i] != UINT32_MAX; i++) {
-        lo = std::min(lo, idx[i]);
-        hi = std::max(hi, idx[i]);
-      }
-      if (lo < hi) {
-        cover[lo + 1]++;
-        cover[hi + 1]--;
-      }
-      i++;  // the restart
-    }
   }
   std::vector<bool> can_start(n + 1);
   s32 sum = 0;
@@ -157,8 +139,272 @@ std::vector<u32> shrub_chunk_starts(const tfrag3::ShrubTree& tree, u32 max_verts
   return starts;
 }
 
+/*!
+ * Adds the strips of indices [idx, idx + count) (restarted with UINT32_MAX) to cover
+ * (chunk_starts).
+ */
+void cover_strips(const u32* idx, u32 count, std::vector<s32>& cover) {
+  u32 i = 0;
+  while (i < count) {
+    u32 lo = UINT32_MAX, hi = 0;
+    for (; i < count && idx[i] != UINT32_MAX; i++) {
+      lo = std::min(lo, idx[i]);
+      hi = std::max(hi, idx[i]);
+    }
+    if (lo < hi) {
+      cover[lo + 1]++;
+      cover[hi + 1]--;
+    }
+    i++;  // the restart
+  }
+}
+
+std::vector<u32> shrub_chunk_starts(const tfrag3::ShrubTree& tree, u32 max_verts) {
+  const u32 n = tree.packed_vertices.total_vertex_count;  // (not unpacked: ShrubLoadStage)
+  if (n <= max_verts) {
+    return chunk_starts(n, {}, max_verts);
+  }
+  std::vector<s32> cover(n + 2, 0);
+  for (const auto& draw : tree.static_draws) {
+    cover_strips(tree.indices.data() + draw.first_index_index, draw.num_indices, cover);
+  }
+  return chunk_starts(n, cover, max_verts);
+}
+
+/*!
+ * Calls f(piece, strip, length) for each strip of indices [idx, idx + count), restarts left out,
+ * with the piece (starts, from chunk_starts) its vertices are in.
+ */
+template <typename F>
+void for_each_strip(const u32* idx, u32 count, const std::vector<u32>& starts, F&& f) {
+  u32 i = 0;
+  while (i < count) {
+    const u32 first = i;
+    for (; i < count && idx[i] != UINT32_MAX; i++) {
+    }
+    if (i > first) {
+      const u32 piece =
+          std::upper_bound(starts.begin(), starts.end(), idx[first]) - starts.begin() - 1;
+      f(std::min<u32>(piece, starts.size() - 2), idx + first, i - first);
+    }
+    i++;  // the restart
+  }
+}
+
+/*!
+ * Splits draws [begin, end) (their indices in indices) by the piece (starts) of each strip: each
+ * draw becomes a draw per piece it uses, appended to out (its indices to out_indices, made the
+ * piece's own, and its piece to draw_chunk), with its visibility groups split the same way. Every
+ * strip must be in one piece (chunk_starts).
+ */
+void split_strip_draws(const std::vector<tfrag3::StripDraw>& draws,
+                       size_t begin,
+                       size_t end,
+                       const std::vector<u32>& indices,
+                       const std::vector<u32>& starts,
+                       std::vector<tfrag3::StripDraw>& out,
+                       std::vector<u32>& out_indices,
+                       std::vector<u16>& draw_chunk) {
+  const u32 pieces = starts.size() - 1;
+  // a draw's strips and visibility groups, per piece
+  struct Part {
+    std::vector<u32> indices;
+    std::vector<tfrag3::StripDraw::VisGroup> groups;
+    u32 group_inds = 0, group_tris = 0, tris = 0;
+  };
+  std::vector<Part> parts(pieces);
+  for (size_t d = begin; d < end; d++) {
+    const auto& draw = draws[d];
+    const u32* idx = indices.data() + draw.unpacked.idx_of_first_idx_in_full_buffer;
+    for (const auto& grp : draw.vis_groups) {
+      for_each_strip(idx, grp.num_inds, starts, [&](u32 p, const u32* strip, u32 len) {
+        auto& part = parts[p];
+        for (u32 k = 0; k < len; k++) {
+          part.indices.push_back(strip[k] - starts[p]);
+        }
+        part.indices.push_back(UINT32_MAX);
+        part.group_inds += len + 1;
+        part.group_tris += len >= 3 ? len - 2 : 0;
+      });
+      for (auto& part : parts) {
+        if (part.group_inds) {
+          auto g = grp;
+          g.num_inds = part.group_inds;
+          g.num_tris = part.group_tris;
+          part.groups.push_back(g);
+          part.tris += part.group_tris;
+          part.group_inds = part.group_tris = 0;
+        }
+      }
+      idx += grp.num_inds;
+    }
+    for (u32 p = 0; p < pieces; p++) {
+      auto& part = parts[p];
+      if (part.groups.empty()) {
+        continue;
+      }
+      auto& o = out.emplace_back();
+      o.mode = draw.mode;
+      o.tree_tex_id = draw.tree_tex_id;
+      o.unpacked.idx_of_first_idx_in_full_buffer = out_indices.size();
+      o.vis_groups = std::move(part.groups);
+      o.num_triangles = part.tris;
+      out_indices.insert(out_indices.end(), part.indices.begin(), part.indices.end());
+      draw_chunk.push_back(p);
+      part = Part();
+    }
+  }
+}
+
+/*!
+ * Cuts a tie tree (its indices unpacked) into pieces of at most max_verts vertices, as shrubs are:
+ * each draw becomes a draw per piece it uses, with its strips in that piece, their indices made the
+ * piece's own, and its visibility groups split the same way; the wind draws too. The tree's draws,
+ * indices and categories are replaced; draw_chunk and wind_chunk get each new draw's piece.
+ * Returns the pieces' first vertices (chunk_starts). Draws keep their order, so only the order of
+ * strips inside a draw changes. A tree of one piece, or of triangles, is left as it is.
+ */
+std::vector<u32> split_tie_tree(tfrag3::TieTree& tree,
+                                u32 max_verts,
+                                std::vector<u16>& draw_chunk,
+                                std::vector<u16>& wind_chunk) {
+  const u32 n = tree.packed_vertices.color_indices.size();
+  // the packed indices aren't read again (the renderer draws from unpacked.indices)
+  for (auto& draw : tree.static_draws) {
+    std::vector<tfrag3::StripDraw::VertexRun>().swap(draw.runs);
+    std::vector<u32>().swap(draw.plain_indices);
+  }
+  std::vector<u32> starts;
+  if (n > max_verts && tree.use_strips) {
+    std::vector<s32> cover(n + 2, 0);
+    for (const auto& draw : tree.static_draws) {
+      u32 count = 0;
+      for (const auto& grp : draw.vis_groups) {
+        count += grp.num_inds;
+      }
+      cover_strips(tree.unpacked.indices.data() + draw.unpacked.idx_of_first_idx_in_full_buffer,
+                   count, cover);
+    }
+    for (const auto& draw : tree.instanced_wind_draws) {
+      cover_strips(draw.vertex_index_stream.data(), draw.vertex_index_stream.size(), cover);
+    }
+    starts = chunk_starts(n, cover, max_verts);
+  } else {
+    starts = chunk_starts(n, {}, UINT32_MAX);
+  }
+  const u32 pieces = std::max<size_t>(1, starts.size() - 1);
+  if (pieces == 1) {
+    draw_chunk.assign(tree.static_draws.size(), 0);
+    wind_chunk.assign(tree.instanced_wind_draws.size(), 0);
+    return starts;
+  }
+
+  std::vector<u32> indices;
+  indices.reserve(tree.unpacked.indices.size() + tree.static_draws.size() * pieces);
+  std::vector<tfrag3::StripDraw> draws;
+  std::array<u32, tfrag3::kNumTieCategories + 1> categories;
+  draw_chunk.clear();
+  for (int c = 0; c < tfrag3::kNumTieCategories; c++) {
+    categories[c] = draws.size();
+    split_strip_draws(tree.static_draws, tree.category_draw_indices[c],
+                      tree.category_draw_indices[c + 1], tree.unpacked.indices, starts, draws,
+                      indices, draw_chunk);
+  }
+  categories[tfrag3::kNumTieCategories] = draws.size();
+  tree.static_draws = std::move(draws);
+  tree.category_draw_indices = categories;
+  tree.unpacked.indices = std::move(indices);
+
+  // wind draws: each instance group's strips split the same way
+  std::vector<tfrag3::InstancedStripDraw> wind;
+  wind_chunk.clear();
+  std::vector<tfrag3::InstancedStripDraw> wind_parts(pieces);
+  std::vector<u32> group_count(pieces);
+  for (const auto& draw : tree.instanced_wind_draws) {
+    u32 off = 0;
+    for (const auto& grp : draw.instance_groups) {
+      std::fill(group_count.begin(), group_count.end(), 0);
+      for_each_strip(draw.vertex_index_stream.data() + off, grp.num, starts,
+                     [&](u32 p, const u32* strip, u32 len) {
+                       auto& stream = wind_parts[p].vertex_index_stream;
+                       for (u32 k = 0; k < len; k++) {
+                         stream.push_back(strip[k] - starts[p]);
+                       }
+                       stream.push_back(UINT32_MAX);
+                       group_count[p] += len + 1;
+                       wind_parts[p].num_triangles += len >= 3 ? len - 2 : 0;
+                     });
+      for (u32 p = 0; p < pieces; p++) {
+        if (group_count[p]) {
+          auto g = grp;
+          g.num = group_count[p];
+          wind_parts[p].instance_groups.push_back(g);
+        }
+      }
+      off += grp.num;
+    }
+    for (u32 p = 0; p < pieces; p++) {
+      auto& part = wind_parts[p];
+      if (part.instance_groups.empty()) {
+        continue;
+      }
+      part.mode = draw.mode;
+      part.tree_tex_id = draw.tree_tex_id;
+      wind.push_back(std::move(part));
+      wind_chunk.push_back(p);
+      part = tfrag3::InstancedStripDraw();
+    }
+  }
+  tree.instanced_wind_draws = std::move(wind);
+  return starts;
+}
+
+/*!
+ * Cuts a tfrag tree (unpacked) into pieces of at most max_verts vertices, as split_tie_tree does a
+ * tie tree. draw_chunk gets each new draw's piece. Returns the pieces' first vertices.
+ */
+std::vector<u32> split_tfrag_tree(tfrag3::TfragTree& tree,
+                                  u32 max_verts,
+                                  std::vector<u16>& draw_chunk) {
+  const u32 n = tree.unpacked.vertices.size();
+  for (auto& draw : tree.draws) {  // only unpack() reads them
+    std::vector<tfrag3::StripDraw::VertexRun>().swap(draw.runs);
+    std::vector<u32>().swap(draw.plain_indices);
+  }
+  std::vector<u32> starts;
+  if (n > max_verts && tree.use_strips) {
+    std::vector<s32> cover(n + 2, 0);
+    for (const auto& draw : tree.draws) {
+      u32 count = 0;
+      for (const auto& grp : draw.vis_groups) {
+        count += grp.num_inds;
+      }
+      cover_strips(tree.unpacked.indices.data() + draw.unpacked.idx_of_first_idx_in_full_buffer,
+                   count, cover);
+    }
+    starts = chunk_starts(n, cover, max_verts);
+  } else {
+    starts = chunk_starts(n, {}, UINT32_MAX);
+  }
+  if (starts.size() <= 2) {
+    draw_chunk.assign(tree.draws.size(), 0);
+    return starts;
+  }
+  std::vector<u32> indices;
+  indices.reserve(tree.unpacked.indices.size() + tree.draws.size() * (starts.size() - 1));
+  std::vector<tfrag3::StripDraw> draws;
+  draw_chunk.clear();
+  split_strip_draws(tree.draws, 0, tree.draws.size(), tree.unpacked.indices, starts, draws, indices,
+                    draw_chunk);
+  tree.draws = std::move(draws);
+  tree.unpacked.indices = std::move(indices);
+  return starts;
+}
+
 // 4 MB of shrub vertices per piece
 constexpr u32 kShrubChunkVerts = 4 * 1024 * 1024 / sizeof(tfrag3::ShrubGpuVertex);
+// and of tie vertices
+constexpr u32 kTieChunkVerts = 4 * 1024 * 1024 / sizeof(tfrag3::PreloadedVertex);
 #endif
 
 u64 add_texture(TexturePool& pool, const tfrag3::Texture& tex, bool is_common) {
@@ -238,6 +484,45 @@ class TfragLoadStage : public LoaderStage {
       m_done = true;
       return true;
     }
+
+#ifdef __vita__
+    // The Vita: each tree in pieces of at most 4 MB (split_tfrag_tree), a piece's buffer made and
+    // filled per call. m_next_vert counts the pieces of tree m_next_tree.
+    {
+      auto& trees = data.lev_data->level->tfrag_trees;
+      while (m_next_geo < tfrag3::TFRAG_GEOS && m_next_tree >= trees[m_next_geo].size()) {
+        m_next_geo++;
+        m_next_tree = 0;
+      }
+      if (m_next_geo >= tfrag3::TFRAG_GEOS) {
+        m_done = true;
+        return true;
+      }
+      auto& in_tree = trees[m_next_geo][m_next_tree];
+      auto& chunks_out = data.lev_data->tfrag_chunks[m_next_geo];
+      if (chunks_out.size() <= m_next_tree) {
+        auto& chunks = chunks_out.emplace_back();
+        chunks.starts = split_tfrag_tree(in_tree, kTieChunkVerts, chunks.draw_chunk);
+        chunks.buffers.assign(std::max<size_t>(1, chunks.starts.size()) - 1, 0);
+        data.lev_data->tfrag_vertex_data[m_next_geo].push_back(0);
+        m_next_vert = 0;
+        return false;
+      }
+      auto& chunks = chunks_out[m_next_tree];
+      if (m_next_vert < chunks.buffers.size()) {
+        const u32 first = chunks.starts[m_next_vert], end = chunks.starts[m_next_vert + 1];
+        GLuint& buffer = chunks.buffers[m_next_vert];
+        glGenBuffers(1, &buffer);
+        vita_buffer_data(GL_ARRAY_BUFFER, buffer, (end - first) * sizeof(tfrag3::PreloadedVertex),
+                         in_tree.unpacked.vertices.data() + first, GL_STATIC_DRAW, "tfrag vertex");
+        m_next_vert++;
+        return false;
+      }
+      m_next_tree++;
+      m_next_vert = 0;
+      return false;
+    }
+#endif
 
     if (!m_opengl_created) {
       for (int geo = 0; geo < tfrag3::TFRAG_GEOS; geo++) {
@@ -514,9 +799,11 @@ class TieLoadStage : public LoaderStage {
 
 #ifdef __vita__
     // The Vita has no memory to unpack every tree at once (Loader.cpp leaves tie trees packed),
-    // nor, after a few levels have come and gone, a block of one tree's size (strip's is 19 MB):
-    // one tree per call gets its GPU buffer, which is filled a range of vertices at a time
-    // (unpacked into m_piece), and the packed vertices are dropped. Tie3 reads the indices.
+    // nor, after a few levels have come and gone, a block of one tree's size (Klaww's is 24 MB):
+    // each tree is cut into pieces of at most 4 MB (split_tie_tree), and each call gives one piece
+    // its GPU buffer, filled 1 MB of vertices at a time (unpacked into m_piece). A tree's packed
+    // vertices are dropped once its last piece is up. Tie3 reads the indices. m_next_vert counts
+    // the pieces of tree m_next_tree.
     if (!m_opengl_created) {
       auto evt = scoped_prof("tie-unpack-upload");
       auto& trees = data.lev_data->level->tie_trees;
@@ -526,28 +813,44 @@ class TieLoadStage : public LoaderStage {
       }
       if (m_next_geo < tfrag3::TIE_GEOS) {
         auto& in_tree = trees[m_next_geo][m_next_tree];
-        in_tree.unpack_indices();
-        const u32 verts = in_tree.packed_vertices.color_indices.size();
-        LevelData::TieOpenGL& tree_out = data.lev_data->tie_data[m_next_geo].emplace_back();
-        glGenBuffers(1, &tree_out.vertex_buffer);
-        vita_buffer_data(GL_ARRAY_BUFFER, tree_out.vertex_buffer,
-                         verts * sizeof(tfrag3::PreloadedVertex), nullptr, GL_STATIC_DRAW,
-                         "tie vertex");
-        if (tree_out.vertex_buffer) {    // 0: no memory for it
-          constexpr u32 kPiece = 32768;  // 1 MB of vertices
-          glBindBuffer(GL_ARRAY_BUFFER, tree_out.vertex_buffer);
-          for (u32 first = 0; first < verts; first += kPiece) {
-            const u32 end = std::min(verts, first + kPiece);
-            m_piece.resize(end - first);
-            in_tree.unpack_range(first, end, m_piece.data());
-            glBufferSubData(GL_ARRAY_BUFFER, first * sizeof(tfrag3::PreloadedVertex),
-                            (end - first) * sizeof(tfrag3::PreloadedVertex), m_piece.data());
-          }
+        auto& geo_out = data.lev_data->tie_data[m_next_geo];
+        if (geo_out.size() <= m_next_tree) {
+          in_tree.unpack_indices();
+          LevelData::TieOpenGL& tree_out = geo_out.emplace_back();
+          tree_out.chunk_starts =
+              split_tie_tree(in_tree, kTieChunkVerts, tree_out.draw_chunk, tree_out.wind_chunk);
+          tree_out.chunk_buffers.assign(std::max<size_t>(1, tree_out.chunk_starts.size()) - 1, 0);
+          // no index buffer: Tie3 draws from the index list it makes each frame (no_multidraw)
+          tree_out.vertex_buffer = 0;
+          tree_out.index_buffer = 0;
+          m_next_vert = 0;
+          return false;
         }
-        // no index buffer: Tie3 draws from the index list it makes each frame (no_multidraw)
-        tree_out.index_buffer = 0;
+        LevelData::TieOpenGL& tree_out = geo_out[m_next_tree];
+        if (m_next_vert < tree_out.chunk_buffers.size()) {
+          const u32 first = tree_out.chunk_starts[m_next_vert];
+          const u32 end = tree_out.chunk_starts[m_next_vert + 1];
+          GLuint& buffer = tree_out.chunk_buffers[m_next_vert];
+          glGenBuffers(1, &buffer);
+          vita_buffer_data(GL_ARRAY_BUFFER, buffer, (end - first) * sizeof(tfrag3::PreloadedVertex),
+                           nullptr, GL_STATIC_DRAW, "tie vertex");
+          if (buffer) {                    // 0: no memory for it
+            constexpr u32 kPiece = 32768;  // 1 MB of vertices
+            glBindBuffer(GL_ARRAY_BUFFER, buffer);
+            for (u32 v = first; v < end; v += kPiece) {
+              const u32 v_end = std::min(end, v + kPiece);
+              m_piece.resize(v_end - v);
+              in_tree.unpack_range(v, v_end, m_piece.data());
+              glBufferSubData(GL_ARRAY_BUFFER, (v - first) * sizeof(tfrag3::PreloadedVertex),
+                              (v_end - v) * sizeof(tfrag3::PreloadedVertex), m_piece.data());
+            }
+          }
+          m_next_vert++;
+          return false;
+        }
         in_tree.packed_vertices = {};
         m_next_tree++;
+        m_next_vert = 0;
         return false;
       }
       std::vector<tfrag3::PreloadedVertex>().swap(m_piece);

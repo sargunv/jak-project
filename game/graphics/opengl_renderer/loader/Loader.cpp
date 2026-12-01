@@ -667,6 +667,11 @@ void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
         m_garbage_buffers.push_back(tie_tree.wind_indices);
       }
       m_garbage_buffers.push_back(tie_tree.index_buffer);
+#ifdef __vita__
+      for (auto buffer : tie_tree.chunk_buffers) {
+        m_garbage_buffers.push_back(buffer);
+      }
+#endif
     }
   }
 
@@ -679,6 +684,13 @@ void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
   for (auto& chunks : lev->shrub_chunks) {
     for (auto buffer : chunks.buffers) {
       m_garbage_buffers.push_back(buffer);
+    }
+  }
+  for (auto& geo : lev->tfrag_chunks) {
+    for (auto& chunks : geo) {
+      for (auto buffer : chunks.buffers) {
+        m_garbage_buffers.push_back(buffer);
+      }
     }
   }
 #endif
@@ -891,6 +903,11 @@ void Loader::unload_level_data(const std::string& name, LevelData& lev, TextureP
         glDeleteBuffers(1, &tie_tree.wind_indices);
       }
       glDeleteBuffers(1, &tie_tree.index_buffer);
+#ifdef __vita__
+      for (auto& buffer : tie_tree.chunk_buffers) {
+        glDeleteBuffers(1, &buffer);
+      }
+#endif
     }
   }
   for (auto& tfrag_geo : lev.tfrag_vertex_data) {
@@ -905,6 +922,13 @@ void Loader::unload_level_data(const std::string& name, LevelData& lev, TextureP
   for (auto& chunks : lev.shrub_chunks) {
     for (auto& buffer : chunks.buffers) {
       glDeleteBuffers(1, &buffer);
+    }
+  }
+  for (auto& geo : lev.tfrag_chunks) {
+    for (auto& chunks : geo) {
+      for (auto& buffer : chunks.buffers) {
+        glDeleteBuffers(1, &buffer);
+      }
     }
   }
 #endif

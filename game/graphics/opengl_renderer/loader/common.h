@@ -17,6 +17,15 @@ struct LevelData {
     GLuint index_buffer;
     bool has_wind = false;
     GLuint wind_indices;
+#ifdef __vita__
+    // The Vita's tree in pieces (LoaderStages.cpp's split_tie_tree): piece i holds the tree's
+    // vertices chunk_starts[i] to chunk_starts[i + 1] in chunk_buffers[i] (0 when vitaGL had no
+    // memory for it), and draw_chunk[d] (wind_chunk[w]) is the piece of the tree's static draw d
+    // (wind draw w). vertex_buffer and index_buffer are 0 there.
+    std::vector<u32> chunk_starts;
+    std::vector<GLuint> chunk_buffers;
+    std::vector<u16> draw_chunk, wind_chunk;
+#endif
   };
   std::array<std::vector<TieOpenGL>, tfrag3::TIE_GEOS> tie_data;
   std::array<std::vector<GLuint>, tfrag3::TIE_GEOS> tfrag_vertex_data;
@@ -29,6 +38,13 @@ struct LevelData {
     std::vector<GLuint> buffers;
   };
   std::vector<ShrubChunks> shrub_chunks;  // shrub_vertex_data is all 0 there
+  // and tfrag trees (split_tfrag_tree): draw_chunk[d] is the piece of the tree's draw d
+  struct TfragChunks {
+    std::vector<u32> starts;
+    std::vector<GLuint> buffers;
+    std::vector<u16> draw_chunk;
+  };
+  std::array<std::vector<TfragChunks>, tfrag3::TFRAG_GEOS> tfrag_chunks;  // tfrag_vertex_data: 0
 #endif
   GLuint collide_vertices;
 

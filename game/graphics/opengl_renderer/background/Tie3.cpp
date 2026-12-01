@@ -53,6 +53,78 @@ void Tie3::init_shaders(ShaderLibrary& shaders) {
       glGetUniformLocation(shaders[ShaderId::ETIE_BASE].id(), "cam_no_persp");
 }
 
+namespace {
+//! The vertex attributes of a tie tree's vertex array, from the bound GL_ARRAY_BUFFER.
+void set_up_tie_attribs() {
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glEnableVertexAttribArray(2);
+  glEnableVertexAttribArray(3);
+  glEnableVertexAttribArray(4);
+
+  glVertexAttribPointer(0,                                           // location 0 in the shader
+                        3,                                           // 3 values per vert
+                        GL_FLOAT,                                    // floats
+                        GL_FALSE,                                    // normalized
+                        sizeof(tfrag3::PreloadedVertex),             // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, x)  // offset (0)
+  );
+
+  glVertexAttribPointer(1,                                           // location 1 in the shader
+                        3,                                           // 3 values per vert
+                        GL_FLOAT,                                    // floats
+                        GL_FALSE,                                    // normalized
+                        sizeof(tfrag3::PreloadedVertex),             // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, s)  // offset (0)
+  );
+
+  glVertexAttribIPointer(2,                                // location 2 in the shader
+                         2,                                // 1 values per vert
+                         GL_UNSIGNED_SHORT,                // u16
+                         sizeof(tfrag3::PreloadedVertex),  // stride
+                         (void*)offsetof(tfrag3::PreloadedVertex, color_index)  // offset (0)
+  );
+
+  glVertexAttribPointer(3,                                             // location 1 in the shader
+                        4,                                             // 3 values per vert
+                        GL_INT_2_10_10_10_REV,                         // floats
+                        GL_TRUE,                                       // normalized
+                        sizeof(tfrag3::PreloadedVertex),               // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, nor)  // offset (0)
+  );
+
+  glVertexAttribPointer(4,                                           // location 1 in the shader
+                        4,                                           // 3 values per vert
+                        GL_UNSIGNED_BYTE,                            // floats
+                        GL_TRUE,                                     // normalized
+                        sizeof(tfrag3::PreloadedVertex),             // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, r)  // offset (0)
+  );
+}
+#ifdef __vita__
+/*!
+ * Binds piece c's vertex array (unless bound is c already), with index_buffer, which the vertex
+ * array would replace. False when the piece has no buffer (vitaGL had no memory for it): its draws
+ * are left out.
+ */
+bool bind_tie_chunk(const std::vector<GLuint>& vaos,
+                    const std::vector<GLuint>& buffers,
+                    u32 c,
+                    int& bound,
+                    GLuint index_buffer) {
+  if (!buffers[c]) {
+    return false;
+  }
+  if ((int)c != bound) {
+    glBindVertexArray(vaos[c]);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer);
+    bound = c;
+  }
+  return true;
+}
+#endif
+}  // namespace
+
 /*!
  * Load a TIE tree from FR3 data.
  * This often causes stutters, so as much as possible, we move stuff to the loader,
@@ -120,50 +192,27 @@ void Tie3::load_from_fr3_data(const LevelData* loader_data) {
 
       // set up vertex attributes
       glBindBuffer(GL_ARRAY_BUFFER, lod_tree[l_tree].vertex_buffer);
-      glEnableVertexAttribArray(0);
-      glEnableVertexAttribArray(1);
-      glEnableVertexAttribArray(2);
-      glEnableVertexAttribArray(3);
-      glEnableVertexAttribArray(4);
-
-      glVertexAttribPointer(0,                                           // location 0 in the shader
-                            3,                                           // 3 values per vert
-                            GL_FLOAT,                                    // floats
-                            GL_FALSE,                                    // normalized
-                            sizeof(tfrag3::PreloadedVertex),             // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, x)  // offset (0)
-      );
-
-      glVertexAttribPointer(1,                                           // location 1 in the shader
-                            3,                                           // 3 values per vert
-                            GL_FLOAT,                                    // floats
-                            GL_FALSE,                                    // normalized
-                            sizeof(tfrag3::PreloadedVertex),             // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, s)  // offset (0)
-      );
-
-      glVertexAttribIPointer(2,                                // location 2 in the shader
-                             2,                                // 1 values per vert
-                             GL_UNSIGNED_SHORT,                // u16
-                             sizeof(tfrag3::PreloadedVertex),  // stride
-                             (void*)offsetof(tfrag3::PreloadedVertex, color_index)  // offset (0)
-      );
-
-      glVertexAttribPointer(3,                                // location 1 in the shader
-                            4,                                // 3 values per vert
-                            GL_INT_2_10_10_10_REV,            // floats
-                            GL_TRUE,                          // normalized
-                            sizeof(tfrag3::PreloadedVertex),  // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, nor)  // offset (0)
-      );
-
-      glVertexAttribPointer(4,                                           // location 1 in the shader
-                            4,                                           // 3 values per vert
-                            GL_UNSIGNED_BYTE,                            // floats
-                            GL_TRUE,                                     // normalized
-                            sizeof(tfrag3::PreloadedVertex),             // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, r)  // offset (0)
-      );
+      set_up_tie_attribs();
+#ifdef __vita__
+      // a vertex array per piece of the tree (LoaderStages.cpp's split_tie_tree)
+      {
+        const auto& tie_gl = loader_data->tie_data[l_geo][l_tree];
+        auto& out = lod_tree[l_tree];
+        out.chunk_buffers = tie_gl.chunk_buffers;
+        out.draw_chunk = &tie_gl.draw_chunk;
+        out.wind_chunk = &tie_gl.wind_chunk;
+        out.chunk_vaos.assign(out.chunk_buffers.size(), 0);
+        for (size_t c = 0; c < out.chunk_buffers.size(); c++) {
+          glGenVertexArrays(1, &out.chunk_vaos[c]);
+          glBindVertexArray(out.chunk_vaos[c]);
+          glBindBuffer(GL_ARRAY_BUFFER, out.chunk_buffers[c]);
+          if (out.chunk_buffers[c]) {
+            set_up_tie_attribs();
+          }
+        }
+        glBindVertexArray(out.vao);
+      }
+#endif
 
       // allocate dynamic index buffer for the fallback "not multidraw" mode.
       glGenBuffers(1, &lod_tree[l_tree].single_draw_index_buffer);
@@ -271,6 +320,11 @@ void Tie3::discard_tree_cache() {
       // glDeleteBuffers(1, &tree.index_buffer);
       glDeleteBuffers(1, &tree.single_draw_index_buffer);
       glDeleteVertexArrays(1, &tree.vao);
+#ifdef __vita__
+      for (auto& vao : tree.chunk_vaos) {
+        glDeleteVertexArrays(1, &vao);
+      }
+#endif
     }
 
     m_trees[geo].clear();
@@ -432,8 +486,9 @@ void Tie3::setup_tree(int idx,
     return;
   }
 #ifdef __vita__
-  if (!tree.vertex_buffer) {
-    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in
+             // load_from_fr3_data)
   }
 #endif
 
@@ -550,8 +605,9 @@ void Tie3::draw_matching_draws_for_tree(int idx,
     return;
   }
 #ifdef __vita__
-  if (!tree.vertex_buffer) {
-    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in
+             // load_from_fr3_data)
   }
 #endif
   bool use_envmap = tfrag3::is_envmap_first_draw_category(category);
@@ -578,6 +634,9 @@ void Tie3::draw_matching_draws_for_tree(int idx,
   glPrimitiveRestartIndex(UINT32_MAX);
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
   for (size_t draw_idx = tree.category_draw_indices[(int)category];
        draw_idx < tree.category_draw_indices[(int)category + 1]; draw_idx++) {
     const auto& draw = tree.draws->operator[](draw_idx);
@@ -593,6 +652,12 @@ void Tie3::draw_matching_draws_for_tree(int idx,
         continue;
       }
     }
+#ifdef __vita__
+    if (!bind_tie_chunk(tree.chunk_vaos, tree.chunk_buffers, (*tree.draw_chunk)[draw_idx],
+                        bound_chunk, tree.single_draw_index_buffer)) {
+      continue;
+    }
+#endif
 
     if (draw.tree_tex_id != last_texture) {
       if (draw.tree_tex_id >= 0) {
@@ -674,6 +739,9 @@ void Tie3::envmap_second_pass_draw(const Tree& tree,
   set_uniform(m_etie_uniforms.envmap_tod_tint, m_common_data.envmap_color);
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
   for (size_t draw_idx = tree.category_draw_indices[(int)category];
        draw_idx < tree.category_draw_indices[(int)category + 1]; draw_idx++) {
     const auto& draw = tree.draws->operator[](draw_idx);
@@ -689,6 +757,12 @@ void Tie3::envmap_second_pass_draw(const Tree& tree,
         continue;
       }
     }
+#ifdef __vita__
+    if (!bind_tie_chunk(tree.chunk_vaos, tree.chunk_buffers, (*tree.draw_chunk)[draw_idx],
+                        bound_chunk, tree.single_draw_index_buffer)) {
+      continue;
+    }
+#endif
 
     if (draw.tree_tex_id != last_texture) {
       if (draw.tree_tex_id >= 0) {
@@ -904,8 +978,9 @@ void Tie3::render_tree_wind(int idx,
     return;
   }
 #ifdef __vita__
-  if (!tree.vertex_buffer) {
-    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in
+             // load_from_fr3_data)
   }
 #endif
 
@@ -966,10 +1041,19 @@ void Tie3::render_tree_wind(int idx,
   glPrimitiveRestartIndex(UINT32_MAX);
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.wind_vertex_index_buffer);
 
   for (size_t draw_idx = 0; draw_idx < tree.wind_draws->size(); draw_idx++) {
     const auto& draw = tree.wind_draws->operator[](draw_idx);
+#ifdef __vita__
+    if (!bind_tie_chunk(tree.chunk_vaos, tree.chunk_buffers, (*tree.wind_chunk)[draw_idx],
+                        bound_chunk, tree.wind_vertex_index_buffer)) {
+      continue;
+    }
+#endif
 
     if (draw.tree_tex_id != last_texture) {
       if (draw.tree_tex_id >= 0) {

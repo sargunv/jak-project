@@ -331,6 +331,33 @@ void TFragment::update_load(const std::vector<tfrag3::TFragmentTreeKind>& tree_k
                                sizeof(tfrag3::PreloadedVertex),  // stride
                                (void*)offsetof(tfrag3::PreloadedVertex, color_index)  // offset (0)
         );
+#ifdef __vita__
+        // a vertex array per piece of the tree (LoaderStages.cpp's split_tfrag_tree)
+        {
+          const auto& chunks = loader_data->tfrag_chunks[geom].at(tree_idx);
+          tree_cache.chunk_buffers = chunks.buffers;
+          tree_cache.draw_chunk = &chunks.draw_chunk;
+          tree_cache.chunk_vaos.assign(chunks.buffers.size(), 0);
+          for (size_t c = 0; c < chunks.buffers.size(); c++) {
+            glGenVertexArrays(1, &tree_cache.chunk_vaos[c]);
+            glBindVertexArray(tree_cache.chunk_vaos[c]);
+            glBindBuffer(GL_ARRAY_BUFFER, chunks.buffers[c]);
+            if (!chunks.buffers[c]) {
+              continue;
+            }
+            glEnableVertexAttribArray(0);
+            glEnableVertexAttribArray(1);
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(tfrag3::PreloadedVertex),
+                                  (void*)offsetof(tfrag3::PreloadedVertex, x));
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(tfrag3::PreloadedVertex),
+                                  (void*)offsetof(tfrag3::PreloadedVertex, s));
+            glVertexAttribIPointer(2, 2, GL_UNSIGNED_SHORT, sizeof(tfrag3::PreloadedVertex),
+                                   (void*)offsetof(tfrag3::PreloadedVertex, color_index));
+          }
+          glBindVertexArray(tree_cache.vao);
+        }
+#endif
         glGenBuffers(1, &tree_cache.single_draw_index_buffer);
         glGenBuffers(1, &tree_cache.index_buffer);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree_cache.index_buffer);
@@ -413,9 +440,10 @@ void TFragment::render_tree(int geom,
   }
   auto& tree = m_cached_trees.at(geom).at(settings.tree_idx);
 #ifdef __vita__
-  if (!tree.vertex_buffer) {
-    return;  // the loader had no memory for it (vita_check_buffer in LoaderStages.cpp)
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in update_load)
   }
+  int bound_chunk = -1;
 #endif
   [[maybe_unused]] const auto* itimes = settings.camera.itimes;
 
@@ -480,6 +508,20 @@ void TFragment::render_tree(int geom,
         continue;
       }
     }
+#ifdef __vita__
+    {
+      // the draw's piece of the tree (its vertex array replaces the index buffer's binding)
+      const u32 c = (*tree.draw_chunk)[draw_idx];
+      if (!tree.chunk_buffers[c]) {
+        continue;  // vitaGL had no memory for it
+      }
+      if ((int)c != bound_chunk) {
+        glBindVertexArray(tree.chunk_vaos[c]);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.single_draw_index_buffer);
+        bound_chunk = c;
+      }
+    }
+#endif
 
     ASSERT(m_textures);
     s32 tex_idx = draw.tree_tex_id;
@@ -582,6 +624,11 @@ void TFragment::discard_tree_cache() {
         glDeleteBuffers(1, &tree.single_draw_index_buffer);
         glDeleteBuffers(1, &tree.index_buffer);
         glDeleteVertexArrays(1, &tree.vao);
+#ifdef __vita__
+        for (auto& vao : tree.chunk_vaos) {
+          glDeleteVertexArrays(1, &vao);
+        }
+#endif
       }
     }
     m_cached_trees[geom].clear();
