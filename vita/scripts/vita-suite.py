@@ -42,9 +42,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / "out/vita/suite"
 LEVEL_INFO = ROOT / "goal_src/jak1/engine/level/level-info.gc"
 # --game: the VPK's preset, the output folder, the args file, level-group's level-status method
+# (Jak 3's level-status? takes a second argument: 'ignore-borrow, the level's own status)
 GAMES = {
     "jak1": ("Release-vita", "suite", "args.txt", 25),
     "jak2": ("Release-vita-jak2", "suite-jak2", "args-jak2.txt", 28),
+    "jak3": ("Release-vita-jak3", "suite-jak3", "args-jak3.txt", 26),
 }
 GAME = "jak1"
 CONTINUE = re.compile(
@@ -66,16 +68,17 @@ TITLE = "GAMEPLAY: enter title"
 
 def places() -> list[tuple[str, str, set[str]]]:
     """(continue point, its level, the levels it loads (lev0, lev1)) in level-info.gc's order."""
-    if GAME == "jak2":
+    if GAME in ("jak2", "jak3"):
         return jak2_places()
     found = CONTINUE.findall(LEVEL_INFO.read_text())
     return [(p, lev, {l0, l1} - {""}) for p, lev, _, l0, l1 in found if lev not in NOT_ON_DISC]
 
 
 def jak2_places() -> list[tuple[str, str, set[str]]]:
-    """Jak 2's continue points: (name, level, the levels its :want list loads), the suite's places
-    first (goal2c-mixed.py's JAK2_SUITE_PLACES, the default), then the others."""
-    text = (ROOT / "goal_src/jak2/engine/level/level-info.gc").read_text()
+    """Jak 2's (or 3's) continue points: (name, level, the levels its :want list loads), the
+    suite's places first (goal2c-mixed.py's JAK2_SUITE_PLACES or JAK3_SUITE_PLACES, the default),
+    then the others."""
+    text = (ROOT / f"goal_src/{GAME}/engine/level/level-info.gc").read_text()
     found = {}
     for block in text.split("'continue-point")[1:]:
         m = re.search(r':name "([a-z0-9-]+)"\s+:level \'([a-z0-9-]+)', block)
@@ -91,7 +94,7 @@ def suite_places_jak2() -> list[str]:
     spec = importlib.util.spec_from_file_location("mixed", ROOT / "vita/scripts/goal2c-mixed.py")
     mixed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mixed)
-    return list(mixed.JAK2_SUITE_PLACES)
+    return list(mixed.JAK3_SUITE_PLACES if GAME == "jak3" else mixed.JAK2_SUITE_PLACES)
 
 
 class Vita3K:
@@ -163,10 +166,12 @@ def wait_title(v: Vita3K, timeout: float) -> bool:
 
 
 def jak2_level_loading(v: Vita3K) -> bool:
-    """Is some level of Jak 2's *level* between its load's start and its birth?"""
+    """Is some level of Jak 2's (or 3's) *level* between its load's start and its birth?"""
+    # Jak 2: method 29 is load-in-progress? (it ignores the argument); Jak 3: method 10,
+    # level-get-with-status, a level or #f
+    method = 10 if GAME == "jak3" else 29
     for status in ("loading", "loading-bt", "loading-done", "login"):
-        # level-group's level-get-with-status (method 29): a level, or #f
-        r = v.command(f"method *level* 29 '{status}")
+        r = v.command(f"method *level* {method} '{status}")
         if r is None or not r.startswith("ok") or not r.rstrip().endswith("#f"):
             return True
     return False
@@ -176,14 +181,14 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
     game0, emu0 = len(v.game_log()), len(v.emu_log())
     t0 = time.monotonic()
     while True:  # start answers busy while a level loads
-        if GAME == "jak2" and jak2_level_loading(v):
+        if GAME in ("jak2", "jak3") and jak2_level_loading(v):
             # Jak 2 links a DGO's code before it sets loading-level (start's busy check): not in
             # the middle of a load
             if time.monotonic() - t0 > args.timeout:
                 return False, "a level stayed loading"
             time.sleep(1)
             continue
-        if GAME == "jak2":
+        if GAME in ("jak2", "jak3"):
             # The title's intro scene (title-disk-intro): a start while it plays kills the title
             # level under it, and the scene's cleanup (load-state's restore-load-state-and-cleanup)
             # then calls the dead level's code and sends the game back to the title. Stopped
@@ -204,7 +209,8 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
     status, where, active_at = "-", "-", None
     while time.monotonic() - t0 < args.timeout and v.running():
         time.sleep(1)
-        r = v.command(f"method *level* {GAMES[GAME][3]} '{level}")
+        extra = " 'ignore-borrow" if GAME == "jak3" else ""
+        r = v.command(f"method *level* {GAMES[GAME][3]} '{level}{extra}")
         m = re.search(r"symbol (\S+)", r or "")
         status = m.group(1) if m else (r or "-")
         r = v.command("level")
@@ -263,7 +269,7 @@ def main() -> int:
     if not (data / f"out/{GAME}/iso/KERNEL.CGO").exists():
         sys.exit(f"error: no data bundle in {data}: run mise run vita:data first")
     todo = places()
-    if GAME == "jak2" and not args.places:
+    if GAME in ("jak2", "jak3") and not args.places:
         suite = set(suite_places_jak2())
         todo = [t for t in todo if t[0] in suite]
     if args.places:

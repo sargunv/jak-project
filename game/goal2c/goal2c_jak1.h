@@ -78,6 +78,12 @@ void scripted_pad(unsigned long long cpad_info);
 //! and IOP loads that finish in the frame they're checked.
 bool deterministic_mode();
 
+//! Jak 3's deterministic runs with GOAL2C_SCRUB_STACK (desktop arm64): a C++ function GOAL calls,
+//! or a mips2c function, wrapped so that what it left on GOAL's shared stacks is zeroed when it
+//! returns (otherwise the function itself).
+void* deterministic_c_fn(void* fn);
+unsigned long long (*deterministic_mips2c(unsigned long long (*exec)(void*)))(void*);
+
 //! GOAL2C_JUMP: called by the kernel before each dispatch.
 void before_kernel_dispatch();
 

@@ -37,6 +37,7 @@ OUT = ROOT / "out/vita/run/OGVT00010"
 GAMES = {
     "jak1": ("Release-vita", "OGVT00010", "args.txt"),
     "jak2": ("Release-vita-jak2", "OGVT00020", "args-jak2.txt"),
+    "jak3": ("Release-vita-jak3", "OGVT00030", "args-jak3.txt"),
 }
 
 

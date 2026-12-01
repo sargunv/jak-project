@@ -220,11 +220,11 @@ usage = 'flag "--c" help="goal2c C instead of its LLVM IR"'
 run = 'python3 vita/scripts/vita-goal2c.py $([[ ${usage_c:-false} == true ]] && echo --backend c)'
 
 [tasks."vita:runtime"]
-description = "Build the Vita game runtime with the game's code from goal2c's LLVM IR: out/build/Release-vita[-jak2]/game/opengoal.vpk"
+description = "Build the Vita game runtime with the game's code from goal2c's LLVM IR: out/build/Release-vita[-jak2|-jak3]/game/opengoal.vpk"
 usage = """
 flag "--no-goal2c" help="Keep the code from the last vita:goal2c"
 flag "--c" help="Build the game's code from goal2c's C instead of its LLVM IR"
-flag "--game <game>" default="jak1" help="jak1 (Release-vita, OGVT00010) or jak2 (Release-vita-jak2, OGVT00020)"
+flag "--game <game>" default="jak1" help="jak1 (Release-vita, OGVT00010), jak2 (Release-vita-jak2, OGVT00020) or jak3 (Release-vita-jak3, OGVT00030)"
 flag "--narrow <level>" default="1" help="32-bit GOAL registers: 0 off, 1 where exact, 2 also structure types (inexact: replays differ), see goalc/c_backend/LLVMNarrow.h"
 flag "--typed <on>" default="1" help="The typed calling convention: 1 on, 0 off (goalc/c_backend/LLVMBackend.h)"
 """

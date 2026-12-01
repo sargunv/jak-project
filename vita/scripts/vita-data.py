@@ -14,7 +14,7 @@ uses ($OG_VITA3K_STATE, or $VITA3K_HOME/home: .../fs/ux0/data/opengoal),
 cloned (APFS) rather than copied when it can. --dest puts it in a folder instead, to copy to a Vita
 (ux0:data/opengoal over FTP or USB).
 
-    python3 vita/scripts/vita-data.py [--game jak1|jak2] [--dest DIR] [--args "..."]
+    python3 vita/scripts/vita-data.py [--game jak1|jak2|jak3] [--dest DIR] [--args "..."]
 
 --game jak2 bundles out/jak2 instead (both games' bundles can sit in the same folder). --args
 writes the runtime's command line there (see game/vita/vita_platform.h): args.txt for Jak 1,
@@ -83,7 +83,7 @@ def main() -> int:
         "--dest", help="folder for the bundle (default: Vita3K's ux0:data/opengoal)"
     )
     ap.add_argument("--args", help="write args.txt with this runtime command line")
-    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
+    ap.add_argument("--game", choices=["jak1", "jak2", "jak3"], default="jak1")
     args = ap.parse_args()
     game = args.game
     iso = ROOT / f"out/{game}/iso"

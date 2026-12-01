@@ -45,6 +45,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -528,7 +529,8 @@ constexpr Layout kJak3Layout = {
     .process_stack_size = 0x8000,  // gkernel-h.gc (PC port)
     .dram_stack_size = 0x10000,
     .spad_stack_top = 0x20000,  // scratchpad-end: *fake-scratchpad-size* is 128 kB
-    .spad_stack_lo = 0x10000,
+    // a temporary thread's cpu-thread is at the top - PROCESS_STACK_SIZE there
+    .spad_stack_lo = 0x18200,
 };
 const Layout* L = &kJak1Layout;
 bool g_jak2 = false;  // Jak 2 or Jak 3: symbols, kernel and most engine types as Jak 2's
@@ -643,6 +645,8 @@ u32 g_entry_next = kEntryZoneStart + kEntrySlot;
 // C entry -> the goalc function it replaced (the game-state fingerprint hashes the original, so
 // a process field that holds a replaced function hashes the same in both runs)
 std::unordered_map<u32, u32> g_entry_orig;
+
+void scrub_dead_stack(u32 top, u32 sp);  // GOAL2C_SCRUB_STACK, below
 
 //! a GOAL address that can point to an object (not 0, #f or past GOAL memory)
 bool valid_goal(u32 a) {
@@ -1314,6 +1318,10 @@ u64 k_reset_and_call(u64 thread64, u64 func) {
   if (g2c_ctx_save(&g_kctx)) {
     return g_kret;
   }
+  if (g_jak3) {
+    const u32 top = goal_field<u32>(thread, 28);
+    scrub_dead_stack(top, top);
+  }
   // GOAL jumps to func with the argument registers as they are: (thread, func)
   const u64 args[2] = {thread64, func};
   start(g_ee_main_mem + goal_field<u32>(thread, 28), func, args, 2, g_fn_return_from_thread);
@@ -1568,7 +1576,96 @@ void install_native_kernel() {
 
 #endif  // GOAL2C_MIXED_SUPPORTED
 
+#if defined(__aarch64__) && !defined(__vita__)
+// ---- C++ called from GOAL code, in Jak 3's deterministic runs ----
+// C++ functions GOAL calls (the kernel's, through make_function_from_c, and mips2c's) run on the
+// GOAL stack, and leave host pointers there (return addresses, heap pointers), which differ from
+// run to run. Jak 3 code reads that stack before writing it, and ctysluma-start's traffic took
+// different vehicles in two runs of the same code. In deterministic runs with GOAL2C_SCRUB_STACK
+// these wrappers zero what the call left on the two shared stacks, below the GOAL code's sp.
+constexpr int kDetSlots = 1024;
+using CFn8 = u64 (*)(u64, u64, u64, u64, u64, u64, u64, u64);
+using MipsFn = u64 (*)(void*);
+CFn8 g_det_c_fns[kDetSlots];
+MipsFn g_det_mips_fns[kDetSlots];
+int g_det_c_used = 0, g_det_mips_used = 0;
+
+//! Zero the dead part of *dram-stack* or the fake scratchpad's stack below the caller's sp. Inline:
+//! no call may put a frame in what it zeroes.
+__attribute__((always_inline)) inline void zero_below_sp() {
+  u64 sp;
+  asm volatile("mov %0, sp" : "=r"(sp));
+  const u64 base = (u64)g_ee_main_mem;
+  if (sp <= base || sp >= base + (u64)EE_MAIN_MEM_SIZE) {
+    return;
+  }
+  const u32 goal_sp = (u32)(sp - base);
+  static u32 dram = 0, spad = 0;
+  if (!dram) {
+    dram = symbol_value("*dram-stack*");
+    spad = symbol_value("*fake-scratchpad-stack*");
+  }
+  u32 lo = 0;
+  if (dram && goal_sp > dram && goal_sp <= dram + L->dram_stack_size) {
+    lo = dram + L->dram_stack_size - L->process_stack_size + 0x200;
+  } else if (spad && goal_sp > spad && goal_sp <= spad + L->spad_stack_top) {
+    lo = spad + L->spad_stack_lo;
+  }
+  for (volatile u64* q = (volatile u64*)(base + lo); lo && (u64)q + 8 <= sp; q++) {
+    *q = 0;
+  }
+}
+
+template <int N>
+u64 det_c_fn(u64 a0, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u64 a7) {
+  u64 r = g_det_c_fns[N](a0, a1, a2, a3, a4, a5, a6, a7);
+  zero_below_sp();
+  return r;
+}
+template <int N>
+u64 det_mips_fn(void* ctx) {
+  u64 r = g_det_mips_fns[N](ctx);
+  zero_below_sp();
+  return r;
+}
+template <int... N>
+constexpr std::array<CFn8, sizeof...(N)> det_c_table(std::integer_sequence<int, N...>) {
+  return {det_c_fn<N>...};
+}
+template <int... N>
+constexpr std::array<MipsFn, sizeof...(N)> det_mips_table(std::integer_sequence<int, N...>) {
+  return {det_mips_fn<N>...};
+}
+const auto g_det_c_table = det_c_table(std::make_integer_sequence<int, kDetSlots>{});
+const auto g_det_mips_table = det_mips_table(std::make_integer_sequence<int, kDetSlots>{});
+
+bool det_wrap_on() {
+  static const bool scrub = std::getenv("GOAL2C_SCRUB_STACK") != nullptr;
+  return scrub && deterministic_mode() && g_game_version == GameVersion::Jak3;
+}
+#endif
+
 }  // namespace
+
+void* deterministic_c_fn(void* fn) {
+#if defined(__aarch64__) && !defined(__vita__)
+  if (det_wrap_on() && g_det_c_used < kDetSlots) {
+    g_det_c_fns[g_det_c_used] = (CFn8)fn;
+    return (void*)g_det_c_table[g_det_c_used++];
+  }
+#endif
+  return fn;
+}
+
+u64 (*deterministic_mips2c(u64 (*exec)(void*)))(void*) {
+#if defined(__aarch64__) && !defined(__vita__)
+  if (det_wrap_on() && g_det_mips_used < kDetSlots) {
+    g_det_mips_fns[g_det_mips_used] = exec;
+    return g_det_mips_table[g_det_mips_used++];
+  }
+#endif
+  return exec;
+}
 
 //! GOAL2C_FLUSH_DENORMALS=1 (deterministic mode): the EE thread's float math flushes denormals to
 //! zero (arm64's FPCR.FZ, ARMv7's FPSCR.FZ), as ARMv7's NEON always does and as Vita3K does for
@@ -2751,6 +2848,37 @@ extern "C" u64 g2c_suspend_save(u64 thread64, u64 sp_host, u64 pc) {
   return (u64)g_ee_main_mem + sym_value(g_sym_kernel_sp);
 }
 
+namespace goal2c_runtime {
+namespace {
+//! GOAL2C_SCRUB_STACK (deterministic mode): zero the dead part of a thread's stack below sp. Only
+//! on the two stacks processes share: *dram-stack* (from PROCESS_STACK_SIZE below its top, past a
+//! temporary thread's cpu-thread there) and the fake scratchpad's stack; a process with a stack of
+//! its own has its heap below it. Code that reads uninitialized stack ('stack-no-clear) then
+//! reads zeros, not what other processes' frames left, which differs between C and goalc frames.
+//! Seen at robocave-start: cam-los-spline-collide's C frame changed generic merc's packets later
+//! in the frame. Called on each resume, and for Jak 3 also when a thread starts (reset-and-call,
+//! with sp at the top): its temporary threads and hooks read host pointers that C++ functions
+//! left on *dram-stack*, which differ from run to run.
+void scrub_dead_stack(u32 top, u32 sp) {
+  static const bool scrub = std::getenv("GOAL2C_SCRUB_STACK") != nullptr;
+  if (!scrub || !deterministic_mode()) {
+    return;
+  }
+  u32 lo = top;
+  u32 dram = symbol_value("*dram-stack*");  // *kernel-dram-stack* is its top
+  u32 spad = symbol_value("*fake-scratchpad-stack*");
+  if (valid_goal(dram) && top == dram + L->dram_stack_size) {
+    lo = top - L->process_stack_size + 0x200;
+  } else if (spad && top == spad + L->spad_stack_top) {
+    lo = spad + L->spad_stack_lo;
+  }
+  if (lo < sp && sp <= top) {
+    memset(g_ee_main_mem + lo, 0, sp - lo);
+  }
+}
+}  // namespace
+}  // namespace goal2c_runtime
+
 extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
   using namespace goal2c_runtime;
   u32 thread = (u32)thread64;
@@ -2758,27 +2886,7 @@ extern "C" u64 g2c_resume_restore(u64 thread64, u64 kernel_sp) {
   u32 sp = goal_field<u32>(thread, 24);
   u32 top = goal_field<u32>(thread, 28);
   u64 restored = 0;
-  static const bool scrub = std::getenv("GOAL2C_SCRUB_STACK") != nullptr;
-  if (scrub && deterministic_mode()) {
-    // GOAL2C_SCRUB_STACK: zero the dead part of the stack below where this thread's frames go
-    // back. Only on the two stacks processes share: *dram-stack* (from PROCESS_STACK_SIZE below
-    // its top, past a temporary thread's cpu-thread there) and the fake scratchpad's stack half;
-    // a process with a stack of its own has its heap below it. Code that reads uninitialized
-    // stack ('stack-no-clear) then reads zeros, not what other processes' frames left, which
-    // differs between C and goalc frames. Seen at robocave-start: cam-los-spline-collide's C
-    // frame changed generic merc's packets later in the frame.
-    u32 lo = top;
-    u32 dram = symbol_value("*dram-stack*");  // *kernel-dram-stack* is its top
-    u32 spad = symbol_value("*fake-scratchpad-stack*");
-    if (valid_goal(dram) && top == dram + L->dram_stack_size) {
-      lo = top - L->process_stack_size + 0x200;
-    } else if (spad && top == spad + L->spad_stack_top) {
-      lo = spad + L->spad_stack_lo;
-    }
-    if (lo < sp && sp <= top) {
-      memset(g_ee_main_mem + lo, 0, sp - lo);
-    }
-  }
+  scrub_dead_stack(top, sp);
   if (sp < top) {
     restored = 1;
     int id = susp_lookup(thread);
