@@ -1,6 +1,8 @@
 #include "iso_queue.h"
 
 #include <atomic>
+#include <cstdlib>
+#include <string>
 
 #include "common/log/log.h"
 #include "common/util/Assert.h"
@@ -657,6 +659,51 @@ LAB_000088a4:
 }
 
 extern std::atomic<u64> g_iso_progress;  // iso.cpp
+
+// OG_ISO_TRACE=1 (env.txt on the Vita): once a second, the ISO thread logs its queue (each
+// command's type, status, active flags, priority, file, read rate and pages; a VAG command's
+// stream state) and the free pages, to see what a stalled load waits behind. Off by default.
+void TraceQueue(ISO_Hdr* selected) {
+  static const bool on = std::getenv("OG_ISO_TRACE") != nullptr;
+  static u32 last = 0;
+  u32 now = GetSystemTimeLow();
+  if (!on || now - last < 36864000) {  // IOP ticks: 36.864 MHz
+    return;
+  }
+  last = now;
+  std::string line = fmt::format("[iso] free pages {}, selected {} |",
+                                 get_page_manager()->m_CCache.m_nNumFreePages, (void*)selected);
+  for (int lev = 0; lev < 2; lev++) {
+    for (int i = 0; i < gPriStack[lev].count; i++) {
+      ISO_Hdr* c = gPriStack[lev].cmds[i];
+      if (!c) {
+        continue;
+      }
+      CBaseFile* f = c->m_pBaseFile;
+      line +=
+          fmt::format(" {} type {:x} status {} active {}{}{} pri {}", (void*)c, (u32)c->msg_type,
+                      (int)c->status, c->active_a, c->active_b, c->active_c, c->priority);
+      if (f) {
+        auto* pl = f->m_Buffer.m_pPageList;
+        line += fmt::format(" {} rate {} pages {} ({}..{}) list {}/{} length {} offset {}",
+                            f->m_FileDef ? std::string(f->m_FileDef->name.data, 12) : "?",
+                            f->m_ReadRate, f->m_nNumPages, f->m_Buffer.m_nMinNumPages,
+                            f->m_Buffer.m_nMaxNumPages, pl ? pl->m_nNumPages : -1,
+                            pl ? pl->m_nNumUnsteppedPages : -1, f->m_LengthPages, f->m_PageOffset);
+      }
+      if (c->msg_type == ISO_Hdr::MsgType::PLAY_MUSIC_STREAM ||
+          c->msg_type == ISO_Hdr::MsgType::VAG_QUEUE) {
+        auto* v = (ISO_VAGCommand*)c;
+        line +=
+            fmt::format(" [{} flags {:x} error {} dma safe {} chunks {} xfer {} data {}]", v->name,
+                        v->pack_flags(), v->error, v->safe_to_modify_dma, v->num_isobuffered_chunks,
+                        v->xfer_size, f ? (int)f->m_Buffer.m_nDataLength : -1);
+      }
+      line += ";";
+    }
+  }
+  lg::info("{}", line);
+}
 
 void ReturnMessage(ISO_Hdr* msg) {
   g_iso_progress++;

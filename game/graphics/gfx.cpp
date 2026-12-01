@@ -168,6 +168,15 @@ u32 vsync() {
     if (vsync_callback != nullptr)
       vsync_callback();
   }
+#ifdef __vita__
+  else if (vsync_callback != nullptr) {
+    // Unpaced, the IOP still gets its vblank each frame. Jak 3's overlord feeds its VAG streams
+    // from the vblank thread (CheckVagStreamsProgress): without it a music stream's first page is
+    // never taken, and the ISO queue picks that stream (priority 5, read rate not known yet)
+    // over every DGO and sound bank load, forever.
+    vsync_callback();
+  }
+#endif
   return 0;
 }
 

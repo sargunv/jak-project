@@ -1041,6 +1041,7 @@ u32 ISOThread() {
     // get the top priority message
     bool buffer_ok = false;
     auto* cmd = GetMessage();
+    TraceQueue(cmd);  // OG_ISO_TRACE
     CBaseFile* file = nullptr;
     bool known_read_rate = false;
 
