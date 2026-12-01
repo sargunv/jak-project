@@ -36,11 +36,19 @@ u64 get_current_ts() {
 
 GlobalProfiler::GlobalProfiler() {
   m_t0 = get_current_ts();
+#ifndef __vita__
   m_nodes.resize(m_max_events);
+#endif
 }
 
 void GlobalProfiler::update_event_buffer_size(size_t new_size) {
   m_max_events = new_size;
+#ifdef __vita__
+  // the buffer (10 MB) only once profiling is on: the Vita's heap is short
+  if (m_nodes.empty()) {
+    return;
+  }
+#endif
   m_nodes.resize(m_max_events);
 }
 
@@ -75,6 +83,11 @@ void GlobalProfiler::root_event() {
 }
 
 size_t GlobalProfiler::get_next_idx() {
+#ifdef __vita__
+  if (m_nodes.empty()) {
+    return 0;
+  }
+#endif
   return (m_next_idx % m_nodes.size());
 }
 
@@ -99,6 +112,11 @@ void GlobalProfiler::clear() {
 }
 
 void GlobalProfiler::set_enable(bool en) {
+#ifdef __vita__
+  if (en && m_nodes.empty()) {
+    m_nodes.resize(m_max_events);
+  }
+#endif
   m_enabled = en;
 }
 

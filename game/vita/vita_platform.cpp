@@ -14,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <malloc.h>
+#include <new>
 #include <reent.h>
 #include <string>
 #include <thread>
@@ -22,6 +23,7 @@
 
 #include "game/vita/vita_commands.h"
 #include "game/vita/vita_kernel.h"
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
@@ -132,28 +134,82 @@ void note_big(size_t size, const void* caller, const void* ptr) {
 // OG_VITA_HEAP_MAP=<heartbeats> (env.txt): every that many heartbeats, boot.log maps newlib's
 // heap: its free blocks by size, what is in use by caller, and the callers of the blocks right
 // after a free block of 64 KB or more, which keep it from joining the free memory past them. The
-// link wraps newlib's _malloc_r and _realloc_r (every allocation, stdio's too) to note each
-// block's caller in a table outside the heap; a collision in it loses the older entry, so the
-// callers are a sample. Off by default (docs/vita/README.md).
+// link wraps newlib's allocation functions (every allocation, stdio's too) to note each block's
+// caller in a table outside the heap, and its free to drop the block. The table is an open
+// addressing hash table of the live blocks (linear probing, 512 K entries for some 50 K blocks):
+// an earlier version kept the latest allocation per slot, so the many short-lived blocks pushed
+// out the long-lived ones' callers and a long session's map had 60 MB with no known caller.
+// Off by default (docs/vita/README.md).
 namespace {
 struct Owner {
   u32 ptr, caller;
 };
 constexpr u32 kOwnerBits = 19;
+constexpr u32 kOwnerMask = (1u << kOwnerBits) - 1;
 Owner* g_owners = nullptr;
 u32 g_heap_map_every = 0;
+u32 g_owner_full = 0;  // blocks not noted: no free entry near their slot
+std::atomic_flag g_owner_lock = ATOMIC_FLAG_INIT;
 
-inline u32 owner_slot(const void* p) {
-  return ((u32)(uintptr_t)p >> 3) * 2654435761u >> (32 - kOwnerBits);
-}
-inline void set_owner(const void* p, const void* caller) {
-  if (g_owners && p) {
-    g_owners[owner_slot(p)] = {(u32)(uintptr_t)p, (u32)(uintptr_t)caller};
+struct OwnerLock {
+  OwnerLock() {
+    while (g_owner_lock.test_and_set(std::memory_order_acquire)) {
+    }
   }
+  ~OwnerLock() { g_owner_lock.clear(std::memory_order_release); }
+};
+
+inline u32 owner_slot(u32 p) {
+  return (p >> 3) * 2654435761u >> (32 - kOwnerBits);
 }
-inline u32 owner_of(const void* p) {
-  const Owner& o = g_owners[owner_slot(p)];
-  return o.ptr == (u32)(uintptr_t)p ? o.caller : 0;
+void set_owner(const void* p, const void* caller) {
+  if (!g_owners || !p) {
+    return;
+  }
+  const u32 key = (u32)(uintptr_t)p;
+  OwnerLock l;
+  for (u32 i = owner_slot(key), n = 0; n < 256; i = (i + 1) & kOwnerMask, n++) {
+    if (g_owners[i].ptr == key || g_owners[i].ptr == 0) {
+      g_owners[i] = {key, (u32)(uintptr_t)caller};
+      return;
+    }
+  }
+  g_owner_full++;
+}
+// before the block is freed: once it is, another thread can get the same address
+void drop_owner(const void* p) {
+  if (!g_owners || !p) {
+    return;
+  }
+  const u32 key = (u32)(uintptr_t)p;
+  OwnerLock l;
+  u32 i = owner_slot(key);
+  while (g_owners[i].ptr != key) {
+    if (g_owners[i].ptr == 0) {
+      return;
+    }
+    i = (i + 1) & kOwnerMask;
+  }
+  // backward shift: move up each later entry of the run that may sit at or before the hole
+  for (u32 j = (i + 1) & kOwnerMask; g_owners[j].ptr != 0; j = (j + 1) & kOwnerMask) {
+    const u32 home = owner_slot(g_owners[j].ptr);
+    const bool movable = i <= j ? (home <= i || home > j) : (home <= i && home > j);
+    if (movable) {
+      g_owners[i] = g_owners[j];
+      i = j;
+    }
+  }
+  g_owners[i] = {0, 0};
+}
+u32 owner_of(const void* p) {
+  const u32 key = (u32)(uintptr_t)p;
+  OwnerLock l;
+  for (u32 i = owner_slot(key); g_owners[i].ptr != 0; i = (i + 1) & kOwnerMask) {
+    if (g_owners[i].ptr == key) {
+      return g_owners[i].caller;
+    }
+  }
+  return 0;
 }
 }  // namespace
 
@@ -291,6 +347,7 @@ void* __wrap__malloc_r(struct _reent* r, size_t size) {
   return p;
 }
 void __wrap__free_r(struct _reent* r, void* p) {
+  drop_owner(p);
   if (in_level_heap(p)) {
     level_free(p);
   } else {
@@ -299,6 +356,7 @@ void __wrap__free_r(struct _reent* r, void* p) {
 }
 void* __wrap__realloc_r(struct _reent* r, void* old, size_t size) {
   void* p;
+  drop_owner(old);  // (noted again below if it stays)
   if (in_level_heap(old)) {
     p = level_realloc(old, size);
     if (!p && size) {
@@ -325,7 +383,8 @@ void* __wrap__realloc_r(struct _reent* r, void* old, size_t size) {
       g_level_bypass = bypass;
     }
   }
-  set_owner(p, __builtin_return_address(0));
+  // a failed realloc keeps the old block (a realloc to size 0 frees it)
+  set_owner(p ? p : size ? old : nullptr, __builtin_return_address(0));
   return p;
 }
 void* __wrap__calloc_r(struct _reent* r, size_t n, size_t size) {
@@ -337,19 +396,27 @@ void* __wrap__calloc_r(struct _reent* r, size_t n, size_t size) {
     g_level_bypass = true;
     void* p = __real__calloc_r(r, n, size);
     g_level_bypass = false;
+    set_owner(p, __builtin_return_address(0));
     return p;
   }
-  return __real__calloc_r(r, n, size);
+  void* p = __real__calloc_r(r, n, size);
+  set_owner(p, __builtin_return_address(0));
+  return p;
 }
 void* __wrap__memalign_r(struct _reent* r, size_t align, size_t size) {
   // newlib's memalign splits the block its malloc returns by its chunk headers
+  void* p;
   if (for_level_heap()) {
     g_level_bypass = true;
-    void* p = __real__memalign_r(r, align, size);
+    p = __real__memalign_r(r, align, size);
     g_level_bypass = false;
-    return p;
+  } else {
+    p = __real__memalign_r(r, align, size);
   }
-  return __real__memalign_r(r, align, size);
+  // the block its malloc noted starts before the aligned one: note this one (the wrappers of
+  // memalign, aligned_alloc, posix_memalign and aligned new note their callers over it)
+  set_owner(p, __builtin_return_address(0));
+  return p;
 }
 }
 
@@ -474,6 +541,10 @@ void log_heap_map(const char* when) {
       in_use_count, free_bytes[0] / kKB, free_count[0], free_bytes[1] / kKB, free_count[1],
       free_bytes[2] / kKB, free_count[2], free_bytes[3] / kKB, free_count[3], largest / kKB,
       top_size / kKB);
+  if (g_owner_full) {
+    console("[vita] heap map: %u blocks weren't noted (the owner table was full around them)",
+            g_owner_full);
+  }
   log_top("in use", g_in_use, 16);
   log_top("after a free block of 64 KB+", g_pins, 16);
 }
@@ -481,6 +552,10 @@ void log_heap_map(const char* when) {
 
 namespace {
 void start_heap_map(u32 every) {
+  g_heap_map_every = every;
+  if (g_owners) {
+    return;  // started before main (heap_map_before_main)
+  }
   constexpr u32 bytes = sizeof(Owner) << kOwnerBits;
   SceUID block =
       sceKernelAllocMemBlock("heap-owners", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, bytes, nullptr);
@@ -491,7 +566,26 @@ void start_heap_map(u32 every) {
   }
   memset(base, 0, bytes);
   g_owners = (Owner*)base;
-  g_heap_map_every = every;
+}
+
+// The heap map from the first static constructor on, so that it knows the callers of what's
+// allocated before main (about 30 K blocks, 32 MB): when env.txt or emulator-env.txt has
+// OG_VITA_HEAP_MAP, read here with the kernel's file calls (runtime_args reads them again)
+__attribute__((constructor(101))) void heap_map_before_main() {
+  for (const char* name : {"ux0:data/opengoal/env.txt", "ux0:data/opengoal/emulator-env.txt"}) {
+    SceUID fd = sceIoOpen(name, SCE_O_RDONLY, 0);
+    if (fd < 0) {
+      continue;
+    }
+    char buf[2048];
+    int n = sceIoRead(fd, buf, sizeof(buf) - 1);
+    sceIoClose(fd);
+    buf[n > 0 ? n : 0] = 0;
+    if (const char* v = strstr(buf, "OG_VITA_HEAP_MAP=")) {
+      start_heap_map((u32)std::max(1, atoi(v + strlen("OG_VITA_HEAP_MAP="))));
+      return;
+    }
+  }
 }
 }  // namespace
 
@@ -548,6 +642,38 @@ void* __wrap__Znwj(size_t size) {
 }
 void* __wrap__Znaj(size_t size) {
   return new_or_log(size, __builtin_return_address(0), __real__Znaj);
+}
+// Aligned allocations: C11's aligned_alloc, posix_memalign and C++17's new of over-aligned types
+// (alignas(16) vectors) end in newlib's _memalign_r, which no wrapper above sees by its caller
+void* __real_aligned_alloc(size_t align, size_t size);
+int __real_posix_memalign(void** out, size_t align, size_t size);
+void* __real__ZnwjSt11align_val_t(size_t size, std::align_val_t align);
+void* __real__ZnajSt11align_val_t(size_t size, std::align_val_t align);
+void* __wrap_aligned_alloc(size_t align, size_t size) {
+  void* p = __real_aligned_alloc(align, size);
+  set_owner(p, __builtin_return_address(0));
+  note_big(size, __builtin_return_address(0), p);
+  return p;
+}
+int __wrap_posix_memalign(void** out, size_t align, size_t size) {
+  int r = __real_posix_memalign(out, align, size);
+  if (r == 0) {
+    set_owner(*out, __builtin_return_address(0));
+    note_big(size, __builtin_return_address(0), *out);
+  }
+  return r;
+}
+void* __wrap__ZnwjSt11align_val_t(size_t size, std::align_val_t align) {
+  void* p = __real__ZnwjSt11align_val_t(size, align);
+  set_owner(p, __builtin_return_address(0));
+  note_big(size, __builtin_return_address(0), p);
+  return p;
+}
+void* __wrap__ZnajSt11align_val_t(size_t size, std::align_val_t align) {
+  void* p = __real__ZnajSt11align_val_t(size, align);
+  set_owner(p, __builtin_return_address(0));
+  note_big(size, __builtin_return_address(0), p);
+  return p;
 }
 }
 
@@ -724,6 +850,11 @@ std::vector<char*> runtime_args(int argc, char** argv) {
   }
   if (const char* every = getenv("OG_VITA_HEAP_MAP")) {
     start_heap_map((u32)std::max(1, atoi(every)));
+  }
+  {
+    struct mallinfo mi = mallinfo();
+    console("[vita] newlib's heap at main: %u KB in use, arena %u KB",
+            (unsigned)(mi.uordblks >> 10), (unsigned)(mi.arena >> 10));
   }
   static std::vector<std::string> args;
   args.clear();
