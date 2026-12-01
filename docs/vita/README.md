@@ -1235,6 +1235,7 @@ export OG_VITA3K_STATE=$VITA3K_HOME/home-jak3     # a Vita3K state of its own (a
 mise run vita:data --game jak3                    # out/jak3's bundle, 5.3 GB
 mise run vita:boot --game jak3 --place wasall-start --audio --walk   # the desert by Spargus
 mise run vita:suite --game jak3                   # every suite place in one Vita3K run
+python3 vita/scripts/vita-play-jak3.py            # New Game to the arena, save, load
 ```
 
 Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
@@ -1262,8 +1263,12 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   empty in real time, and a queued dialogue stream held the pages an animation
   chunk waited for. C++ functions and mips2c functions that GOAL calls leave
   host pointers on the GOAL stack, which Jak 3 code reads: a wrapper zeroes what
-  they leave on the shared stacks, mips2c stacks start zeroed, and threads that
-  start get their dead stack zeroed (`GOAL2C_SCRUB_STACK`).
+  they leave on the shared stacks, mips2c stacks and register contexts start
+  zeroed, and threads that start get their dead stack zeroed
+  (`GOAL2C_SCRUB_STACK`). The register context matters: mips2c's
+  `ExecutionContext` lives on the GOAL stack with only its argument registers
+  set, and `sp-init-fields!` mixes `vf2.w` into the random generator before it
+  writes `vf2`, so random particle sizes came from dead stack.
   `GOAL2C_SCRUB_BYTE=<n>` fills with another byte, to find code that reads dead
   stack. The reference run uses the native kernel too (`--native-reference`, on
   for Jak 3): goalc's kernel and the native one leave different stack garbage
@@ -1271,11 +1276,13 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
 - The suite (`JAK3_SUITE_PLACES`): every `-start` continue point of
   `level-info.gc` but the test levels, the desert's connectors and the `-pre-`
   and `-test-` variants, and bikearena, which isn't on the disc (90), the
-  opening without input, and three places with `-debug`. It doesn't pass yet:
-  two runs of goalc's code now match, but goal2c's code and goalc's still differ
-  in particle sprites within a second of most jumps, and in some places' game
-  state later: 24 of 95 checks passed, and 52 of the failures had the game state
-  equal in every frame (ROADMAP Next).
+  opening without input, and three places with `-debug` (94 checks). All of them
+  pass. Two fixes besides the register contexts: `flitter-spawner` spawns its
+  flitters with an uninitialized position and rotation, which their roots kept
+  (set now, `og:preserve-this`, as Jak 2's mammoth), and the state fingerprint
+  hashes a root's floats as they are: a float's bits can equal a C entry's
+  address, which the fingerprint otherwise hashes as the goalc function it
+  replaced.
 - The Vita runtime: preset `Release-vita-jak3` (`OGVT00030`, "OpenGOAL Jak 3"),
   `args-jak3.txt` and `log/jak3.log`, Jak 2's heap and vitaGL pool sizes. Jak
   3's renderer made 8 DirectRenderers with batches of 0x8000 triangles (6 MB
@@ -1290,7 +1297,20 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   for a level whose borrowed city levels aren't all in, so the suite also
   accepts a level that `level-get` finds and the game entered, a level that
   isn't physical (desrally) with the player in one the place wants, and a player
-  in a level loaded under another name (desert for desert-game).
+  in a level loaded under another name (desert for desert-game). Before each
+  start it also stops a `resetter`: a task that failed at the place before (the
+  nest's hover run) otherwise sends the player back to its continue point.
+- `vita-play-jak3.py` plays a New Game as a player would, with pad input through
+  the command channel: on a first boot the title plays the intro's scenes
+  (`pre-intro-start`) before "Press Start", which triangle skips; then start,
+  New Game, the first file, and the intro's scenes until Jak stands in the arena
+  (`wasstada`), the first place the player moves him. There it walks him with
+  the left stick and jumps, saves with `auto-save-user`, and loads the save from
+  a second boot (start, Load Game, the first file). It fails on a silent phase,
+  OpenGL errors or invalid accesses in Vita3K's log. Output in
+  `out/vita/play-jak3/`. Without the glow renderer fix from vita/jak2 (glows
+  drawn from this frame's records) the intro's scenes read textures at garbage
+  addresses.
 - Without the display the runtime runs Jak 3 at 60 frames a second
   (`--headless-fps 60` in `args-jak3.txt`, written by `vita-suite.py` and
   `vita-boot.py --no-display`): its overlord streams music in real time, and at

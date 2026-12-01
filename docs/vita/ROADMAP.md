@@ -128,39 +128,33 @@ come after Jak 1; both have started (their own items below).
 
 - Jak 3 ([README](README.md#jak-3)): goal2c translates all of it (1033 objects,
   22572 functions; 1034 objects to LLVM IR for the Vita), and every function
-  runs translated in the desktop game in mixed mode. Two deterministic runs of
-  goalc's code now match (the overlord's loads, VAG streams and host pointers on
-  the GOAL stack made them differ), but goal2c's code doesn't match goalc's yet:
-  particle sprites differ within a second of most jumps, and the game state at
-  some places later, so the suite (`goal2c-mixed.py --game jak3 --suite`, 95
-  checks) doesn't pass: 24 of 94 checks pass, and of the others 52 differ only
-  in the DMA chain (the game state matches in every frame). The Vita runtime
-  builds for Jak 3 (`Release-vita-jak3`, `OGVT00030`, 20.1 MB) and, in Vita3K,
-  boots to the title in about 10 s and plays:
+  runs translated in the desktop game in mixed mode. The desktop suite
+  (`goal2c-mixed.py --game jak3 --suite`) passes 94 of 94 checks (405568
+  frames): goal2c's code computes what goalc's does at every continue point. The
+  Vita runtime builds for Jak 3 (`Release-vita-jak3`, `OGVT00030`, 20.1 MB) and,
+  in Vita3K, plays from boot: `vita-play-jak3.py` starts a New Game, plays
+  through the intro's scenes to the arena in Spargus (`wasstada`), walks and
+  jumps there, saves, and loads the save on a second boot, with sound in every
+  phase and no OpenGL errors or invalid accesses.
   `vita:boot --game jak3 --place wasall-start --audio --walk` passes in the
-  desert by Spargus (hfrag terrain drawn, -45 dBFS, 19 m walked with the Vita's
-  left stick, no OpenGL errors), and `vita:suite --game jak3` starts play at its
-  suite's 90 places without the display: 90 of 90 in one Vita3K run (1281 s).
+  desert by Spargus, and `vita:suite --game jak3` starts play at its suite's 90
+  places without the display: 90 of 90 in one Vita3K run.
 
 ## Next
 
 Jak 3:
 
-1. The desktop suite. Two runs of goalc's code match now; goal2c's and goalc's
-   differ in particle sprites (sizes, positions) within a second of most jumps,
-   and later in a few places' game state (ctysluma-start: the traffic spawns
-   other vehicles). Code reads stack it didn't write: a run with the scrubbed
-   stack filled with another byte (`GOAL2C_SCRUB_BYTE`) differs from frame 2, in
-   the same sprites, with goalc's code alone. Find the readers (as Jak 2's
-   mammoth), or build the checks' objects with `'stack-no-clear` cleared in both
-   goalc's code and goal2c's.
-2. Jak 3 with the display over many levels (`vita:suite --game jak3 --display`),
+1. Jak 3 with the display over many levels (`vita:suite --game jak3 --display`),
    and the memory it takes: the renderer holds 76 MB of the heap before any
    level (Jak 2: 54), and the desert's levels took it to 146 MB of 176 with the
    display.
-3. The shaders libshacccg rejects (all games; Jak 3 is the first to need some):
-   `switch` in `direct_basic_textured_multi_unit.frag`, `direct2.frag` and
-   `sprite_3d.frag`, and `collision.vert`'s arrays.
+2. The shaders libshacccg rejects (all games): `switch` in
+   `direct_basic_textured_multi_unit.frag`, `direct2.frag` and `sprite_3d.frag`,
+   and `collision.vert`'s arrays. No renderer uses the first three (nothing
+   makes a `DirectRenderer2`, nothing draws with `sprite_3d`); collision is
+   debug only. Not compiling them on the Vita would save startup time.
+3. Progress jumps for Jak 3's tasks (`GOAL2C_PROGRESS` is Jak 1's; Jak 3's tasks
+   are `game-task-node`s, as Jak 2's), so checks can start past a task.
 4. Without the display Jak 3 runs at 60 frames a second (`--headless-fps 60`):
    unpaced, the music's stream and ctygenb's loads stalled. Why, on the IOP.
 
@@ -853,12 +847,15 @@ Phase 0 spikes:
   - [ ] Jak 2 with the display over many levels in one run (50 of 53 in one run;
         the heap runs out).
   - [ ] Jak 2 from New Game, with saves.
-  - [ ] Jak 3 translated by goal2c and checked in desktop mixed mode (all of it
-        translates and runs; the suite doesn't pass yet).
+  - [x] Jak 3 translated by goal2c and checked in desktop mixed mode: the suite
+        passes 94 of 94.
   - [x] Jak 3's Vita runtime boots in Vita3K and plays with the display, sound
         and input (`vita:boot --game jak3 --place wasall-start --audio --walk`).
   - [x] A Jak 3 `vita:suite` (`--game jak3`) without the display: 90 of 90 in
         one Vita3K run.
+  - [x] Jak 3 from New Game into its first playable area (the arena), with a
+        save and a load (`vita-play-jak3.py`).
+  - [ ] Jak 3 with the display over many levels in one run.
 
 ## Measurements
 
@@ -1611,6 +1608,16 @@ from other jobs (load average 30 to 38), Vita3K build 4477, state `home-jak3`.
 | The same at 60 frames a second, 150 s per place             | 89 of 91 in 1577 s, one Vita3K session; bikearena isn't on the disc, desrally isn't physical (both fixed since) |
 | The same on the final suite (90 places)                     | 90 of 90 in 1281 s, one Vita3K session                                                                          |
 | Jak 1 and 2 `vita:suite` on the rebuilt VPKs                | Jak 2 53 of 53 (767 s); Jak 1 74 of 74 (980 s)                                                                  |
+| Session 2: mips2c register contexts zeroed                  | desktop suite 92 of 94 (404379 frames, 1596 s); left: ctygenb-start, gungame-start (game state only)            |
+| After the flitter and fingerprint fixes                     | desktop suite 94 of 94 (405568 frames, 1271 s)                                                                  |
+| Jak 1 and 2 desktop suites after session 2                  | Jak 2 57 of 57 (253452 frames, 329 s); Jak 1 35 of 35 (164744 frames, 194 s)                                    |
+| `vita-play-jak3.py` before the glow fix                     | the title's intro scenes: 86403 invalid reads in 5 minutes (`GlowRenderer::draw_sprites`)                       |
+| `vita-play-jak3.py` (New Game to the arena, save, load)     | OK: arena at 185 s, 5.5 m walked, 3.48 m jump, saved; loaded in 64 s; 0 GL errors, 0 invalid accesses           |
+| Its sound                                                   | title -40.4, menu -56.7, intro -29.4, arena -31.5 dBFS                                                          |
+| Heap in the arena with the display                          | 145 to 152 MB of 182 to 185 MB used, largest free block 30 to 33 MB                                             |
+| `vita:boot --game jak3 --place wasall-start --audio --walk` | on session 2's VPK: -45.4 dBFS, 19.26 m walked, 0 GL errors, every shader compiled                              |
+| `vita:suite --game jak3`, session 2                         | 89 of 90 in 1415 s: templea-start reset to nsta-cave by nstb's failed task                                      |
+| The same with the failed task's resetter stopped            | 90 of 90 in 1295 s, one Vita3K session                                                                          |
 
 ### M3 integration (vita/polish and vita/narrow merged)
 
