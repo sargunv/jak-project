@@ -149,21 +149,15 @@ Jak 2:
    depth test, then read that alpha in the downsample pass (a mid-frame switch
    of framebuffer that has lost what the frame had drawn in Vita3K before, so
    check the sky).
-3. `oracle-start`'s green disc, black in the game runtime. It's merc drawn by
-   generic (`gmerc-lcom-tfrag`) with the texture animator's skull gem texture
-   (`skull-gem-dest`, 32x32, tbp 4544, three layers over a clear). The frame's
-   data is right: the replay app draws the same capture green on vitaGL in
-   Vita3K (measurements, "Jak 2's renderers on vitaGL"). In the runtime the
-   clear reaches the texture (a red clear showed red), and a layer drawn with
-   its constant color shows, but the layers' texture samples add nothing. Ruled
-   out in the runtime: the sources' pixels (same sums as the desktop's, and
-   uploaded again every few frames: still black), the texture pool handing them
-   out, texture deletes, the animation's mipmaps, the active texture unit,
-   Vita3K's surface sync, texture cache, asynchronous pipelines and the shader
-   cache. The debug patch is in the notes (`skullgem-debug.diff`). Next: the
-   sampler state the runtime leaves on those textures, or the same layer drawn
-   in the replay app after the runtime's first frames (the runtime first runs
-   this animation at the title, at time 0).
+3. The sky's clouds at `mountain-start` streak out from the horizon on the Vita,
+   where the desktop draws soft clouds (`vita:walk --game jak2`; the same before
+   and after the skull gem fix). It's the renderer on vitaGL, not the runtime:
+   the replay app draws the same streaks from the Vita's capture with
+   `--only sky-draw` (29.61 dB against the desktop's drawing of it). The sky is
+   drawn by the direct renderer with perspective texture coordinates (STQ,
+   divided per pixel in `direct_basic_textured.frag`); how precisely they reach
+   the fragment shader on the Vita, and the cloud texture the texture animator
+   builds, are the next things to look at.
 4. `demo-start` (left out of the desktop suite): the jump leaves ctywide's
    `traffic-manager` running after its level is gone, in freed memory. A jump
    that kills it, or a demo-start reached the game's own way. A jump from the
@@ -845,9 +839,10 @@ Phase 0 spikes:
         and the desktop (`vita:replay --capture`: sprite and glow, merc and
         eyes, the texture animator). Shadow2 and Warp draw in none of the walk's
         frames.
-  - [ ] The walk's rendering defects fixed or explained: glows through walls (no
+  - [x] The walk's rendering defects fixed or explained: glows through walls (no
         depth texture on the Vita: explained) and the oracle's black disc
-        (narrowed to the texture animator's layers in the runtime, not found).
+        (Vita3K's shader translation for the first texture format: fixed).
+  - [ ] The sky's streaks at `mountain-start` (Next).
 
 ## Measurements
 
@@ -1579,19 +1574,22 @@ build 4477.
 On `vita/jak2`, Vita3K build 4477, the Mac mini loaded by other agents' runs
 (load average about 20, three or four Vita3K instances at once).
 
-| Check                                                             | Result                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| newlib's heap at 5 s, before the EE starts                        | 98 MB before; 78 MB with the compact tries (20 MB of font bank nodes); 69 MB with the profiler's ring at 256 events (9.5 MB)                                                                                                                                                                                        |
-| `vita:suite --game jak2 --display`, level heap 80                 | 50 of 53, 3 sessions: newlib (136 MB) ran out of a 2 MB piece at 111 MB used                                                                                                                                                                                                                                        |
-| The same, level heap 48 (newlib 168)                              | 52 of 53, 2 sessions: `Shrub::set_up_vita_chunks` (render thread) found no 2 MB piece at `dig3-start`                                                                                                                                                                                                               |
-| The same, level heap 60 + the renderer's draws                    | 53 of 53 in one session, 775 s: newlib used at most 116 MB, arena at most 153 of 156, level heap peak 49 of 60, 0 OpenGL errors                                                                                                                                                                                     |
-| The same with the profiler's 9.5 MB back (final)                  | 53 of 53 in one session, 792 s: newlib used at most 111 MB, arena at most 145 of 156, largest free block at a load at least 10 MB, level heap peak 49 of 60, 0 OpenGL errors                                                                                                                                        |
-| `vita:play --game jak2` (final)                                   | OK: prison 375 s after boot, saved at 393 s, restored into the prison 72 s after the second boot, 0 OpenGL errors, 0 invalid accesses                                                                                                                                                                               |
-| `vita:play --game jak2`, again from a fresh state (session 2)     | OK: prison 363 s after boot, saved at 377 s, restored 68 s into the second boot, 0 OpenGL errors, 0 invalid accesses before the shutdown (0 after)                                                                                                                                                                  |
-| `vita:suite --game jak2 --display`, fresh state (session 2)       | 52 of 53 in 804 s: Vita3K's first session died 10 s after boot, before any place (MoltenVK lost its Vulkan device: `vk::Queue::submit: ErrorDeviceLost`), charged to `game-start`; the second session passed the other 52 places, newlib used at most 107 MB (arena 142), level heap peak 49 of 60, 0 OpenGL errors |
-| `desktop:goal2c-suite --game jak2` (jump kills the title's scene) | 57 of 57, 251328 frames, 686 s; again with the music fade change: 57 of 57, 251418 frames, 534 s                                                                                                                                                                                                                    |
-| Jak 1 on the same tree                                            | `vita:suite` 74 of 74 in 992 s; `vita:play --give-cells` OK (Sandover in 525 s, save restored in 53 s, 0 OpenGL errors, every phase audible)                                                                                                                                                                        |
-| goalc-test (CI's filter)                                          | 1749 of 1749                                                                                                                                                                                                                                                                                                        |
+| Check                                                                | Result                                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| newlib's heap at 5 s, before the EE starts                           | 98 MB before; 78 MB with the compact tries (20 MB of font bank nodes); 69 MB with the profiler's ring at 256 events (9.5 MB)                                                                                                                                                                                        |
+| `vita:suite --game jak2 --display`, level heap 80                    | 50 of 53, 3 sessions: newlib (136 MB) ran out of a 2 MB piece at 111 MB used                                                                                                                                                                                                                                        |
+| The same, level heap 48 (newlib 168)                                 | 52 of 53, 2 sessions: `Shrub::set_up_vita_chunks` (render thread) found no 2 MB piece at `dig3-start`                                                                                                                                                                                                               |
+| The same, level heap 60 + the renderer's draws                       | 53 of 53 in one session, 775 s: newlib used at most 116 MB, arena at most 153 of 156, level heap peak 49 of 60, 0 OpenGL errors                                                                                                                                                                                     |
+| The same with the profiler's 9.5 MB back (final)                     | 53 of 53 in one session, 792 s: newlib used at most 111 MB, arena at most 145 of 156, largest free block at a load at least 10 MB, level heap peak 49 of 60, 0 OpenGL errors                                                                                                                                        |
+| `vita:play --game jak2` (final)                                      | OK: prison 375 s after boot, saved at 393 s, restored into the prison 72 s after the second boot, 0 OpenGL errors, 0 invalid accesses                                                                                                                                                                               |
+| `vita:play --game jak2`, again from a fresh state (session 2)        | OK: prison 363 s after boot, saved at 377 s, restored 68 s into the second boot, 0 OpenGL errors, 0 invalid accesses before the shutdown (0 after)                                                                                                                                                                  |
+| `vita:suite --game jak2 --display`, fresh state (session 2)          | 52 of 53 in 804 s: Vita3K's first session died 10 s after boot, before any place (MoltenVK lost its Vulkan device: `vk::Queue::submit: ErrorDeviceLost`), charged to `game-start`; the second session passed the other 52 places, newlib used at most 107 MB (arena 142), level heap peak 49 of 60, 0 OpenGL errors |
+| `vita:suite --game jak2 --display`, fresh state (session 3)          | 53 of 53 in one session, 756 s (the VPK of session 2): newlib used at most 117 MB, arena at most 152 of 156, 0 OpenGL errors, 0 invalid accesses                                                                                                                                                                    |
+| The same with the skull gem fix, fresh state and Vita3K shader cache | 53 of 53 in one session, 764 s: newlib used at most 109 MB, arena at most 147 of 156, 0 OpenGL errors, 0 invalid accesses (none after the shutdown either)                                                                                                                                                          |
+| `vita:play --game jak2` with the skull gem fix, fresh state          | OK: prison 370 s after boot, saved at 381 s, restored 67 s into the second boot, 0 OpenGL errors and 0 invalid accesses in both boots, title -30.5 dBFS, menu -42, intro -31, prison -46                                                                                                                            |
+| `desktop:goal2c-suite --game jak2` (jump kills the title's scene)    | 57 of 57, 251328 frames, 686 s; again with the music fade change: 57 of 57, 251418 frames, 534 s                                                                                                                                                                                                                    |
+| Jak 1 on the same tree                                               | `vita:suite` 74 of 74 in 992 s; `vita:play --give-cells` OK (Sandover in 525 s, save restored in 53 s, 0 OpenGL errors, every phase audible)                                                                                                                                                                        |
+| goalc-test (CI's filter)                                             | 1749 of 1749                                                                                                                                                                                                                                                                                                        |
 
 `vita:play --game jak2` (`vita-play-jak2.py`): the title's menu, New Game, the
 first file (the game writes the save there), the intro's four scenes (Samos'
@@ -1684,8 +1682,19 @@ What the low ones show (desktop, the Vita's capture on the desktop, the Vita):
   need the scene's depth as a texture and the Vita has none (README, Jak 2).
   This is most of the difference at `vinroom`, `caspad`, `kiosk`, `casboss`, the
   city's levels at night (`ctygen*`: rows of street lamps) and `prison`.
-- `oracle-start`: a green eco disc on the left is black on the Vita (its
-  animated texture; not found yet).
+- `oracle-start`: a green eco disc on the left was black on the Vita. Vita3K
+  translates a shader once, for the formats of the textures its first draw
+  samples, and keys that translation by the program alone. The texture
+  animator's shader first sampled the sky's one-channel noise textures, so every
+  texture it sampled after them gave only red, and the skull gem's layers had no
+  alpha. The noise textures are now four channels in a byte on the Vita
+  (`GL_INTENSITY`, sce_gxm's U8_RRRR); the disc is green (frame 1600: renderers
+  alone 24.29 dB, was 23.24; the game's frame differs more from the desktop's in
+  this run, 24.12 dB, so the row above is the old run's). A Vita3K state that
+  ran an older VPK keeps the old translation in `cache/shaders/OGVT00020` until
+  that folder is removed. On a Vita, sce_gxm takes the format from the texture,
+  so this was likely Vita3K only.
+- `mountain-start`: the sky's clouds streak (Next).
 - `title-start`: the desktop game draws the title's demo screen as a
   checkerboard at frame 1600, the Vita its intro scene (the game's frames
   differ; the renderers alone are 26.4 dB).
@@ -1699,22 +1708,25 @@ the replay app (vitaGL, Vita3K build 4477) and by `render-replay` on the
 desktop, with the levels the frame needs. What each renderer draws there, and
 the two drawings compared:
 
-| Place           | Renderers                                                               | Levels            |     PSNR | Mean |
-| --------------- | ----------------------------------------------------------------------- | ----------------- | -------: | ---: |
-| `hideout-start` | `sprite` (particles and sprite glow)                                    | ctysluma, hideout | 56.32 dB | 0.12 |
-| `prison-start`  | `sprite`                                                                | prison            | 36.93 dB | 0.53 |
-| `vinroom-start` | `sprite` (the room's holograms and lights)                              | vinroom           | 31.11 dB | 2.60 |
-| `prison-start`  | `merc` (Jak, his eyes from the eye renderer, the guards)                | prison            | 33.86 dB | 1.11 |
-| `oracle-start`  | `gmerc-lcom-tfrag` (the disc: the texture animator's skull gem texture) | oracle            | 35.87 dB | 0.30 |
+| Place            | Renderers                                                               | Levels            |     PSNR | Mean |
+| ---------------- | ----------------------------------------------------------------------- | ----------------- | -------: | ---: |
+| `hideout-start`  | `sprite` (particles and sprite glow)                                    | ctysluma, hideout | 56.32 dB | 0.12 |
+| `prison-start`   | `sprite`                                                                | prison            | 36.93 dB | 0.53 |
+| `vinroom-start`  | `sprite` (the room's holograms and lights)                              | vinroom           | 31.11 dB | 2.60 |
+| `prison-start`   | `merc` (Jak, his eyes from the eye renderer, the guards)                | prison            | 33.86 dB | 1.11 |
+| `oracle-start`   | `gmerc-lcom-tfrag` (the disc: the texture animator's skull gem texture) | oracle            | 35.87 dB | 0.30 |
+| `mountain-start` | `sky-draw` (the sky: its clouds streak on the Vita, Next)               | mountain          | 29.61 dB | 3.01 |
 
 Texture uploads and the texture animator run in every one (`--only` keeps them).
-The replay app draws the oracle's disc green, as the desktop does; the game
-runtime draws it black (Next). Not covered by a capture: Shadow2 and Warp draw
-nothing in any of the 52 walk frames (the desktop's drawing of each frame's
-capture with tfrag, tie, shrub and merc is the same with and without them), and
-ProgressRenderer draws the menus, which the walk's frames don't show; the play
-check's screenshots show the title menu, the file menus and the save notice on
-the Vita. Jak 2 has no hfrag or depth-cue renderer.
+The replay app drew the oracle's disc green while the game runtime drew it
+black: in the runtime, the texture animator's shader had first sampled a
+one-channel texture, which Vita3K's translation of it kept (above; fixed). Not
+covered by a capture: Shadow2 and Warp draw nothing in any of the 52 walk frames
+(the desktop's drawing of each frame's capture with tfrag, tie, shrub and merc
+is the same with and without them), and ProgressRenderer draws the menus, which
+the walk's frames don't show; the play check's screenshots show the title menu,
+the file menus and the save notice on the Vita. Jak 2 has no hfrag or depth-cue
+renderer.
 
 ### M3 integration (vita/polish and vita/narrow merged)
 

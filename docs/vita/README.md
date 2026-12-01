@@ -763,7 +763,11 @@ CPU frame limiter and tearing, so the Vita doesn't use either. `(fps 30)` in
 at 30 frames a second (the log says `frame pacing: every 2 vertical blanks`).
 Shaders are in the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
 `ux0:data/opengoal/shader-cache` (a minute in Vita3K the first time, seconds
-after).
+after). Vita3K translates each shader once, for the formats of the textures its
+first draw samples (a one-channel texture makes every later sample one channel),
+and keeps that in its own cache, `cache/shaders/<title ID>` in the state folder:
+after a change to the formats a shader samples, remove that folder, or a state
+keeps drawing the old way (the oracle's black disc, ROADMAP).
 
 `vita:boot` boots with the display unless `args.txt` says `--no-display`
 (`vita:boot --no-display` writes that). With the display it waits for the title
