@@ -101,6 +101,7 @@ class Vita3K:
         self.base = state / "Library/Application Support/Vita3K/Vita3K"
         self.data = self.base / "fs/ux0/data/opengoal"
         self.vpk = vpk
+        self.out = out
         for f in (self.data / "cmd/in.txt", self.data / "cmd/out.txt"):
             f.unlink(missing_ok=True)
         (self.data / "cmd").mkdir(parents=True, exist_ok=True)
@@ -113,6 +114,14 @@ class Vita3K:
 
     def running(self) -> bool:
         return self.proc.poll() is None
+
+    def why_stopped(self) -> str:
+        """Why Vita3K stopped, from its output: an unhandled exception on the host, such as
+        MoltenVK's lost Vulkan device, which isn't the game's doing."""
+        p = self.out / "stdout.txt"
+        text = p.read_text(errors="replace") if p.exists() else ""
+        m = re.search(r"\[terminate_handler\]: (.*)", text)
+        return f"Vita3K stopped: {m.group(1).strip()}" if m else "Vita3K stopped"
 
     def game_log(self) -> str:
         p = self.data / f"log/{GAME}.log"
@@ -179,6 +188,8 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
         if GAME == "jak2" and jak2_level_loading(v):
             # Jak 2 links a DGO's code before it sets loading-level (start's busy check): not in
             # the middle of a load
+            if not v.running():
+                return False, v.why_stopped()
             if time.monotonic() - t0 > args.timeout:
                 return False, "a level stayed loading"
             time.sleep(1)
@@ -191,7 +202,7 @@ def check_place(v: Vita3K, place: str, level: str, loads: set[str], args) -> tup
             v.command("call kill-by-type scene-player *active-pool*")
         r = v.command(f"start {place}")
         if r is None and not v.running():
-            return False, "no answer to start (runtime stopped)"
+            return False, f"no answer to start ({v.why_stopped()})"
         # no answer in 15 s while the runtime runs: the first command after boot can wait that
         # long for the title's loads on a loaded machine; ask again, as for busy
         if r is not None and not r.startswith("busy"):
