@@ -1,5 +1,7 @@
 #include "fake_iso.h"
 
+#include <cerrno>
+
 #include "common/log/log.h"
 #include "common/util/Assert.h"
 #include "common/util/BinaryReader.h"
@@ -153,7 +155,20 @@ void fs_read(LoadStackEntry* fd, void* buffer, int32_t len, s32 thread_to_wake) 
     }
 
     if (fread(buffer, real_size, 1, fd->fp) != 1) {
-      ASSERT(false);
+#ifdef __vita__
+      // A read failed once in Vita3K on a loaded machine (VAGWAD, 1 of about 220 vita:suite
+      // places), and the assert stopped the runtime: read again a few times first
+      bool read = false;
+      for (int attempt = 1; attempt <= 5 && !read; attempt++) {
+        lg::warn("[vita] fs_read: reading {} bytes at {} failed (errno {}), attempt {}", real_size,
+                 offset_into_file, errno, attempt);
+        clearerr(fd->fp);
+        fseek(fd->fp, offset_into_file, SEEK_SET);
+        read = fread(buffer, real_size, 1, fd->fp) == 1;
+      }
+      if (!read)
+#endif
+        ASSERT(false);
     }
   }
 
