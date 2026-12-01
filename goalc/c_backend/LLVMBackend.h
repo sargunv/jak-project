@@ -41,6 +41,10 @@
 
 #include "CBackend.h"
 
+#include "common/type_system/TypeSpec.h"
+
+class TypeSystem;
+
 namespace goal2c {
 
 struct LLOptions {
@@ -54,7 +58,46 @@ struct LLOptions {
   bool native_check = false;
   //! Where a symbol's value is from its address (CFunctionWriter::FileState::sym_value_offset).
   int sym_value_offset = 0;
+  //! Narrowing (LLVMNarrow.h): GPRs kept in 32 bits where that's exact.
+  bool narrow = false;
+  //! With narrow: also registers of pointer-like GOAL types (structures, basics, symbols,
+  //! pointers), assumed to hold GOAL addresses (below 2^32, read zero-extended). Needs types.
+  bool narrow_types = false;
+  //! With narrow_types: (pointer x) and (inline-array x) registers too, not only structures.
+  bool narrow_types_pointers = false;
+  //! The target's pointers are 32 bits (the Vita's native files): a GOAL address wraps at 32
+  //! bits, so it needs only its low 32 bits. Not on a 64-bit desktop, where goal2c's stack
+  //! addresses (C stack - GOAL memory) need all 64.
+  bool ptr32 = false;
+  //! The typed calling convention, in native files (not mixed): a function whose GOAL type has
+  //! pointer-like or float arguments, or such a return, also gets an entry that takes and returns
+  //! those as i32 (typed_signature). The function object keeps the 64-bit entry in its first word
+  //! (for the runtime and any caller), and the runtime puts the typed entry in its second word and
+  //! the signature's code in its third (words of a pointer's size). A caller that knows the
+  //! callee's GOAL type calls the typed entry when the codes match, or else an adapter to the
+  //! 64-bit entry. Needs types.
+  bool typed_calls = false;
+  //! goalc's type system, for narrow_types and typed_calls.
+  const TypeSystem* types = nullptr;
 };
+
+//! The typed calling convention's class of a GOAL type: 'p' pointer-like (i32, zero-extended),
+//! 'f' float (i32, sign-extended, as goalc moves floats to GPRs), 'n' none (returns only: i32,
+//! nothing to keep), 'w' anything else (i64). method_type replaces _type_ ("#f" for none).
+char typed_class(const TypeSystem* ts,
+                 const TypeSpec& t,
+                 bool is_return,
+                 const std::string& method_type = "#f");
+//! The signature of a function type for the typed convention: one class per argument, ':', the
+//! return's class ("pw:p"); "" if the type has no argument list or is varargs. (Calls and
+//! functions with 128-bit arguments or returns don't use the typed convention.)
+std::string typed_signature(const TypeSystem* ts,
+                            const TypeSpec& fn_type,
+                            const std::string& method_type = "#f");
+//! Does the signature differ from the 64-bit convention ('w' everywhere)?
+bool typed_signature_useful(const std::string& sig);
+//! The signature's code in function objects (never 0).
+u32 typed_signature_code(const std::string& sig);
 
 /*!
  * Collects the LLVM IR of one function while walking its IR. Each IR::do_codegen_llvm writes
@@ -135,6 +178,10 @@ class LLFunctionWriter {
   bool has_q_signature() const;
   bool writes_pp() const { return m_writes_pp; }
 
+  //! The typed convention's signature of this function ("" for none): its body is then
+  //! <name>__t with i32 for the 'p', 'f' and 'n' classes, and <name> converts from i64.
+  std::string typed_sig;
+
   //! The kernel's non-local jumps, as in CFunctionWriter::mark_written: writes to sp and lr go
   //! to %jr_sp / %jr_ra, and a .jr becomes a call to g2c_rt_jr.
   void jump_reg(const RegVal* target);
@@ -158,6 +205,7 @@ class LLFunctionWriter {
   bool m_lr_written = false;
   int m_stack_bytes = 0;
   std::map<int, std::string> m_vars;  // ireg id -> LLVM type
+  std::map<int, bool> m_var_ptr;      // ireg id -> every GOAL type is pointer-like
   std::map<int, const IRegConstraint*> m_everywhere;
   std::set<int> m_label_targets;
   std::vector<std::string> m_entry;  // allocas, in the entry block
@@ -170,6 +218,11 @@ struct LLFileResult {
   std::vector<std::string> translated;
   std::vector<std::string> skipped;
   std::string top_level_skipped;  // why the top level wasn't translated ("" = it was, or mixed)
+  //! Narrowing: GPR registers looked at, narrowed by value, by use and by GOAL type.
+  int narrow_stats[4] = {0, 0, 0, 0};
+  //! Typed convention: functions with a typed entry, signatures of typed calls.
+  int typed_functions = 0;
+  int typed_call_sigs = 0;
 };
 
 //! Translates every function of a FileEnv to an LLVM IR module (the top level too, except in

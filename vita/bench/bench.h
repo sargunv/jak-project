@@ -18,11 +18,11 @@ extern "C" {
 #endif
 
 #define BENCH_NFILES 3    /* math, vector, res */
-#define BENCH_NVARIANTS 4 /* C, LLVM, C gpr32, LLVM gpr32 */
+#define BENCH_NVARIANTS 4 /* C, LLVM, LLVM narrowed, LLVM narrowed with typed calls */
 
 typedef struct {
   const char* name;
-  int gpr32; /* 32-bit GPRs: only to measure their cost, not equivalent */
+  int gpr32; /* 32-bit GPRs (G2C_GPR32): not equivalent; no variant uses them now */
   uint8_t** mem;
   uint64_t** pp;
   const g2c_file_info* files[BENCH_NFILES];

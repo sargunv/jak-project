@@ -25,6 +25,10 @@
 #include "game/runtime.h"
 #ifndef OG_VITA_NO_RENDERER
 #include "pipelines/opengl.h"
+
+#ifdef __vita__
+#include "game/vita/vita_perf.h"
+#endif
 #endif
 
 namespace Gfx {
@@ -134,6 +138,14 @@ void set_headless_fps(int fps) {
 }
 
 u32 vsync() {
+#ifdef __vita__
+  // the game thread's frame ends here: its time up to now, then its wait (vita_perf.h)
+  vita_perf::wait_begin();
+  vita_perf::game_frame();
+  struct WaitEnd {
+    ~WaitEnd() { vita_perf::wait_end(); }
+  } wait_end;
+#endif
   if (GetCurrentRenderer()) {
     // Inform the IOP kernel that we're vsyncing so it can run the vblank handler
     if (vsync_callback != nullptr)
@@ -160,6 +172,12 @@ u32 vsync() {
 }
 
 u32 sync_path() {
+#ifdef __vita__
+  vita_perf::wait_begin();
+  struct WaitEnd {
+    ~WaitEnd() { vita_perf::wait_end(); }
+  } wait_end;
+#endif
   if (GetCurrentRenderer()) {
     return GetCurrentRenderer()->sync_path();
   }

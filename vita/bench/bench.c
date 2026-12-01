@@ -1,11 +1,15 @@
 /*
- * Phase 0 bench: goal2c's C against its LLVM IR, on the same GOAL code (docs/vita/ROADMAP.md).
+ * The bench: goal2c's C against its LLVM IR, and the IR with 64-bit registers against narrowed
+ * ones, on the same GOAL code (docs/vita/ROADMAP.md).
  *
  * Files: engine/math/math.gc (scalar math, a chain of calls into pc-rand), engine/math/vector.gc
  * (vector math through 128-bit registers) and engine/entity/res.gc (the call-heavy one: methods
  * called through type objects, 64-bit integer work on names and tag pairs, 128-bit arguments and
- * returns, and a bubble sort). Each is linked four times: C (gcc) and LLVM IR (clang), with
- * 64-bit GPRs, and both again with 32-bit GPRs (only to measure their cost: not equivalent).
+ * returns, and a bubble sort). Each is linked four times: C (gcc), LLVM IR (clang) with 64-bit
+ * GPRs, the IR narrowed where exact (GOAL2C_NARROW=1), and the narrowed IR with the typed calling
+ * convention (GOAL2C_TYPED_CALLS=1), as the Vita runtime is built. The narrowed IR is for 32-bit
+ * pointers on the Vita; on a 64-bit desktop it's translated without them, since goal2c's stack
+ * addresses need 64 bits there (goalc/c_backend/LLVMNarrow.h).
  *
  * Each variant gets its own fake GOAL memory with the same layout, so every GOAL address is the
  * same in all four:
@@ -13,16 +17,18 @@
  *            (SYM_TO_STRING_OFFSET in gcommon.gc)
  *   0x40000  segment data of goalc's objects (so statics hold their constants; pointers in them
  *            aren't linked), type objects, strings, the test data
- *   0xC0000  function objects, which hold host pointers (left out of the memory digest)
+ *   0xC0000  function objects, which hold host pointers (left out of the memory digest): the
+ *            64-bit entry, then the typed entry and its signature's code when there is one
  * The kernel functions the files call (pc-rand, type-type?) are native stand-ins.
  *
- * Checks: every case returns the same in C and LLVM (bit for bit), and their memories match
- * after each case (so a function's writes are compared even when a later case overwrites them);
+ * Checks: every case returns the same in C and LLVM, and in LLVM and each narrowed LLVM (bit for
+ * bit), and their memories match after each case (so a function's writes are compared even when
+ * a later case overwrites them);
  * math.gc's cases also against goalc's results on the desktop, when known.
  * Timings: ns per call, median of several runs, variants alternated. Code sizes: bytes of code of
  * each file in each variant (bench_sizes.h, measured when the bench was built).
  *
- * Built with -DBENCH_TRACE, it also logs the digests of C and C gpr32 after each case, and of
+ * Built with -DBENCH_TRACE, it also logs the digests of LLVM and LLVM typed after each case, and of
  * each 4 KB page before the first (with -DBENCH_TRACE_DUMP=<address>, that page's bytes too), to
  * find where two machines part.
  */
@@ -181,15 +187,27 @@ static uint32_t alloc_basic(variant* v, uint32_t type, uint32_t size) {
   return a;
 }
 
-static uint32_t function_object(variant* v, void* native) {
+/* a function object: the native pointer where its code would be (G2C_NATIVE_FN), then for the
+   typed calling convention the typed entry and its signature's code, as the Vita's runtime puts
+   them (game/vita/vita_kernel.cpp), in words of a pointer's size */
+static uint32_t function_object_typed(variant* v, void* native, void* typed, uint32_t sig) {
   uint32_t a = v->fbump;
-  v->fbump += 16;
+  v->fbump += 32;
   if (v->fbump > MEM_SIZE) {
     bench_log("ERROR no room for function objects");
     exit(1);
   }
+  memset(v->mem + a, 0, 32);
   memcpy(v->mem + a, &native, sizeof(native));
+  if (typed) {
+    memcpy(v->mem + a + sizeof(void*), &typed, sizeof(typed));
+    memcpy(v->mem + a + 2 * sizeof(void*), &sig, sizeof(sig));
+  }
   return a;
+}
+
+static uint32_t function_object(variant* v, void* native) {
+  return function_object_typed(v, native, NULL, 0);
 }
 
 /* ---- native stand-ins for kernel functions, for 64- and 32-bit GPRs ---- */
@@ -350,7 +368,7 @@ static void setup_types_and_functions(variant* v) {
       if (e->flags & (G2C_FN_TOP_LEVEL | G2C_FN_UNTRANSLATED)) {
         continue; /* the all-native runtime's entries: the bench doesn't run top levels */
       }
-      uint32_t fo = function_object(v, e->fn);
+      uint32_t fo = function_object_typed(v, e->fn, e->fn_typed, e->typed_sig);
       int id;
       char tname[SYM_NAME];
       if (sscanf(e->name, "(method %d %63[^)])", &id, tname) == 2) {
@@ -531,8 +549,10 @@ static void math_cases(void) {
 static uint64_t V(int i) {
   return g_vec + 16u * (uint32_t)(i % NVEC);
 }
+/* a float argument as goalc passes one from a float register: its bits sign-extended (movsx,
+   as the PS2's mfc1), which the typed calling convention relies on */
 static uint64_t F(float f) {
-  return fbits(f);
+  return (uint64_t)(int64_t)(int32_t)fbits(f);
 }
 
 static void vector_cases(void) {
@@ -810,8 +830,9 @@ static uint64_t digest(variant* v) {
 
 static result g_results[BENCH_NVARIANTS][MAX_CASES];
 
-/* the pairs that must agree: C and LLVM, with 64- and with 32-bit GPRs */
-#define NPAIRS (BENCH_NVARIANTS / 2)
+/* the pairs that must agree: C and LLVM, LLVM and each narrowed LLVM */
+#define NPAIRS 3
+static const int k_pair[NPAIRS][2] = {{0, 1}, {1, 2}, {1, 3}};
 static int g_mem_differ[NPAIRS]; /* cases after which the pair's memories differ */
 
 /* the first address where variants a's and b's writable memory differs, or 0 when it doesn't */
@@ -834,7 +855,7 @@ static void run_cases(void) {
     g_rand_counter[vi] = 0; /* math's reference starts pc-rand's sequence at 0 */
   }
 #ifdef BENCH_TRACE
-  for (int vi = 0; vi < BENCH_NVARIANTS; vi += 2) {
+  for (int vi = 1; vi < BENCH_NVARIANTS; vi += 2) {
     for (uint32_t pg = SYM_BASE; pg < FOBJ_BASE; pg += 0x1000) {
       uint64_t h = 0xcbf29ce484222325ull;
       for (uint32_t i = pg; i < pg + 0x1000; i++) {
@@ -845,7 +866,7 @@ static void run_cases(void) {
   }
 #ifdef BENCH_TRACE_DUMP
   for (uint32_t i = BENCH_TRACE_DUMP; i < BENCH_TRACE_DUMP + 0x1000; i += 16) {
-    const uint8_t* m = g_v[2].mem + i;
+    const uint8_t* m = g_v[3].mem + i;
     bench_log("dump %x: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", i,
               m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12],
               m[13], m[14], m[15]);
@@ -860,22 +881,23 @@ static void run_cases(void) {
     }
 #ifdef BENCH_TRACE
     /* to find where two machines part: diff this between their logs */
-    bench_log("trace %d %s: %016llx %016llx", i, g_cases[i].fn, (unsigned long long)digest(&g_v[0]),
-              (unsigned long long)digest(&g_v[2]));
+    bench_log("trace %d %s: %016llx %016llx", i, g_cases[i].fn, (unsigned long long)digest(&g_v[1]),
+              (unsigned long long)digest(&g_v[3]));
 #endif
     for (int p = 0; p < NPAIRS; p++) {
-      uint32_t at = mem_differs(2 * p, 2 * p + 1);
+      int a = k_pair[p][0], b = k_pair[p][1];
+      uint32_t at = mem_differs(a, b);
       if (at && g_mem_differ[p]++ < 10) {
         bench_log("  case %d %s: %s's memory differs from %s's at 0x%x (%02x, %02x)", i,
-                  g_cases[i].fn, g_v[2 * p + 1].def->name, g_v[2 * p].def->name, at,
-                  g_v[2 * p].mem[at], g_v[2 * p + 1].mem[at]);
+                  g_cases[i].fn, g_v[b].def->name, g_v[a].def->name, at, g_v[a].mem[at],
+                  g_v[b].mem[at]);
       }
     }
   }
 }
 
 static void check_pair(int p, uint64_t da, uint64_t db) {
-  int a = 2 * p, b = 2 * p + 1;
+  int a = k_pair[p][0], b = k_pair[p][1];
   int differ = 0;
   for (int i = 0; i < g_ncases; i++) {
     result* x = &g_results[a][i];
@@ -953,14 +975,14 @@ static void denormal_probe(void) {
     c.fn = "vector-float*!";
     c.args[0] = out;
     c.args[1] = in;
-    c.args[2] = fbits(1e-20f);
+    c.args[2] = F(1e-20f);
     call_case(v, find_fn(v, c.fn), &c);
     uint32_t vec = ld32(v, out);
     memset(&c, 0, sizeof(c));
     c.fn = "lerp";
     c.args[0] = fbits(0.0f);
     c.args[1] = fbits(1e-20f);
-    c.args[2] = fbits(1e-20f);
+    c.args[2] = F(1e-20f);
     uint32_t sc = (uint32_t)call_case(v, find_fn(v, c.fn), &c).r;
     bench_log(
         "denormals (1e-20 * 1e-20 = 1e-40 = 0x000116c2): %s vector-float*! 0x%08x, "
@@ -1097,8 +1119,8 @@ static void timings(int quick) {
       "timing: ns per call, median of %d runs [min-max], variants alternated; "
       "at least %llu us per measurement",
       runs, (unsigned long long)target_us);
-  bench_log("%-26s %20s %20s %7s %20s %20s %7s", "function", "C", "LLVM", "LLVM/C", "C gpr32",
-            "LLVM gpr32", "LLVM/C");
+  bench_log("%-26s %20s %20s %7s %20s %7s %20s %7s", "function", "C", "LLVM", "LLVM/C",
+            "LLVM narrow", "/LLVM", "LLVM typed", "/LLVM");
   double sum[BENCH_NVARIANTS] = {0};
   for (int gi = 0; gi < g_ngroups; gi++) {
     const group* g = &g_groups[gi];
@@ -1125,31 +1147,33 @@ static void timings(int quick) {
       sum[vi] += m[vi];
       snprintf(cell[vi], sizeof(cell[vi]), "%.1f [%.1f-%.1f]", m[vi], lo[vi], hi[vi]);
     }
-    bench_log("%-26s %20s %20s %7.2f %20s %20s %7.2f", g->label, cell[0], cell[1],
-              m[0] > 0 ? m[1] / m[0] : 0.0, cell[2], cell[3], m[2] > 0 ? m[3] / m[2] : 0.0);
+    bench_log("%-26s %20s %20s %7.2f %20s %7.2f %20s %7.2f", g->label, cell[0], cell[1],
+              m[0] > 0 ? m[1] / m[0] : 0.0, cell[2], m[1] > 0 ? m[2] / m[1] : 0.0, cell[3],
+              m[1] > 0 ? m[3] / m[1] : 0.0);
   }
-  bench_log("%-26s %20.1f %20.1f %7.2f %20.1f %20.1f %7.2f", "TOTAL (medians)", sum[0], sum[1],
-            sum[1] / sum[0], sum[2], sum[3], sum[3] / sum[2]);
-  bench_log("gpr32 against 64-bit GPRs: C %.2f, LLVM %.2f (total time ratio)", sum[2] / sum[0],
-            sum[3] / sum[1]);
+  bench_log("%-26s %20.1f %20.1f %7.2f %20.1f %7.2f %20.1f %7.2f", "TOTAL (medians)", sum[0],
+            sum[1], sum[1] / sum[0], sum[2], sum[2] / sum[1], sum[3], sum[3] / sum[1]);
+  bench_log("narrowed against 64-bit LLVM: %.2f, with typed calls %.2f (total time ratio)",
+            sum[2] / sum[1], sum[3] / sum[1]);
 }
 
 static void sizes(void) {
 #ifdef HAVE_SIZES
   bench_log("code size: bytes of code in each file (%s)", BENCH_SIZES_METHOD);
-  bench_log("%-10s %10s %10s %7s %10s %10s %7s", "file", "C", "LLVM", "LLVM/C", "C gpr32",
-            "LLVM gpr32", "LLVM/C");
+  bench_log("%-10s %10s %10s %7s %12s %7s %12s %7s", "file", "C", "LLVM", "LLVM/C", "LLVM narrow",
+            "/LLVM", "LLVM typed", "/LLVM");
   unsigned tot[4] = {0, 0, 0, 0};
   for (int i = 0; i < BENCH_NSIZES; i++) {
     const unsigned* s = bench_sizes[i].bytes;
     for (int k = 0; k < 4; k++) {
       tot[k] += s[k];
     }
-    bench_log("%-10s %10u %10u %7.2f %10u %10u %7.2f", bench_sizes[i].file, s[0], s[1],
-              (double)s[1] / s[0], s[2], s[3], (double)s[3] / s[2]);
+    bench_log("%-10s %10u %10u %7.2f %12u %7.2f %12u %7.2f", bench_sizes[i].file, s[0], s[1],
+              (double)s[1] / s[0], s[2], (double)s[2] / s[1], s[3], (double)s[3] / s[1]);
   }
-  bench_log("%-10s %10u %10u %7.2f %10u %10u %7.2f", "total", tot[0], tot[1],
-            (double)tot[1] / tot[0], tot[2], tot[3], (double)tot[3] / tot[2]);
+  bench_log("%-10s %10u %10u %7.2f %12u %7.2f %12u %7.2f", "total", tot[0], tot[1],
+            (double)tot[1] / tot[0], tot[2], (double)tot[2] / tot[1], tot[3],
+            (double)tot[3] / tot[1]);
 #else
   bench_log("code size: not measured in this build");
 #endif
@@ -1257,18 +1281,20 @@ int bench_run(int quick) {
     }
   }
   bench_log("called: %s", called);
-  check_pair(0, dig[0], dig[1]);
-  check_pair(1, dig[2], dig[3]);
-  check_math_reference(0);
-  check_math_reference(1);
+  for (int p = 0; p < NPAIRS; p++) {
+    check_pair(p, dig[k_pair[p][0]], dig[k_pair[p][1]]);
+  }
+  for (int vi = 0; vi < BENCH_NVARIANTS; vi++) {
+    check_math_reference(vi);
+  }
   if (g_traps) {
     bench_log("ERROR %d calls to undefined functions", g_traps);
     g_failures++;
   }
   bench_log(
-      "digests: C %016llx, C gpr32 %016llx (to compare with another machine's; the desktop's "
+      "digests: C %016llx, LLVM typed %016llx (to compare with another machine's; the desktop's "
       "bench --fz flushes denormals as Vita3K does)",
-      (unsigned long long)dig[0], (unsigned long long)dig[2]);
+      (unsigned long long)dig[0], (unsigned long long)dig[3]);
 
   denormal_probe();
 

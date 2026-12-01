@@ -409,6 +409,7 @@ if(VITA)
             vita/vita_input.cpp
             vita/vita_kernel.cpp
             vita/vita_mips2c.cpp
+            vita/vita_perf.cpp
             vita/vita_platform.cpp
             vita/vita_stubs.cpp)
         include(${PROJECT_SOURCE_DIR}/vita/vitagl.cmake)
@@ -424,6 +425,7 @@ if(VITA)
             vita/vita_input.cpp
             vita/vita_kernel.cpp
             vita/vita_mips2c.cpp
+            vita/vita_perf.cpp
             vita/vita_platform.cpp
             vita/vita_stubs.cpp)
         target_compile_definitions(runtime PUBLIC OG_VITA_NO_RENDERER)

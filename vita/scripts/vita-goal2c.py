@@ -22,7 +22,12 @@ with VitaSDK's gcc). The folder holds one or the other, and the Vita build uses 
 The Vita data bundle (vita/scripts/vita-data.py) must carry these same objects.
 
     python3 vita/scripts/vita-goal2c.py [--game jak1|jak2] [--backend llvm|c]
-        [--out out/goal2c/vita/<game>]
+        [--out out/goal2c/vita/<game>] [--narrow 0|1|2]
+
+--narrow (LLVM IR only) keeps GOAL registers in 32 bits: 1 where that's exact, 2 also registers
+of structure types (basics, symbols...), 3 (pointer x) ones too, which broke the game
+(goalc/c_backend/LLVMNarrow.h). It sets GOAL2C_NARROW for goalc. GOAL2C_TYPED_CALLS=1 in the
+environment adds the typed calling convention.
 
 Only files whose text changed are replaced, so the Vita build recompiles only those.
 """
@@ -120,6 +125,14 @@ def main() -> int:
         default="llvm",
         help="goal2c's LLVM IR (default, the Vita's backend) or its C",
     )
+    ap.add_argument(
+        "--narrow",
+        type=int,
+        choices=[0, 1, 2, 3],
+        default=int(os.environ.get("GOAL2C_NARROW", "0") or 0),
+        help="32-bit GOAL registers: 0 off, 1 where exact, 2 also structure types, 3 pointers too "
+        "(default: $GOAL2C_NARROW or 0)",
+    )
     args = ap.parse_args()
     global GAME, EMIT_IN_BUILD
     GAME = args.game
@@ -130,6 +143,7 @@ def main() -> int:
     base_env = dict(os.environ)
     if args.backend == "llvm":
         base_env["GOAL2C_LL_VITA"] = "1"
+        base_env["GOAL2C_NARROW"] = str(args.narrow)
     final = (ROOT / args.out).resolve()
     # translated into a staging folder, then only the files that changed are replaced, so the
     # Vita build recompiles only those
@@ -184,6 +198,16 @@ def main() -> int:
     total = sum(int(t) for _, t, _ in done)
     skipped = sum(int(s) for _, _, s in done)
     tops = len(re.findall(rf"\[{tag}\]   top level not translated", text))
+    narrowed = re.findall(
+        r"narrowed (\d+) of (\d+) GPR registers \((\d+) by value, (\d+) by use, (\d+) by type\)",
+        text,
+    )
+    if narrowed:
+        n = [sum(int(x[i]) for x in narrowed) for i in range(5)]
+        print(
+            f"narrowed {n[0]} of {n[1]} GPR registers: {n[2]} by value, {n[3]} by use, "
+            f"{n[4]} by type"
+        )
     what = "LLVM IR" if args.backend == "llvm" else "C"
     print(
         f"{same} of {len(names)} objects, {total} functions in {what}, {skipped} not, "

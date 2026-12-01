@@ -93,8 +93,9 @@ usage = '''
 flag "--c" help="Build goal2c's C instead of its LLVM IR"
 flag "--seconds <seconds>" default="60" help="Game time to compare after each jump"
 flag "--game <game>" default="jak1" help="jak1 or jak2"
+flag "--narrow <level>" default="0" help="GOAL registers in 32 bits where exact: 0 off, 1 on (LLVMNarrow.h)"
 '''
-run = 'python3 vita/scripts/goal2c-mixed.py --game "${usage_game}" --suite --objs kernel engine levels pc --seconds "${usage_seconds}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
+run = 'python3 vita/scripts/goal2c-mixed.py --game "${usage_game}" --suite --objs kernel engine levels pc --seconds "${usage_seconds}" --narrow "${usage_narrow}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
 
 # ---- android -----------------------------------------------------------------
 
@@ -220,10 +221,13 @@ usage = """
 flag "--no-goal2c" help="Keep the code from the last vita:goal2c"
 flag "--c" help="Build the game's code from goal2c's C instead of its LLVM IR"
 flag "--game <game>" default="jak1" help="jak1 (Release-vita, OGVT00010) or jak2 (Release-vita-jak2, OGVT00020)"
+flag "--narrow <level>" default="1" help="32-bit GOAL registers: 0 off, 1 where exact, 2 also structure types (inexact: replays differ), see goalc/c_backend/LLVMNarrow.h"
+flag "--typed <on>" default="1" help="The typed calling convention: 1 on, 0 off (goalc/c_backend/LLVMBackend.h)"
 """
 # The clang that builds goal2c's LLVM IR for ARMv7, as vita:bench
 tools = { "conda:clang" = "23.1.6" }
 run = """
+export GOAL2C_NARROW="${usage_narrow}" GOAL2C_TYPED_CALLS="${usage_typed}"
 preset=Release-vita; [[ ${usage_game} == jak1 ]] || preset=Release-vita-${usage_game}
 [[ ${usage_no_goal2c:-false} == true ]] || python3 vita/scripts/vita-goal2c.py --game "${usage_game}" $([[ ${usage_c:-false} == true ]] && echo --backend c)
 cmake --preset "$preset" -DOG_VITA_CLANG="$(command -v clang)"

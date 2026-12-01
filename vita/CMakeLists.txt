@@ -52,8 +52,8 @@ target_compile_definitions(spike_ext PRIVATE SPIKE_LOG="ux0:data/opengoal/spike_
 og_vita_app(spike OGVT00002 "OpenGOAL spike")
 og_vita_app(spike_ext OGVT00003 "OpenGOAL spike ext" SFO_FLAGS "-d ATTRIBUTE2=12")
 
-# bench: goal2c's C (gcc) against its LLVM IR (clang) on the same GOAL code, the phase 0 spike
-# (OGVT00004). Built when vita/scripts/llvm-spike.py has written its inputs to OG_BENCH_DIR and
+# bench: goal2c's C (gcc) against its LLVM IR (clang), and the IR with 64-bit GPRs against the
+# narrowed IR (with and without the typed calling convention), on the same GOAL code (OGVT00004). Built when vita/scripts/llvm-spike.py has written its inputs to OG_BENCH_DIR and
 # OG_VITA_CLANG names a clang (mise run vita:bench does both). See vita/bench/bench.c.
 set(OG_BENCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../out/goal2c/vita-bench" CACHE PATH
     "llvm-spike.py's output")
@@ -63,8 +63,8 @@ if(EXISTS "${OG_BENCH_DIR}/bench_data.h" AND OG_VITA_CLANG)
   set(bench_files math vector res)
   set(bench_objs "")
   foreach(file ${bench_files})
-    # the C, twice: 64-bit GPRs and 32-bit ones, each with its names renamed
-    foreach(v c64 c32)
+    # the C, with its names renamed
+    foreach(v c64)
       set(renames "")
       foreach(n g2c_mem g2c_pp_ptr g2c_rt_symbol g2c_rt_static)
         list(APPEND renames "${n}=${n}_${v}")
@@ -80,13 +80,11 @@ if(EXISTS "${OG_BENCH_DIR}/bench_data.h" AND OG_VITA_CLANG)
       # timings by up to 40% between builds of the same C
       target_compile_options(bench_${file}_${v} PRIVATE -std=c11 -falign-functions=64)
       target_compile_definitions(bench_${file}_${v} PRIVATE G2C_SEM_ARM64 ${renames})
-      if(v STREQUAL "c32")
-        target_compile_definitions(bench_${file}_${v} PRIVATE G2C_GPR32)
-      endif()
       list(APPEND bench_objs $<TARGET_OBJECTS:bench_${file}_${v}>)
     endforeach()
-    # the IR, twice, with clang (Thumb-2, as gcc's default here)
-    foreach(v ll64 ll32)
+    # the IR, three times (64-bit GPRs, narrowed, narrowed with typed calls), with clang (Thumb-2,
+    # as gcc's default here)
+    foreach(v ll64 lln llt)
       set(o "${CMAKE_CURRENT_BINARY_DIR}/bench-ll/${file}.${v}.o")
       add_custom_command(
         OUTPUT "${o}"

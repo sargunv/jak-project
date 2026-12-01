@@ -1,18 +1,26 @@
-"""Phase 0 spike: goal2c's C against its LLVM IR, for the bench VPK (vita/bench).
+"""The bench VPK's inputs (vita/bench): goal2c's C against its LLVM IR, and narrowing.
+
+Variants: c64 (the C, gcc), ll64 (the IR, clang), lln (the IR narrowed where exact,
+GOAL2C_NARROW=1) and llt (narrowed, with the typed calling convention: GOAL2C_TYPED_CALLS=1, as
+the Vita runtime builds by default). See goalc/c_backend/LLVMNarrow.h. The Vita's lln and llt
+are translated for 32-bit pointers (GOAL2C_PTR32=1), this machine's without (*-host).
 
 Steps, all by default (run them one at a time with --steps):
 
 - translate: compile the game ((mi)), then translate math.gc, vector.gc and res.gc with
-  (asm-file <src> :goal2c <obj>.c :goal2ll <obj>.ll) into out/goal2c/vita-bench/. goalc's object
-  for each (<obj>.ll.o) must match the game's out/jak1/obj/<obj>.o byte for byte.
+  (asm-file <src> :goal2c <obj>.c :goal2ll <obj>.ll) into out/goal2c/vita-bench/, and again with
+  the narrowing switches into lln/, lln-host/, llt/ and llt-host/ there (the -host ones without
+  32-bit pointers, for this 64-bit machine, where goal2c's stack addresses need 64 bits). goalc's
+  object for each
+  (<obj>.ll.o) must match the game's out/jak1/obj/<obj>.o byte for byte.
 - gen: the bench's generated inputs there: bench_data.h (the objects' segments, so statics hold
   their constants, and math.gc's cases with goalc's results from goalc-test when they exist) and
-  each variant's IR with its symbols renamed (<obj>.ll64.ll, <obj>.ll32.ll; the C is renamed with
-  -D). See vita/bench/bench.c.
+  each variant's IR with its symbols renamed (<obj>.ll64.ll, <obj>.lln.ll, <obj>.llt.ll and their
+  -host twins; the C is renamed with -D). See vita/bench/bench.c.
 - host: build the bench for this machine (C and IR with cc) and run it: every check must pass.
-- sizes: compile each file for ARMv7 with VitaSDK's gcc and with clang, in Thumb-2 and ARM, with
-  64- and 32-bit GPRs, and count the bytes of code (the sizes of the function symbols, from nm).
-  Writes bench_sizes.h (Thumb-2, as the VPK) and sizes.txt.
+- sizes: compile each file for ARMv7 with VitaSDK's gcc and with clang, in Thumb-2 and ARM, and
+  count the bytes of code (the sizes of the function symbols, from nm). Writes bench_sizes.h
+  (Thumb-2, as the VPK) and sizes.txt.
 - mutate (not by default; after gen): swap operations in each function's 64-bit IR, one per
   build, and check that the bench's checks fail. Writes mutate.txt with the mutants they miss.
 
@@ -43,7 +51,14 @@ FILES = [
 ]
 # the names each variant renames: what the generated code imports and exports
 RUNTIME_NAMES = ["g2c_mem", "g2c_pp_ptr", "g2c_rt_symbol", "g2c_rt_static"]
-VARIANTS = ["c64", "ll64", "c32", "ll32"]
+VARIANTS = ["c64", "ll64", "lln", "llt"]
+# the narrowed variants' translations: folder under OUT, goalc's switches
+NARROWED = {
+    "lln": {"GOAL2C_NARROW": "1", "GOAL2C_PTR32": "1"},
+    "lln-host": {"GOAL2C_NARROW": "1"},
+    "llt": {"GOAL2C_NARROW": "1", "GOAL2C_TYPED_CALLS": "1", "GOAL2C_PTR32": "1"},
+    "llt-host": {"GOAL2C_NARROW": "1", "GOAL2C_TYPED_CALLS": "1"},
+}
 ARM = ["-mcpu=cortex-a9", "-mfpu=neon", "-mfloat-abi=hard"]
 
 
@@ -55,12 +70,10 @@ def renames(sfx: str) -> list[str]:
 
 
 def c_flags(sfx: str) -> list[str]:
-    """The C of variant sfx: its names renamed, 32-bit GPRs for *32, arm64's edge cases (the IR
-    follows the backend that compiled it: goalc's arm64 one here)."""
+    """The C of variant sfx: its names renamed, arm64's edge cases (the IR follows the backend
+    that compiled it: goalc's arm64 one here)."""
     flags = ["-std=c11", "-O2", f"-I{RUNTIME}", "-DG2C_SEM_ARM64"]
     flags += [f"-D{n}={n}_{sfx}" for n in renames(sfx)]
-    if sfx.endswith("32"):
-        flags.append("-DG2C_GPR32")
     return flags
 
 
@@ -72,32 +85,44 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return r
 
 
-def translate() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
+def translate_into(out: pathlib.Path, switches: dict[str, str], with_c: bool) -> None:
+    out.mkdir(parents=True, exist_ok=True)
     forms = ["(mi)"]
     for obj, src in FILES:
-        o = OUT.relative_to(ROOT) / obj
-        forms.append(f'(asm-file "{src}" :goal2c "{o}.c" :goal2ll "{o}.ll")')
+        o = out.relative_to(ROOT) / obj
+        c = f' :goal2c "{o}.c"' if with_c else ""
+        forms.append(f'(asm-file "{src}"{c} :goal2ll "{o}.ll")')
     cmd = [str(BIN / "goalc/goalc"), "-g", "jak1", "--proj-path", str(ROOT), "--disable-ansi"]
     cmd += ["-c", "(begin " + " ".join(forms) + ")"]
-    log = OUT / "translate.log"
+    log = out / "translate.log"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GOAL2C_")}
+    env.update(switches)
     with open(log, "w") as f:
-        r = subprocess.run(cmd, check=False, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT)
+        r = subprocess.run(cmd, check=False, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env=env)
     if r.returncode != 0:
         print(f"translate: goalc failed, see {log}")
         sys.exit(1)
     text = log.read_text(errors="replace")
     for obj, _ in FILES:
-        ours, game = OUT / f"{obj}.ll.o", ROOT / "out/jak1/obj" / f"{obj}.o"
+        ours, game = out / f"{obj}.ll.o", ROOT / "out/jak1/obj" / f"{obj}.o"
         if not game.exists() or ours.read_bytes() != game.read_bytes():
             print(f"translate: {obj}: goalc's object differs from the game's ({game})")
             sys.exit(1)
     pat = r"\[goal2(?:c|ll)\] (\S+): (\d+) functions translated, (\d+) not translated -> (\S+)"
     for obj, n, skipped, path in re.findall(pat, text):
-        print(f"translate: {obj}: {n} functions, {skipped} not -> {pathlib.Path(path).name}")
+        where = (ROOT / path).relative_to(OUT)
+        print(f"translate: {obj}: {n} functions, {skipped} not -> {where}")
+    for line in re.findall(r"\[goal2ll\]   (narrowed .*|typed convention: .*)", text):
+        print(f"translate:   {line}")
     if "not translated:" in text:
         print(f"translate: some functions weren't translated, see {log}")
         sys.exit(1)
+
+
+def translate() -> None:
+    translate_into(OUT, {}, True)
+    for name, switches in NARROWED.items():
+        translate_into(OUT / name, switches, False)
 
 
 def segments(obj_file: pathlib.Path) -> list[bytes]:
@@ -153,7 +178,10 @@ def gen() -> None:
             if a.startswith("i:"):
                 vals.append(int(a[2:]) & 0xFFFFFFFFFFFFFFFF)
             else:
-                vals.append(struct.unpack("<I", struct.pack("<f", float(a[2:])))[0])
+                # sign-extended, as goalc moves a float to a GPR (the typed calling convention
+                # relies on it; goalc-test passes (the-as float #x...), zero-extended)
+                bits = struct.unpack("<i", struct.pack("<f", float(a[2:])))[0]
+                vals.append(bits & 0xFFFFFFFFFFFFFFFF)
         cases.append((fn, kind, vals))
     out.append(
         "typedef struct {\n  const char* fn;\n  const char* kind;\n  int nargs;\n"
@@ -170,11 +198,17 @@ def gen() -> None:
     print(f"gen: bench_data.h ({len(cases)} math cases, {len(ref)} with goalc's result)")
 
     for obj, _ in FILES:
-        for sfx, src in (("ll64", f"{obj}.ll"), ("ll32", f"{obj}-gpr32.ll")):
+        for sfx, src, name in (
+            ("ll64", f"{obj}.ll", "ll64"),
+            ("lln", f"lln/{obj}.ll", "lln"),
+            ("lln", f"lln-host/{obj}.ll", "lln-host"),
+            ("llt", f"llt/{obj}.ll", "llt"),
+            ("llt", f"llt-host/{obj}.ll", "llt-host"),
+        ):
             text = (OUT / src).read_text()
             for n in renames(sfx):
                 text = re.sub(rf"@{n}\b", f"@{n}_{sfx}", text)
-            (OUT / f"{obj}.{sfx}.ll").write_text(text)
+            (OUT / f"{obj}.{name}.ll").write_text(text)
     print("gen: renamed IR for the variants")
 
 
@@ -195,7 +229,8 @@ def host_compile(cc: list[str], obj: str, sfx: str, src: pathlib.Path | None = N
     if sfx.startswith("c"):
         run([*cc, *c_flags(sfx), "-c", str(OUT / f"{obj}.c"), "-o", str(o)])
     else:
-        ll = src or OUT / f"{obj}.{sfx}.ll"
+        # this 64-bit machine gets lln and llt without 32-bit pointers (*-host)
+        ll = src or OUT / f"{obj}.{sfx + '-host' if sfx in ('lln', 'llt') else sfx}.ll"
         run([*cc, "-O2", "-Wno-override-module", "-c", "-x", "ir", str(ll), "-o", str(o)])
     return str(o)
 
@@ -390,16 +425,20 @@ def sizes(clang: str) -> None:
                 table[(mode, obj, sfx)] = code_bytes(o)
     lines = [f"gcc: {gcc_version}", f"clang: {version}", "bytes of code (nm -S, t/T symbols)"]
     for mode in ("thumb", "arm"):
-        lines.append(f"{mode}: file C LLVM LLVM/C | C-gpr32 LLVM-gpr32 LLVM/C")
+        lines.append(f"{mode}: file C LLVM LLVM/C | narrowed /LLVM | typed /LLVM")
         tot = [0, 0, 0, 0]
         for obj, _ in FILES:
             s = [table[(mode, obj, v)] for v in VARIANTS]
             tot = [a + b for a, b in zip(tot, s, strict=True)]
             lines.append(
-                f"  {obj} {s[0]} {s[1]} {s[1] / s[0]:.2f} | {s[2]} {s[3]} {s[3] / s[2]:.2f}"
+                f"  {obj} {s[0]} {s[1]} {s[1] / s[0]:.2f} | {s[2]} {s[2] / s[1]:.2f} | "
+                f"{s[3]} {s[3] / s[1]:.2f}"
             )
-        r64, r32 = tot[1] / tot[0], tot[3] / tot[2]
-        lines.append(f"  total {tot[0]} {tot[1]} {r64:.2f} | {tot[2]} {tot[3]} {r32:.2f}")
+        t = tot
+        lines.append(
+            f"  total {t[0]} {t[1]} {t[1] / t[0]:.2f} | {t[2]} {t[2] / t[1]:.2f} | "
+            f"{t[3]} {t[3] / t[1]:.2f}"
+        )
     (OUT / "sizes.txt").write_text("\n".join(lines) + "\n")
     for line in lines:
         print("sizes: " + line)

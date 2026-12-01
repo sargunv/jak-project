@@ -806,12 +806,12 @@ FileResult emit_file(FileEnv* env,
       out += "#ifndef G2C_PC_MIXED\n";
     }
     if (e.untranslated) {
-      out += fmt::format("  {{\"{}\", 0, 0, 0, 0, {}, {}, {}, {}}},\n", e.goal_name, flags,
+      out += fmt::format("  {{\"{}\", 0, 0, 0, 0, {}, {}, {}, {}, 0, 0}},\n", e.goal_name, flags,
                          e.loc.seg, e.loc.offset, e.loc.length);
     } else {
       out += fmt::format(
-          "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}}},\n", e.goal_name, e.c_name, e.nargs,
-          (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
+          "  {{\"{}\", (void*){}, {}, {}, {}, {}, {}, {}, {}, 0, 0}},\n", e.goal_name, e.c_name,
+          e.nargs, (!e.has_q && e.nargs > 6) ? "(void*)" + e.c_name + "__arr" : std::string("0"),
           e.has_q ? "(void*)" + e.c_name + "__q" : std::string("0"), flags, e.loc.seg, e.loc.offset,
           e.loc.length);
     }
@@ -819,7 +819,8 @@ FileResult emit_file(FileEnv* env,
       out += "#endif\n";
     }
   }
-  out += "  {0, 0, 0, 0, 0, 0, 0, 0, 0}\n};\n\n";
+  // (no typed entries: the typed convention is only in the LLVM IR)
+  out += "  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}\n};\n\n";
   out +=
       fmt::format("const g2c_file_info {}_info = {{\"{}\", {}_link, {}_funcs, {{{}, {}, {}}}}};\n",
                   file_c, obj_name, file_c, file_c, seg_sizes[0], seg_sizes[1], seg_sizes[2]);

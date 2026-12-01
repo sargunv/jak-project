@@ -583,7 +583,7 @@ void link_object(const char* name_in, ObjectFileHeader* ofh, u32 entry) {
   info->link();
   g_cur_ofh = nullptr;
 
-  int installed = 0, kernel = 0, missing = 0;
+  int installed = 0, kernel = 0, missing = 0, typed = 0;
   for (auto* e = info->funcs; e->name; e++) {
     if (e->flags & G2C_FN_TOP_LEVEL) {
       if (e->fn) {
@@ -616,14 +616,28 @@ void link_object(const char* name_in, ObjectFileHeader* ofh, u32 entry) {
       g_bootstrap_fn = at;
     }
     set_native(at, fn);
+    if (e->length >= 12) {
+      // the typed calling convention (goalc/c_backend/LLVMBackend.h): the typed entry and its
+      // signature's code, or nothing, so typed callers use the 64-bit entry.
+      // OG_VITA_NO_TYPED=1 leaves them out: every typed call then goes through its adapter.
+      static const bool no_typed = [] {
+        const char* e = getenv("OG_VITA_NO_TYPED");
+        return e && *e == '1';
+      }();
+      bool typed_entry = e->fn_typed && !no_typed;
+      u32* words = (u32*)host(at);
+      words[1] = typed_entry ? (u32)(uintptr_t)e->fn_typed : 0;
+      words[2] = typed_entry ? e->typed_sig : 0;
+      typed += typed_entry ? 1 : 0;
+    }
     installed++;
   }
   if (name == "gkernel") {
     g_sym_running = sym("running");
     g_sym_suspended = sym("suspended");
   }
-  lg::debug("[vita] {}: {} functions native ({} kernel, {} missing)", name, installed, kernel,
-            missing);
+  lg::debug("[vita] {}: {} functions native ({} kernel, {} missing, {} typed)", name, installed,
+            kernel, missing, typed);
 }
 
 u64 call_goal(u32 fn, u64 a, u64 b, u64 c, u64 pp) {

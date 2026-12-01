@@ -1,0 +1,29 @@
+# GOAL functions that run every frame in play (the kernel's process tree, joints and bones,
+# particles, collision helpers, res lookups, math), for narrow-measure.py --hot. Picked by role,
+# not by a profile: there's no profile of the Vita build yet.
+execute-process-tree
+iterate-process-tree
+search-process-tree
+(method 9 res-lump)
+(method 10 res-lump)
+(method 11 res-lump)
+vector-normalize!
+vector-length
+vector-vector-distance
+vector-matrix*!
+matrix*!
+quaternion->matrix
+quaternion-normalize!
+atan
+sin
+cos
+cspace<-transformq!
+joint-control-channel-eval
+ja-post
+draw-bones
+draw-bones-mtx-calc
+sp-process-block
+process-particles
+update-time-of-day
+find-ground-point
+ground-tween-update

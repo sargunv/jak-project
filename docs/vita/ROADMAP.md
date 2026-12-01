@@ -33,6 +33,16 @@ come after Jak 1; Jak 2's work has started (its own section below).
   builds both routes into one VPK, links clang's objects with VitaSDK, and runs
   in Vita3K with both agreeing. LLVM's code is 43% smaller over math.gc,
   vector.gc and res.gc. Speed on a Vita is still to measure.
+- Phase 2 is in goal2c's LLVM IR, and `vita:runtime` builds with it: GOAL
+  registers in 32 bits where that's exact (848k of 916k), and a typed calling
+  convention that passes pointer-like and float arguments and pointer-like
+  returns in 32 bits (6465 functions with a typed entry, 39k of 78k call sites).
+  The runtime's ARMv7 code is 9.1% smaller, 28 per-frame functions have 17%
+  fewer instructions and 32% fewer stack accesses, and the Vita still matches
+  the desktop frame for frame (`vita:replay-check` at three places, 4203 frames
+  each) and reaches all 74 continue points (`vita:suite`). The runtime logs
+  per-frame CPU time (`[perf]` lines). Speed on a Vita is still to measure: two
+  VPKs and the steps are ready.
 - Jak 1 runs on the Vita runtime in Vita3K. Without a display it boots to the
   title screen in about 5 s and, through the command channel, starts play at
   each of the 74 continue points on the disc with Jak in the level
@@ -266,8 +276,15 @@ Jak 1:
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
-8. Phase 2's 32-bit values, in the LLVM IR. Measure what a smaller GOAL memory
-   costs; replays compared with ARM traces from the desktop.
+8. Phase 2 on a Vita: run `opengoal-64bit.vpk` and `opengoal-narrow-typed.vpk`
+   (both in `~/.cache/jak-vita-port/bench-narrow/`, steps in the README's
+   [On a Vita](README.md#on-a-vita)) through the same deterministic play and
+   compare their `[perf]` lines, and run the updated bench. Then, if narrowing
+   pays: narrow more by proof (loop counters: `dotimes` keeps an `int` 64-bit,
+   which needs a range analysis), and find which structure-typed registers hold
+   something other than an address (level 2 breaks replays from frame 1). Calls
+   to the C kernel's functions with a typed signature go through an adapter (an
+   extra call): typed entries for them would remove it.
 9. The renderer in the game runtime: the distort sprites (heat haze) are off on
    the Vita (`OG_VITA_DISTORT=1`): their copy of the frame, a mid-frame
    `glBlitFramebuffer` from the render FBO, lost what the frame had drawn in
@@ -302,8 +319,29 @@ Jak 1:
     38.1 dB. The earlier bisects with `OG_RENDER_ONLY` were all black on the
     Vita for that reason. `vita:frame` now reports `pmode_alp` and `blackout`,
     and `vita:walk` draws a blacked-out place again 800 frames on.
+14. `vita-elf-create` failed once on a runtime build ("Cannot allocate 4580
+    bytes for SCE data at end of segment 0; segment 1 overlaps"): the linker
+    script starts the data segment at the next 64 KB, and when `.text` ends
+    within 4.5 KB of it there's no room for the module info. It depends on the
+    code size, so any change can hit it; a linker script with a gap would fix
+    it.
 
 ## How the plan changed
+
+- **Narrowing by proof, types only at calls.** The plan narrows pointers,
+  basics, symbols and `int32` by type. goalc's `+` on two `int32`s is a 64-bit
+  add typed `int32`, and some structure-typed registers in Jak 1 hold something
+  other than an address: narrowing those by type (level 2) makes
+  `vita:replay-check` differ from the first frame. So registers are narrowed
+  only where the IR proves it exact, and types are used at calls, where both
+  sides agree on a signature.
+- **Typed calls check the callee's signature.** A caller's view of a function
+  type and the callee's own can differ (`object` against a process type), and
+  the runtime calls GOAL functions with the 64-bit convention. So each function
+  keeps its 64-bit entry, the typed entry sits beside it in the function object
+  with its signature's code, and a caller calls it only when the codes match. A
+  `none` return can't be 32 bits: some callers use what such functions leave in
+  the return register (the DMA broke before the first level).
 
 - **The intro, not a level, sets the memory budget.** A new game's intro has
   village1 next to misty, then beach, then training, so three loads happen next
@@ -686,6 +724,21 @@ Vita runtime (phase 3):
       of long sessions running out of heap (Next item 5).
 - [ ] On a Vita.
 
+Phase 2, narrowing (goalc/c_backend/LLVMNarrow.h):
+
+- [x] 32-bit registers where exact (`GOAL2C_NARROW=1`), off/on per build;
+      `desktop:goal2c-suite --narrow 1` passes 35/35; `Goal2LLNarrow` tests.
+- [x] The typed calling convention (`GOAL2C_TYPED_CALLS=1`): typed entries,
+      signature codes in function objects, adapters; `OG_VITA_NO_TYPED=1` at
+      runtime. Vita3K: `vita:replay-check` matches at three places, `vita:suite`
+      74/74.
+- [x] Code size and instruction counts measured (below); `narrow-measure.py`.
+- [x] Per-frame CPU time in the runtime (`[perf]`, `vita-perf.py`).
+- [x] The bench compares the 64-bit IR with narrowed and typed IR; it passes on
+      the desktop and in Vita3K.
+- [ ] On a Vita: the bench, and the two runtime builds through the same play.
+- [ ] Level 2 (structure types assumed to hold addresses): breaks replays.
+
 Phase 0 spikes:
 
 - [x] Executable memory, in Vita3K. Hardware still to run.
@@ -701,7 +754,9 @@ Phase 0 spikes:
 - [ ] Phase 1: the ahead-of-time backend on desktop, in mixed mode, until all of
       Jak 1 runs translated and passes replays and level jumps. Done but for
       recorded play of the vehicle and boss mechanics, which needs a player.
-- [ ] Phase 2: 32-bit values by type, validated the same way.
+- [ ] Phase 2: 32-bit values by type, validated the same way. Done where exact,
+      with typed calls, in Vita3K and on the desktop; numbers on a Vita still to
+      take.
 - [x] Phase 3 milestone: Jak 1 boots without a display and reaches a level, in
       Vita3K (`vita:boot`). Replays and hardware still to do.
 - [ ] Phase 4: the Vita data bundle from an ISO, built on desktop.
@@ -1568,6 +1623,65 @@ code and mixed mode in hundreds of frames per check (578 of 2512 at
 `misty-start` with batch A in C). With `bones.gc` zeroing the blerc weights it
 differs in none at `village1-hut` and `misty-start`: the weights were most of
 it.
+
+### Narrowing and typed calls (phase 2)
+
+Method: `vita-goal2c.py --narrow N` with `GOAL2C_TYPED_CALLS` 0 or 1 for every
+configuration, then `narrow-measure.py` compiles each with clang 23.1.6 for the
+Cortex-A9 (Thumb-2, NEON, `-O2`, as the runtime build) and sums `.text` over the
+518 objects. Instruction counts are static, from `llvm-objdump`, for the 26
+functions of `vita/scripts/narrow-hot.txt` that run every frame in play (process
+tree, res-lump lookups, vector and matrix math, trigonometry, joints, bones,
+particles, time of day, ground probes), in brackets the instructions that touch
+the stack. Built 2026-11-30 on this Mac.
+
+| Configuration                  | Registers narrowed | `.text` bytes | vs 64-bit | Hot instructions (stack) |
+| ------------------------------ | ------------------ | ------------- | --------- | ------------------------ |
+| 64-bit (before)                | 0 of 916088        | 8656338       | 1.000     | 3724 (377)               |
+| narrowed where exact           | 770299             | 8642956       | 0.998     | 3708 (370)               |
+| level 2 (structure types)      | 852731             | 8483416       | 0.980     | 3627 (318)               |
+| typed calls only               | 0                  | 7879356       | 0.910     | 3119 (271)               |
+| **narrowed + typed (default)** | 847777             | 7870576       | 0.909     | 3101 (257)               |
+| level 2 + typed                | 858364             | 7846994       | 0.907     | 3095 (257)               |
+
+Narrowing alone barely changes the code: clang already drops the upper halves of
+most 64-bit math that only feeds 32-bit stores and addresses within a block. The
+calling convention is where the 64-bit registers cost: a GOAL `i64` argument
+takes a register pair, so a function's third argument goes on the stack. With
+typed calls, 6465 of the 10076 functions have a typed entry, and 39072 call
+sites call through a signature check (38632 still use the 64-bit convention:
+untyped `object` or integer arguments, or no type at the call). A typed call
+costs a load and compare of the callee's code before the call. Runtime VPK:
+11.42 MB against 11.84 MB.
+
+Correctness: `desktop:goal2c-suite --narrow 1` passes 35/35 (162452 frames). In
+Vita3K with the default build (narrowed + typed): `vita:replay-check` at
+training-start, misty-start and village1-hut, 4203 of 4203 frames with the same
+game state and DMA chain as the desktop, and `vita:suite` 74/74 (977 s). Level 2
+differs from frame 1 at training-start; narrowing alone and typed calls alone
+each match there too. Without the typed convention's fixes, the boot crashed:
+the 64-bit entry tail-called the typed one and wrote its stack arguments past
+the top of the stack (the runtime calls entries with fewer arguments than they
+declare), and a `none` return in 32 bits broke the DMA.
+
+The bench (`mise run vita:bench`, 599 calls): the narrowed and typed variants
+return the same and leave the same memory as the 64-bit IR after every call, on
+the desktop and in Vita3K (memory hash `d65b8e2a244b5393` everywhere). Thumb-2
+code of the three files: C 37826 bytes, LLVM 22946, narrowed 22816 (0.99), typed
+25776 (1.12): in these leaf-heavy files the typed variant adds a 64-bit entry
+and adapters per function, which the whole game's callers more than pay back.
+Vita3K's timing (not a Vita's): narrowed 1.00, typed 1.03 of LLVM; the bench
+calls every function through its 64-bit entry, which adds a call in the typed
+variant.
+
+The runtime's `[perf]` lines in Vita3K, through the same deterministic play
+(`vita-perf.py`, village1-hut, 3000 frames, no display): 5.86 ms of game thread
+per frame for the 64-bit build, 6.04 for narrowed + typed; with the display
+(1800 frames) 6.27 and 9.13 ms, and the render thread 26.6 and 67.8 ms. Vita3K's
+times move with this Mac's load (other jobs ran, load average about 20), and the
+render thread has no narrowed code, so these say nothing about a Vita.
+
+Hardware: none yet.
 
 ### goal2c's C against its LLVM IR (phase 0)
 

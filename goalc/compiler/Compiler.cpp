@@ -389,6 +389,19 @@ void Compiler::goal2c_object_file(FileEnv* env,
     }
   }
   if (!ll_path.empty()) {
+    // the typed calling convention's view of each function: the type its callers see, which is
+    // the method's declared type, or the symbol's for a named function, rather than the
+    // lambda's own (whose return type is the most specific one its body gives)
+    for (auto& fe : env->functions()) {
+      if (fe->method_id.has_value() && fe->method_function_type.arg_count() > 0) {
+        fe->lambda_type =
+            fe->method_function_type.substitute_for_method_call(fe->method_of_type_name);
+      } else if (const auto* declared = m_symbol_types.lookup(m_goos.intern_ptr(fe->name()));
+                 declared && declared->base_type() == "function" &&
+                 declared->arg_count() == fe->lambda_type.arg_count()) {
+        fe->lambda_type = *declared;
+      }
+    }
     // LLVM IR: native calls (<x>.ll), desktop mixed mode (<x>-mixed.ll) and 32-bit GPRs, for
     // measurement only (<x>-gpr32.ll). See goalc/c_backend/LLVMBackend.h.
     auto stem = ll_path.size() > 3 && ll_path.substr(ll_path.size() - 3) == ".ll"
@@ -409,6 +422,37 @@ void Compiler::goal2c_object_file(FileEnv* env,
     if (const char* vita = std::getenv("GOAL2C_LL_VITA"); vita && *vita == '1') {
       variants.resize(1);
       variants[0].opt.native_check = true;
+      variants[0].opt.ptr32 = true;  // the Vita's pointers are 32 bits
+    }
+    // GOAL2C_PTR32=1: the native file is for a 32-bit target without being the Vita runtime's
+    // (the bench)
+    if (const char* p = std::getenv("GOAL2C_PTR32"); p && *p == '1') {
+      for (auto& v : variants) {
+        v.opt.ptr32 = v.opt.ptr32 || (!v.opt.mixed && v.opt.gpr_bits == 64);
+      }
+    }
+    // GOAL2C_NARROW=1: GPRs kept in 32 bits where that's exact (LLVMNarrow.h); 2: also
+    // registers of structure types (basics, symbols...), assumed to hold GOAL addresses, in the
+    // files for a 32-bit target (GOAL2C_LL_VITA, GOAL2C_PTR32); 3: (pointer x) registers too
+    int narrow = 0;
+    if (const char* n = std::getenv("GOAL2C_NARROW"); n && *n) {
+      narrow = std::atoi(n);
+    }
+    // GOAL2C_TYPED_CALLS=1: the typed calling convention in the native files (not mixed mode,
+    // whose calls go through the runtime)
+    const char* typed_env = std::getenv("GOAL2C_TYPED_CALLS");
+    bool typed = typed_env && *typed_env == '1';
+    for (auto& v : variants) {
+      if (narrow >= 1 && v.opt.gpr_bits == 64) {
+        v.opt.narrow = true;
+        v.opt.narrow_types = narrow >= 2 && v.opt.ptr32;
+        v.opt.narrow_types_pointers = narrow >= 3 && v.opt.ptr32;
+        v.opt.types = &m_ts;
+      }
+      if (typed && v.opt.gpr_bits == 64 && !v.opt.mixed) {
+        v.opt.typed_calls = true;
+        v.opt.types = &m_ts;
+      }
     }
     for (auto& v : variants) {
       auto res = goal2c::emit_file_llvm(env, obj_name, locs, flocs, data, m_instr_set, v.opt);
@@ -416,6 +460,16 @@ void Compiler::goal2c_object_file(FileEnv* env,
       file_util::write_text_file(v.path, res.ir);
       lg::print("[goal2ll] {}: {} functions translated, {} not translated -> {}\n", obj_name,
                 res.translated.size(), res.skipped.size(), v.path);
+      if (v.opt.typed_calls) {
+        lg::print("[goal2ll]   typed convention: {} functions, {} call signatures\n",
+                  res.typed_functions, res.typed_call_sigs);
+      }
+      if (v.opt.narrow) {
+        lg::print(
+            "[goal2ll]   narrowed {} of {} GPR registers ({} by value, {} by use, {} by type)\n",
+            res.narrow_stats[1] + res.narrow_stats[2] + res.narrow_stats[3], res.narrow_stats[0],
+            res.narrow_stats[1], res.narrow_stats[2], res.narrow_stats[3]);
+      }
       for (auto& s : res.skipped) {
         lg::print("[goal2ll]   not translated: {}\n", s);
       }

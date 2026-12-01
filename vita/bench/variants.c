@@ -18,8 +18,8 @@
 
 BENCH_VARIANT(c64, 0)
 BENCH_VARIANT(ll64, 1)
-BENCH_VARIANT(c32, 2)
-BENCH_VARIANT(ll32, 3)
+BENCH_VARIANT(lln, 2)
+BENCH_VARIANT(llt, 3)
 
 #define BENCH_DEF(name, gpr32, sfx)                                     \
   {                                                                     \
@@ -31,6 +31,6 @@ BENCH_VARIANT(ll32, 3)
 const bench_variant_def bench_variant_defs[BENCH_NVARIANTS] = {
     BENCH_DEF("C", 0, c64),
     BENCH_DEF("LLVM", 0, ll64),
-    BENCH_DEF("C gpr32", 1, c32),
-    BENCH_DEF("LLVM gpr32", 1, ll32),
+    BENCH_DEF("LLVM narrow", 0, lln),
+    BENCH_DEF("LLVM typed", 0, llt),
 };

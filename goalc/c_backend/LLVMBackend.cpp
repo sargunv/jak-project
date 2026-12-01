@@ -9,7 +9,10 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "LLVMNarrow.h"
+
 #include "common/link_types.h"
+#include "common/type_system/TypeSystem.h"
 
 #include "goalc/compiler/Env.h"
 #include "goalc/compiler/IR.h"
@@ -75,6 +78,105 @@ int bits_of(const std::string& int_type) {
 //! uintptr_t's maximum, as an i64: 0xffffffff on a 32-bit target, -1 on a 64-bit one.
 constexpr const char* kUintptrMax = "ptrtoint (ptr inttoptr (i64 -1 to ptr) to i64)";
 
+}  // namespace
+
+namespace {
+bool pointer_like(const TypeSystem* ts, const TypeSpec& t) {
+  try {
+    return ts->tc(TypeSpec("structure"), t) || ts->tc(TypeSpec("pointer"), t) ||
+           ts->tc(TypeSpec("inline-array"), t);
+  } catch (std::exception&) {
+    return false;
+  }
+}
+}  // namespace
+
+char typed_class(const TypeSystem* ts,
+                 const TypeSpec& t_in,
+                 bool is_return,
+                 const std::string& method_type) {
+  // GOAL2C_TYPED_CLASSES limits the classes used, to find which one a problem comes from: p
+  // (pointer-like arguments), P (pointer-like returns), f (floats), n (none returns). Default
+  // "pPf": a none return as i32 drops the upper half of what the function leaves in its return
+  // register, and some callers use it (with n, the Vita runtime's DMA broke before the first
+  // level: DirectRenderer saw a GIF tag it doesn't support).
+  static const std::string allowed = [] {
+    const char* e = std::getenv("GOAL2C_TYPED_CLASSES");
+    return std::string(e ? e : "pPf");
+  }();
+  auto use = [&](char c) { return allowed.find(c) != std::string::npos; };
+  TypeSpec t = t_in;
+  if (t.base_type() == "_type_" && method_type != "#f" && !method_type.empty()) {
+    t = TypeSpec(method_type);
+  }
+  if (is_return && t.base_type() == "none") {
+    return use('n') ? 'n' : 'w';
+  }
+  if (pointer_like(ts, t)) {
+    return use(is_return ? 'P' : 'p') ? 'p' : 'w';
+  }
+  try {
+    if (ts->tc(TypeSpec("float"), t)) {
+      return use('f') ? 'f' : 'w';
+    }
+  } catch (std::exception&) {
+  }
+  return 'w';
+}
+
+std::string typed_signature(const TypeSystem* ts,
+                            const TypeSpec& fn_type,
+                            const std::string& method_type) {
+  if (!ts || fn_type.base_type() != "function" || fn_type.arg_count() == 0) {
+    return "";
+  }
+  std::string sig;
+  for (size_t i = 0; i < fn_type.arg_count(); i++) {
+    const auto& t = fn_type.get_arg(i);
+    bool ret = i + 1 == fn_type.arg_count();
+    if (t.base_type() == "_varargs_") {
+      return "";
+    }
+    // (128-bit arguments and returns: the callers and callees skip the typed convention)
+    if (ret) {
+      sig.push_back(':');
+    }
+    sig.push_back(typed_class(ts, t, ret, method_type));
+  }
+  return sig;
+}
+
+bool typed_signature_useful(const std::string& sig) {
+  for (char c : sig) {
+    if (c != 'w' && c != ':') {
+      return true;
+    }
+  }
+  return false;
+}
+
+u32 typed_signature_code(const std::string& sig) {
+  // FNV-1a, in 24 bits under a top byte of 0xff: never a GOAL address (the third word of a
+  // function object the runtime didn't install can be the next object's type)
+  u32 h = 2166136261u;
+  for (char c : sig) {
+    h ^= (u8)c;
+    h *= 16777619u;
+  }
+  return 0xff000000u | (h & 0xffffffu);
+}
+
+namespace {
+//! LLVM type of a typed class.
+const char* typed_ll(char c) {
+  return c == 'w' ? "i64" : "i32";
+}
+//! "pw:p" -> "pw_p", for adapter names.
+std::string sig_name(const std::string& sig) {
+  std::string s = sig;
+  std::replace(s.begin(), s.end(), ':', '_');
+  return s;
+}
 }  // namespace
 
 ///////////////////////////
@@ -210,6 +312,23 @@ std::string LLFunctionWriter::var(const RegVal* rv) {
     m_vars[id] = t;
   } else {
     ASSERT(it->second == t);
+  }
+  if (m_opt.narrow_types && m_opt.types && is_gpr(rv)) {
+    // pointer-like: every RegVal of this register has a structure (basics, symbols...), pointer
+    // or inline-array type
+    const auto& ts = rv->type();
+    bool p = false;
+    try {
+      // level 2: structures (basics, symbols, processes...); level 3: pointers too, which
+      // GOAL code does arithmetic on
+      p = m_opt.types->tc(TypeSpec("structure"), ts) ||
+          (m_opt.narrow_types_pointers && (m_opt.types->tc(TypeSpec("pointer"), ts) ||
+                                           m_opt.types->tc(TypeSpec("inline-array"), ts)));
+    } catch (std::exception&) {
+      p = false;
+    }
+    auto pit = m_var_ptr.find(id);
+    m_var_ptr[id] = (pit == m_var_ptr.end() ? true : pit->second) && p;
   }
   return fmt::format("%v{}", id);
 }
@@ -536,6 +655,42 @@ void LLFunctionWriter::call(const RegVal* ret,
     return;
   }
 
+  // the typed convention (LLOptions::typed_calls): the callee's typed entry if its signature
+  // is the one the caller's type gives, else an adapter to its 64-bit entry
+  if (m_opt.typed_calls && m_opt.types && !any_q) {
+    auto sig = typed_signature(m_opt.types, f->type());
+    if (typed_signature_useful(sig) && sig.size() == args.size() + 2) {
+      m_file->typed_sigs.insert(sig);
+      char ret_class = sig.back();
+      auto fo = mem_ptr(fv);
+      // after the 64-bit entry's pointer: the typed entry's, then the code (+4 and +8 on the
+      // Vita; +8 and +16 with 64-bit pointers, as in the desktop bench)
+      auto sp = emit(fmt::format("getelementptr ptr, ptr {}, i32 2", fo));
+      auto code = emit(fmt::format("load i32, ptr {}, align 4", sp));
+      auto ok = emit(fmt::format("icmp eq i32 {}, {}", code, (s32)typed_signature_code(sig)));
+      auto tpp = emit(fmt::format("getelementptr ptr, ptr {}, i32 1", fo));
+      auto tp = emit(fmt::format("load ptr, ptr {}, align 4", tpp));
+      auto target =
+          emit(fmt::format("select i1 {}, ptr {}, ptr @g2c_adapt_{}", ok, tp, sig_name(sig)));
+      std::string arglist;
+      for (size_t i = 0; i < vals.size(); i++) {
+        std::string v = vals[i];
+        if (sig[i] != 'w') {
+          v = from_gpr(v, "i32");
+        }
+        arglist += fmt::format("{}{} {}, ", "", typed_ll(sig[i]), v);
+      }
+      // the function object last, for the adapter (the typed entry doesn't declare it)
+      arglist += fmt::format("i32 {}", from_gpr(fv, "i32"));
+      auto r = emit(fmt::format("call {} {}({})", typed_ll(ret_class), target, arglist));
+      if (ret_class != 'w') {
+        r = to_gpr(r, "i32", ret_class == 'f');
+      }
+      write(ret, r);
+      return;
+    }
+  }
+
   // native: the function object holds the C function's pointer where its code would be
   // (G2C_NATIVE_FN), called with the caller's arity and the arguments' types
   auto fp = emit(fmt::format("load ptr, ptr {}", mem_ptr(fv)));
@@ -581,6 +736,13 @@ std::string LLFunctionWriter::finish(const std::string& name) {
   if (return_reg && !ret_is_q && !is_gpr(return_reg)) {
     unsupported("return that isn't a GPR or 128-bit");
   }
+  // the typed convention: one class per parameter, then the return's
+  if (!typed_sig.empty() &&
+      (has_q_signature() || typed_sig.size() != params.size() + 2 || m_opt.gpr_bits != 64)) {
+    typed_sig.clear();
+  }
+  const bool typed = !typed_sig.empty();
+  const char typed_ret = typed ? typed_sig.back() : 'w';
 
   // the return and the parameters' stores go in their own lists, then into the text
   int end_idx = (int)m_env->code().size();
@@ -616,6 +778,8 @@ std::string LLFunctionWriter::finish(const std::string& name) {
       std::string a = fmt::format("%a{}", i);
       if (param_is_q[i]) {
         write_q(params[i], a, kQ);
+      } else if (typed && typed_sig[i] != 'w') {
+        write(params[i], to_gpr(a, "i32", typed_sig[i] == 'f'));
       } else {
         write(params[i], a);
       }
@@ -626,10 +790,86 @@ std::string LLFunctionWriter::finish(const std::string& name) {
     m_body.resize(before);
   }
 
+  // the body, without indentation: labels end with ':', comments start with ';'
+  std::vector<std::string> code;
+  // every register is zero at entry, as goal2c's C locals are
+  for (auto& [id, t] : m_vars) {
+    code.push_back(fmt::format("store {} zeroinitializer, ptr %v{}", t, id));
+  }
+  for (auto& l : param_lines) {
+    code.push_back(l);
+  }
+  int last_ir = -2;
+  for (auto& [ir_idx, text] : m_body) {
+    if (ir_idx != last_ir) {
+      if (ir_idx >= 0 && ir_idx < end_idx) {
+        if (m_label_targets.count(ir_idx)) {
+          code.push_back(fmt::format("br label %L{}", ir_idx));
+          code.push_back(fmt::format("L{}:", ir_idx));
+        }
+        code.push_back(fmt::format("; {}", one_line(m_env->code().at(ir_idx)->print())));
+      }
+      last_ir = ir_idx;
+    }
+    if (!text.empty()) {
+      code.push_back(text);
+    }
+  }
+  code.push_back(fmt::format("br label %L{}", end_idx));
+  code.push_back(fmt::format("L{}:", end_idx));
+  for (auto& l : ret_lines) {
+    if (!l.empty()) {
+      code.push_back(l);
+    }
+  }
+  if (!return_reg) {
+    // what goalc leaves in the return register (track_return_reg)
+    code.push_back(fmt::format("%x0.ret = load {}, ptr %x0", gpr()));
+    ret_val = "%x0.ret";
+  }
+  if (typed && typed_ret != 'w') {
+    code.push_back(fmt::format("%ret.t = trunc i64 {} to i32", ret_val));
+    code.push_back("ret i32 %ret.t");
+  } else {
+    code.push_back(fmt::format("ret {} {}", return_reg && ret_is_q ? kQ : gpr(), ret_val));
+  }
+
+  auto var_types = m_vars;
+  if (m_opt.narrow && m_opt.gpr_bits == 64) {
+    NarrowInput in;
+    in.lines = &code;
+    in.ptr32 = m_opt.ptr32;
+    for (auto& [id, t] : m_vars) {
+      if (t == "i64") {
+        in.candidates.insert(id);
+        auto pit = m_var_ptr.find(id);
+        if (m_opt.narrow_types && pit != m_var_ptr.end() && pit->second) {
+          in.assumed[id] = kNarrowS | kNarrowZ;
+        }
+      }
+    }
+    NarrowStats st;
+    for (auto& [id, kind] : narrow_registers(in, &st)) {
+      (void)kind;
+      var_types[id] = "i32";
+    }
+    m_file->narrow_stats[0] += st.candidates;
+    m_file->narrow_stats[1] += st.by_value;
+    m_file->narrow_stats[2] += st.by_use;
+    m_file->narrow_stats[3] += st.by_type;
+  }
+
   std::string out;
-  out += fmt::format("define internal {} @{}(", ret_is_q ? kQ : gpr(), name);
-  for (size_t i = 0; i < params.size(); i++) {
-    out += fmt::format("{}{} %a{}", i ? ", " : "", param_is_q[i] ? kQ : gpr(), i);
+  if (typed) {
+    out += fmt::format("define internal {} @{}__t(", typed_ll(typed_ret), name);
+    for (size_t i = 0; i < params.size(); i++) {
+      out += fmt::format("{}{} %a{}", i ? ", " : "", typed_ll(typed_sig[i]), i);
+    }
+  } else {
+    out += fmt::format("define internal {} @{}(", ret_is_q ? kQ : gpr(), name);
+    for (size_t i = 0; i < params.size(); i++) {
+      out += fmt::format("{}{} %a{}", i ? ", " : "", param_is_q[i] ? kQ : gpr(), i);
+    }
   }
   out += ") nounwind {\nentry:\n";
   out += "  %mem = load ptr, ptr @g2c_mem\n";
@@ -639,51 +879,27 @@ std::string LLFunctionWriter::finish(const std::string& name) {
   for (auto& e : m_entry) {
     out += "  " + e + "\n";
   }
-  // every register is zero at entry, as goal2c's C locals are
-  for (auto& [id, t] : m_vars) {
+  for (auto& [id, t] : var_types) {
     out += fmt::format("  %v{} = alloca {}, align {}\n", id, t,
                        t == kQ || t == kI128 ? 16 : (t == "i32" || t == "float" ? 4 : 8));
   }
-  for (auto& [id, t] : m_vars) {
-    out += fmt::format("  store {} zeroinitializer, ptr %v{}\n", t, id);
-  }
-  for (auto& l : param_lines) {
-    out += "  " + l + "\n";
-  }
-  int last_ir = -2;
-  for (auto& [ir_idx, text] : m_body) {
-    if (ir_idx != last_ir) {
-      if (ir_idx >= 0 && ir_idx < end_idx) {
-        if (m_label_targets.count(ir_idx)) {
-          out += fmt::format("  br label %L{}\nL{}:\n", ir_idx, ir_idx);
-        }
-        out += fmt::format("  ; {}\n", one_line(m_env->code().at(ir_idx)->print()));
-      }
-      last_ir = ir_idx;
-    }
-    if (!text.empty()) {
-      bool is_label = text.back() == ':';
-      out += (is_label ? "" : "  ") + text + "\n";
-    }
-  }
-  out += fmt::format("  br label %L{}\nL{}:\n", end_idx, end_idx);
-  for (auto& l : ret_lines) {
-    if (!l.empty()) {
-      out += "  " + l + "\n";
-    }
-  }
-  if (return_reg) {
-    out += fmt::format("  ret {} {}\n", ret_is_q ? kQ : gpr(), ret_val);
-  } else {
-    out += fmt::format("  %x0.ret = load {}, ptr %x0\n  ret {} %x0.ret\n", gpr(), gpr());
+  for (auto& l : code) {
+    bool is_label = !l.empty() && l.back() == ':' && l[0] != ';';
+    out += (is_label ? "" : "  ") + l + "\n";
   }
   out += "}\n";
   if (!return_reg) {
     // %x0 (see track_return_reg): GOAL's first argument register at entry
     std::string init = !params.empty() && !param_is_q[0] ? "%a0" : "0";
+    std::string widen;
+    if (typed && !params.empty() && typed_sig[0] != 'w') {
+      // a typed entry's i32 argument, widened as the parameter's register is
+      widen = fmt::format("  %x0.a = {} i32 %a0 to i64\n", typed_sig[0] == 'f' ? "sext" : "zext");
+      init = "%x0.a";
+    }
     auto at = out.find("entry:\n");
-    out.insert(at + 7, fmt::format("  %x0 = alloca {}, align 8\n  store {} {}, ptr %x0\n", gpr(),
-                                   gpr(), init));
+    out.insert(at + 7, fmt::format("{}  %x0 = alloca {}, align 8\n  store {} {}, ptr %x0\n", widen,
+                                   gpr(), gpr(), init));
   }
   return out;
 }
@@ -710,6 +926,7 @@ struct TranslatedFunction {
   bool has_q = false;
   bool writes_pp = false;
   bool kernel_jump = false;
+  std::string typed_sig;
 };
 
 TranslatedFunction translate_function(FunctionEnv* fe,
@@ -722,6 +939,12 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   LLFunctionWriter w(fe, file, opt);
   w.check_constraints();
   w.tracks_return_reg = !has_return_value(fe);
+  if (opt.typed_calls && opt.types && !opt.mixed) {
+    auto sig = typed_signature(opt.types, fe->lambda_type, fe->method_of_type_name);
+    if (typed_signature_useful(sig)) {
+      w.typed_sig = sig;
+    }
+  }
   auto& code = fe->code();
   for (size_t i = 0; i < code.size(); i++) {
     w.begin_ir((int)i);
@@ -740,7 +963,78 @@ TranslatedFunction translate_function(FunctionEnv* fe,
   r.has_q = w.has_q_signature();
   r.writes_pp = w.writes_pp();
   r.kernel_jump = w.kernel_jump();
+  r.typed_sig = w.typed_sig;
   return r;
+}
+
+//! name(i64...): the 64-bit entry of a function with a typed one (name__t), for the runtime and
+//! callers that don't know its type.
+std::string typed_wrapper(const std::string& name, const std::string& sig) {
+  size_t n = sig.size() - 2;
+  char rc = sig.back();
+  std::string out = fmt::format("define internal i64 @{}(", name);
+  for (size_t i = 0; i < n; i++) {
+    out += fmt::format("{}i64 %a{}", i ? ", " : "", i);
+  }
+  out += ") nounwind {\n";
+  std::string args;
+  for (size_t i = 0; i < n; i++) {
+    if (sig[i] == 'w') {
+      args += fmt::format("{}i64 %a{}", i ? ", " : "", i);
+    } else {
+      out += fmt::format("  %x{} = trunc i64 %a{} to i32\n", i, i);
+      args += fmt::format("{}i32 %x{}", i ? ", " : "", i);
+    }
+  }
+  // Not inlined: the body stays once, in name__t. Not a tail call either: a tail call writes the
+  // typed arguments that go on the stack into this function's own incoming argument area, and the
+  // runtime calls 64-bit entries with fewer arguments than they declare (vk_call_on_stack passes
+  // 3), so that area can be past the top of the stack.
+  out += fmt::format("  %r = notail call {} @{}__t({}) noinline\n", typed_ll(rc), name, args);
+  if (rc == 'w') {
+    out += "  ret i64 %r\n}\n\n";
+  } else {
+    out +=
+        fmt::format("  %w = {} i32 %r to i64\n  ret i64 %w\n}}\n\n", rc == 'f' ? "sext" : "zext");
+  }
+  return out;
+}
+
+//! g2c_adapt_<sig>(typed args..., i32 f): a typed call to a function object without that typed
+//! entry calls its 64-bit entry.
+std::string typed_adapter(const std::string& sig, bool native_check) {
+  size_t n = sig.size() - 2;
+  char rc = sig.back();
+  std::string out = fmt::format("define internal {} @g2c_adapt_{}(", typed_ll(rc), sig_name(sig));
+  for (size_t i = 0; i < n; i++) {
+    out += fmt::format("{} %a{}, ", typed_ll(sig[i]), i);
+  }
+  out += "i32 %f) noinline nounwind {\n";
+  out += "  %mem = load ptr, ptr @g2c_mem\n";
+  out += "  %fz = zext i32 %f to i64\n";
+  out += "  %fo = getelementptr i8, ptr %mem, i64 %fz\n";
+  out += "  %p = load ptr, ptr %fo\n";
+  std::string fp = "%p";
+  if (native_check) {
+    out += "  %pc = call ptr @g2c_native_fn(ptr %p, i32 %f)\n";
+    fp = "%pc";
+  }
+  std::string args;
+  for (size_t i = 0; i < n; i++) {
+    if (sig[i] == 'w') {
+      args += fmt::format("{}i64 %a{}", i ? ", " : "", i);
+    } else {
+      out += fmt::format("  %x{} = {} i32 %a{} to i64\n", i, sig[i] == 'f' ? "sext" : "zext", i);
+      args += fmt::format("{}i64 %x{}", i ? ", " : "", i);
+    }
+  }
+  out += fmt::format("  %r = call i64 {}({})\n", fp, args);
+  if (rc == 'w') {
+    out += "  ret i64 %r\n}\n\n";
+  } else {
+    out += "  %t = trunc i64 %r to i32\n  ret i32 %t\n}\n\n";
+  }
+  return out;
 }
 
 //! name__q(g8, q8, qret), as goal2c's: GPR arguments from g8, 128-bit ones from q8, the 128-bit
@@ -955,6 +1249,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
     // top level, and untranslated functions (no function, so the runtime can put its own there)
     bool top_level = false;
     bool untranslated = false;
+    std::string typed_sig;  // the typed convention's signature, if it has a typed entry
   };
   std::vector<TableEntry> table;
   std::set<std::string> used_names;
@@ -985,6 +1280,10 @@ LLFileResult emit_file_llvm(FileEnv* env,
       auto tf = translate_function(fe, name, &state, opt);
       functions += fmt::format("; {}\n", one_line(goal_name));
       functions += tf.text + "\n";
+      if (!tf.typed_sig.empty()) {
+        functions += typed_wrapper(name, tf.typed_sig);
+        result.typed_functions++;
+      }
       if (tf.has_q) {
         functions += q_wrapper(name, tf, opt);
       } else if (tf.nargs > 6) {
@@ -992,6 +1291,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
       }
       TableEntry entry{goal_name,    name,           tf.nargs,    tf.has_q,
                        tf.writes_pp, tf.kernel_jump, location(fe)};
+      entry.typed_sig = tf.typed_sig;
       entry.top_level = is_top;
       table.push_back(entry);
       if (!is_top) {
@@ -1036,7 +1336,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
   out += fmt::format("; Generated by goal2c (LLVM IR{}{}) from {}. Do not edit.\n",
                      opt.mixed ? ", desktop mixed mode" : "",
                      opt.gpr_bits == 32 ? ", 32-bit GPRs" : "", obj_name);
-  out += "%g2c_func_entry = type { ptr, ptr, i32, ptr, ptr, i32, i32, i32, i32 }\n";
+  out += "%g2c_func_entry = type { ptr, ptr, i32, ptr, ptr, i32, i32, i32, i32, ptr, i32 }\n";
   out += "%g2c_file_info = type { ptr, ptr, ptr, [3 x i32] }\n\n";
   out += "@g2c_mem = external global ptr\n@g2c_pp_ptr = external global ptr\n";
   out += "declare i32 @g2c_rt_symbol(ptr) nounwind\n";
@@ -1097,6 +1397,11 @@ LLFileResult emit_file_llvm(FileEnv* env,
         "}\n\n";
   }
 
+  for (auto& sig : state.typed_sigs) {
+    out += typed_adapter(sig, opt.native_check && !opt.mixed);
+  }
+  result.typed_call_sigs = (int)state.typed_sigs.size();
+
   // link: resolve symbols, statics and function objects
   out += fmt::format("define void @{}_link() nounwind {{\n", file);
   int t = 0;
@@ -1145,7 +1450,7 @@ LLFileResult emit_file_llvm(FileEnv* env,
   out += "  ret void\n}\n\n";
   out += functions;
 
-  // {name, fn, nargs, fn_arr, fn_q, flags, seg, offset, length}
+  // {name, fn, nargs, fn_arr, fn_q, flags, seg, offset, length, fn_typed, typed_sig}
   out += fmt::format("@{}_funcs = constant [{} x %g2c_func_entry] [\n", file, table.size() + 1);
   for (auto& e : table) {
     // goal2c_rt.h's G2C_FN_WRITES_PP (1), G2C_FN_TOP_LEVEL (2), G2C_FN_UNTRANSLATED (4) and
@@ -1154,11 +1459,13 @@ LLFileResult emit_file_llvm(FileEnv* env,
                 (e.kernel_jump ? 8 : 0);
     out += fmt::format(
         "  %g2c_func_entry {{ ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, "
-        "i32 {} }},\n",
+        "i32 {}, ptr {}, i32 {} }},\n",
         str(e.goal_name), e.untranslated ? std::string("null") : "@" + e.name, e.nargs,
         (!e.untranslated && !e.has_q && e.nargs > 6) ? "@" + e.name + "__arr" : std::string("null"),
         (!e.untranslated && e.has_q) ? "@" + e.name + "__q" : std::string("null"), flags, e.loc.seg,
-        e.loc.offset, e.loc.length);
+        e.loc.offset, e.loc.length,
+        (!e.untranslated && !e.typed_sig.empty()) ? "@" + e.name + "__t" : std::string("null"),
+        (!e.untranslated && !e.typed_sig.empty()) ? (s32)typed_signature_code(e.typed_sig) : 0);
   }
   out += "  %g2c_func_entry zeroinitializer\n]\n";
   out += fmt::format(
@@ -1170,6 +1477,9 @@ LLFileResult emit_file_llvm(FileEnv* env,
                        strings[i].size() + 1, ll_cstring(strings[i]));
   }
   result.ir = out;
+  for (int i = 0; i < 4; i++) {
+    result.narrow_stats[i] = state.narrow_stats[i];
+  }
   return result;
 }
 
