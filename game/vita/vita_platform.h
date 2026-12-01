@@ -22,6 +22,10 @@
 #define OG_VITA_JAK1_MAIN_MB 280
 #define OG_VITA_LEVEL_HEAP_MB 56
 #define OG_VITA_JAK1_GL_EXTRA_MB 40
+// Jak 2's and 3's: newlib's heap and the level heap share OG_VITA_JAK2_MAIN_MB, and vitaGL's main memory
+// pool has 72 MB (vita_display.cpp).
+#define OG_VITA_JAK2_MAIN_MB 216
+#define OG_VITA_JAK2_LEVEL_HEAP_MB 60
 
 namespace vita {
 
@@ -43,6 +47,15 @@ size_t largest_free_block();
 //! Allocations on the calling thread (the renderer's loader) come from the level heap, a block of
 //! their own, while it has room (vita_platform.cpp).
 void use_level_heap();
+//! While one is alive, the calling thread's allocations also come from the level heap: the
+//! renderer's thread while it sets up a level's draws (index lists and the like, which live as
+//! long as the level). One thread at a time (the renderer's).
+struct LevelAllocations {
+  LevelAllocations();
+  ~LevelAllocations();
+  LevelAllocations(const LevelAllocations&) = delete;
+  LevelAllocations& operator=(const LevelAllocations&) = delete;
+};
 //! The level heap's use, for the heartbeat ("" without one).
 std::string level_heap_stats();
 

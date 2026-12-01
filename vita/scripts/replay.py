@@ -16,8 +16,15 @@ Steps (--steps picks some):
    Without libshacccg.suprx in Vita3K, the app only checks the data and draws nothing, and the
    comparison is skipped.
 
+--capture FILE skips step 1 and draws a capture made elsewhere (any game: the game runtime's own,
+as vita:frame's vita.fcap, or the desktop's): step 2 draws it with all its levels at the Vita's
+size (desktop-all.png) and keeps the levels that frame needs, then desktop.png; output in
+out/vita/replay/[<game>/]capture-<the file's folder>/ (<game>/ for Jak 2 and on).
+
+    mise run vita:replay --capture out/vita/frame/jak2/oracle-start-1600/vita.fcap --only generic
+
 Output in out/vita/replay/<place>-<frame>/. Needs mise run desktop:build (gk, render-replay),
-the game's data in out/jak1, and mise run vita:build. Uses Pillow (mise run adds it).
+the game's data in out/<game>, and mise run vita:build. Uses Pillow (mise run adds it).
 """
 
 import argparse
@@ -42,7 +49,7 @@ sys.path.insert(0, str(ROOT / "vita/scripts"))
 image_diff = __import__("image-diff")
 
 
-def capture(place: str, frame: int, out: pathlib.Path) -> None:
+def capture(place: str, frame: int, out: pathlib.Path, game: str = "jak1") -> None:
     config = tempfile.mkdtemp(prefix="vita-replay-")
     env = dict(
         os.environ,
@@ -56,7 +63,7 @@ def capture(place: str, frame: int, out: pathlib.Path) -> None:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    cmd = [str(GK), "--disable-ansi", "--game", "jak1", "--port", str(port)]
+    cmd = [str(GK), "--disable-ansi", "--game", game, "--port", str(port)]
     cmd += ["--proj-path", str(ROOT), "--config-path", config, "--", "-boot", "-fakeiso"]
     shot = out / f"frame-{frame:05}.png"
     with open(out / "gk.log", "w") as log:
@@ -107,8 +114,11 @@ def compare(a: pathlib.Path, b: pathlib.Path, diff: pathlib.Path, resize=False) 
     return result
 
 
-def prune_levels(out: pathlib.Path, levels: list[str]) -> list[str]:
-    """Drop each level whose absence leaves render-replay's frame identical to the game's.
+def prune_levels(
+    out: pathlib.Path, levels: list[str], reference: str = "game.png", res=GAME_RES
+) -> list[str]:
+    """Drop each level whose absence leaves render-replay's frame identical to the reference (the
+    game's screenshot, or the capture drawn with all its levels at res).
 
     The frame's renderers look up every loaded level, but often draw from fewer, and the Vita
     has the memory for few levels while their textures aren't compressed."""
@@ -117,23 +127,25 @@ def prune_levels(out: pathlib.Path, levels: list[str]) -> list[str]:
         trial = [k for k in kept if k != level]
         if not trial:
             continue
-        render_replay(out, "prune.png", GAME_RES, trial)
-        if compare(out / "game.png", out / "prune.png", out / "prune-diff.png")["mean"] == 0:
+        render_replay(out, "prune.png", res, trial)
+        if compare(out / reference, out / "prune.png", out / "prune-diff.png")["mean"] == 0:
             kept = trial
     for name in ["prune.png", "prune-diff.png", "prune.log", "prune.shaders.json"]:
         (out / name).unlink(missing_ok=True)
     return kept
 
 
-def levels_of(out: pathlib.Path) -> list[str]:
-    for line in (out / "desktop-game-res.log").read_text().splitlines():
+def levels_of(out: pathlib.Path, log: str = "desktop-game-res.log") -> list[str]:
+    for line in (out / log).read_text().splitlines():
         if "frame replay:" in line and "levels loaded:" in line:
             names = line.split("levels loaded:")[1].split(", memory")[0]
             return [n.strip() for n in names.split(",") if n.strip()]
     raise SystemExit("couldn't find the capture's levels in render-replay's log")
 
 
-def vita(out: pathlib.Path, seconds: int, only: list[str], multidraw: bool) -> dict:
+def vita(
+    out: pathlib.Path, seconds: int, only: list[str], multidraw: bool, game: str = "jak1"
+) -> dict:
     # A Vita3K state folder of its own (vita3k-run.sh's OG_VITA3K_STATE), so other runs at the
     # same time don't touch its memory card
     home = pathlib.Path(os.environ["VITA3K_HOME"])
@@ -157,7 +169,7 @@ def vita(out: pathlib.Path, seconds: int, only: list[str], multidraw: bool) -> d
         shutil.copy(default, shacccg)
     data = ux0 / "data/opengoal"
     (data / "replay").mkdir(parents=True, exist_ok=True)
-    (data / "out/jak1/fr3").mkdir(parents=True, exist_ok=True)
+    (data / f"out/{game}/fr3").mkdir(parents=True, exist_ok=True)
     shutil.copy(out / "capture.fcap", data / "replay/capture.fcap")
     shutil.copy(out / "levels.txt", data / "replay/levels.txt")
     (data / "replay/multidraw").unlink(missing_ok=True)
@@ -168,7 +180,7 @@ def vita(out: pathlib.Path, seconds: int, only: list[str], multidraw: bool) -> d
     if only:
         only_txt.write_text("".join(f"{name}\n" for name in only))
     for level in ["GAME", *(out / "levels.txt").read_text().split()]:
-        shutil.copy(ROOT / f"out/jak1/fr3/{level}.fr3", data / f"out/jak1/fr3/{level}.fr3")
+        shutil.copy(ROOT / f"out/{game}/fr3/{level}.fr3", data / f"out/{game}/fr3/{level}.fr3")
     run_dir = out / "vita3k"
     cmd = ["vita/tools/vita3k-run.sh", str(VPK), "--out", str(run_dir)]
     cmd += ["--timeout", str(seconds), "--log", "ux0:data/opengoal/replay.log"]
@@ -212,15 +224,37 @@ def main() -> int:
         help="draw only these kinds of renderers, comma-separated (tfrag,tie,shrub,merc,generic,"
         "sprite,ocean,other, or part of a renderer's name), on both sides",
     )
+    parser.add_argument("--game", default="jak1", help="the game of --capture's levels")
+    parser.add_argument(
+        "--capture",
+        type=pathlib.Path,
+        help="draw this frame capture (.fcap) instead of capturing --place's frame",
+    )
     args = parser.parse_args()
     steps = args.steps.split(",")
-    out = ROOT / "out/vita/replay" / f"{args.place}-{args.frame}"
-    out.mkdir(parents=True, exist_ok=True)
-
-    report: dict = {"place": args.place, "frame": args.frame}
+    if args.capture:
+        capture_file = args.capture.resolve()
+        game_dir = "" if args.game == "jak1" else f"{args.game}/"
+        # not <place>-<frame>/, which holds the desktop's own capture of that frame (vita:frame)
+        out = ROOT / "out/vita/replay" / f"{game_dir}capture-{capture_file.parent.name}"
+        out.mkdir(parents=True, exist_ok=True)
+        report: dict = {"capture": str(args.capture), "game": args.game}
+        steps = [step for step in steps if step != "capture"]
+        if capture_file != (out / "capture.fcap").resolve():
+            shutil.copy(capture_file, out / "capture.fcap")
+    else:
+        out = ROOT / "out/vita/replay" / f"{args.place}-{args.frame}"
+        out.mkdir(parents=True, exist_ok=True)
+        report = {"place": args.place, "frame": args.frame}
     if "capture" in steps:
         capture(args.place, args.frame, out)
-    if "desktop" in steps:
+    if "desktop" in steps and args.capture:
+        render_replay(out, "desktop-all.png", VITA_RES)
+        levels = prune_levels(out, levels_of(out, "desktop-all.log"), "desktop-all.png", VITA_RES)
+        (out / "levels.txt").write_text("".join(f"{level}\n" for level in levels))
+        report["levels"] = levels
+        render_replay(out, "desktop.png", VITA_RES, levels)
+    elif "desktop" in steps:
         render_replay(out, "desktop-game-res.png", GAME_RES)
         report["replay_vs_game"] = compare(
             out / "game.png", out / "desktop-game-res.png", out / "diff-replay.png"
@@ -235,7 +269,7 @@ def main() -> int:
         levels = (out / "levels.txt").read_text().split()
         render_replay(out, f"desktop-{'-'.join(only)}.png", VITA_RES, levels, only)
     if "vita" in steps:
-        report["vita"] = vita(out, args.seconds, only, args.multidraw)
+        report["vita"] = vita(out, args.seconds, only, args.multidraw, args.game)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     print(f"Output in {out.relative_to(ROOT)}")

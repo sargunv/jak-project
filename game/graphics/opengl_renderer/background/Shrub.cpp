@@ -9,6 +9,9 @@
 #include "common/log/log.h"
 
 #include "game/graphics/opengl_renderer/FrameCapture.h"
+#ifdef __vita__
+#include "game/vita/vita_platform.h"
+#endif
 
 Shrub::Shrub(const std::string& name, int my_id) : BucketRenderer(name, my_id) {
   m_color_result.resize(TIME_OF_DAY_COLOR_COUNT);
@@ -241,6 +244,10 @@ void Shrub::set_up_vita_chunks(Tree& out,
 #endif
 
 void Shrub::update_load(const LevelData* loader_data) {
+#ifdef __vita__
+  // the level's draws live as long as the level: in the level heap, not among newlib's blocks
+  vita::LevelAllocations level_allocations;
+#endif
   const tfrag3::Level* lev_data = loader_data->level.get();
   // We changed level!
   discard_tree_cache();

@@ -4,6 +4,7 @@
 
 #include "common/util/FileUtil.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/overlord/common/srpc.h"
 #include "game/overlord/jak2/iso_queue.h"
 #include "game/overlord/jak2/streamlist.h"
@@ -241,6 +242,11 @@ void LoadMusic(char* param_1, snd::BankHandle* param_2) {
 
 void UnLoadMusic(snd::BankHandle* param_1) {
   gMusicFadeDir = -1;
+  // goal2c deterministic mode: the EE waits for this RPC (kdgo.cpp RpcBusy) and makes no vsync
+  // meanwhile, and only vsyncs run the VBlank_Handler that fades the music out: no fade
+  if (goal2c_runtime::deterministic_mode()) {
+    gMusicFade = 0;
+  }
   if (gMusicFade != 0) {
     do {
       DelayThread(1000);

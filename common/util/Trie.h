@@ -2,6 +2,10 @@
 
 #include <string>
 #include <vector>
+#ifdef __vita__
+#include <algorithm>
+#include <utility>
+#endif
 
 #include "common/util/Assert.h"
 
@@ -50,20 +54,60 @@ class Trie {
 
   struct Node {
     T* value = nullptr;
+#ifdef __vita__
+    // On the Vita a node keeps only the children it has, sorted by character: a table of 256 is
+    // 1 KB a node there, and the font banks' tries (common/util/font), all built at startup, took
+    // about 30 MB of its main memory (docs/vita/ROADMAP.md).
+    std::vector<std::pair<unsigned char, Node*>> children;
+
+    Node* child(unsigned char c) const {
+      auto it = std::lower_bound(children.begin(), children.end(), c,
+                                 [](const auto& e, unsigned char k) { return e.first < k; });
+      return it != children.end() && it->first == c ? it->second : nullptr;
+    }
+    Node* make_child(unsigned char c) {
+      auto it = std::lower_bound(children.begin(), children.end(), c,
+                                 [](const auto& e, unsigned char k) { return e.first < k; });
+      if (it != children.end() && it->first == c) {
+        return it->second;
+      }
+      return children.insert(it, {c, new Node()})->second;
+    }
+    template <typename F>
+    void for_each_child(F&& f) const {
+      for (const auto& e : children) {
+        f(e.second);
+      }
+    }
+#else
     Node* children[CHAR_SIZE] = {0};
+
+    Node* child(unsigned char c) const { return children[c]; }
+    Node* make_child(unsigned char c) {
+      if (!children[c]) {
+        children[c] = new Node();
+      }
+      return children[c];
+    }
+    template <typename F>
+    void for_each_child(F&& f) const {
+      for (auto child : children) {
+        if (child) {
+          f(child);
+        }
+      }
+    }
+#endif
 
     void delete_children() {
       if (value) {
         delete value;
         value = nullptr;
       }
-      for (auto child : children) {
-        if (child) {
-          child->delete_children();
-          delete child;
-          child = nullptr;
-        }
-      }
+      for_each_child([](Node* child) {
+        child->delete_children();
+        delete child;
+      });
     }
 
     /*!
@@ -83,11 +127,7 @@ class Trie {
 
       } else {
         // still more to go
-        char first = *str;
-        if (!children[idx(first)]) {
-          children[idx(first)] = new Node();
-        }
-        return children[idx(first)]->insert(str + 1, obj);
+        return make_child(idx(*str))->insert(str + 1, obj);
       }
     }
 
@@ -104,11 +144,7 @@ class Trie {
         return value;
       } else {
         // still more to go
-        char first = *str;
-        if (!children[idx(first)]) {
-          children[idx(first)] = new Node();
-        }
-        return children[idx(first)]->bracket_operator(str + 1, inserted);
+        return make_child(idx(*str))->bracket_operator(str + 1, inserted);
       }
     }
 
@@ -116,8 +152,8 @@ class Trie {
       if (!*str) {
         return value;
       }
-      if (children[idx(*str)]) {
-        return children[idx(*str)]->lookup(str + 1);
+      if (const Node* next = child(idx(*str))) {
+        return next->lookup(str + 1);
       }
       return nullptr;
     }
@@ -126,11 +162,7 @@ class Trie {
       if (value) {
         result.push_back(value);
       }
-      for (auto child : children) {
-        if (child) {
-          child->get_all_children(result);
-        }
-      }
+      for_each_child([&](const Node* child) { child->get_all_children(result); });
     }
 
     std::vector<T*> lookup_prefix(const char* str) const {
@@ -139,8 +171,8 @@ class Trie {
         get_all_children(result);
         return result;
       } else {
-        if (children[idx(*str)]) {
-          return children[idx(*str)]->lookup_prefix(str + 1);
+        if (const Node* next = child(idx(*str))) {
+          return next->lookup_prefix(str + 1);
         } else {
           return {};
         }
@@ -153,7 +185,7 @@ class Trie {
 
       for (int j = off; j < (int)in.size(); ++j) {
         unsigned char c = static_cast<unsigned char>(in[j]);
-        node = node->children[c];
+        node = node->child(c);
         if (!node) {
           break;
         }

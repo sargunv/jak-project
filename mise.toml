@@ -190,7 +190,7 @@ description = "Translate the renderer's shaders as the Vita build does (vitaGL's
 run = "python3 vita/scripts/check-vita-shaders.py"
 
 [tasks."vita:replay"]
-description = "Capture a Jak 1 frame on the desktop, draw it with the Vita's renderer in Vita3K, and compare the screenshots"
+description = "Capture a Jak 1 frame on the desktop (or take any game's capture with --capture), draw it with the Vita's renderer in Vita3K, and compare the screenshots"
 run = "uv run --no-project --with pillow==12.1.0 python vita/scripts/replay.py"
 
 [tasks."vita:run"]
@@ -262,13 +262,14 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-boot.py --game "${usage_game}" --timeout "${usage_timeout}" ${usage_place:+--place "$usage_place"} $([[ ${usage_audio:-false} == true ]] && echo --audio) $([[ ${usage_walk:-false} == true ]] && echo --walk)'
 
 [tasks."vita:frame"]
-description = "Draw a frame of Jak 1 at a continue point in the Vita runtime with the display, and compare it with the desktop's"
+description = "Draw a frame of Jak 1 (or 2) at a continue point in the Vita runtime with the display, and compare it with the desktop's"
 usage = '''
 flag "--place <point>" default="training-start" help="Continue point to jump to"
 flag "--frame <frame>" default="1400" help="Game frame to draw and compare"
+flag "--game <game>" default="jak1" help="jak1 or jak2"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
-run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --place "${usage_place}" --frame "${usage_frame}"'
+run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --game "${usage_game}" --place "${usage_place}" --frame "${usage_frame}"'
 
 [tasks."vita:mechanics"]
 description = "Ride the flut flut, start the boss fights (Klaww, the dark eco plant) and beat Gol and Maia's robot on the Vita runtime in Vita3K"
@@ -280,13 +281,14 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-mechanics.py $([[ ${usage_display:-false} == true ]] && echo --display) ${usage_check:-}'
 
 [tasks."vita:walk"]
-description = "Draw a frame of every Jak 1 level in the Vita runtime with the display and put it next to the desktop's (out/vita/walk/sheet.png)"
+description = "Draw a frame of every Jak 1 (or 2) level in the Vita runtime with the display and put it next to the desktop's (out/vita/walk[-jak2]/sheet.png)"
 usage = '''
 flag "--places <points>" default="" help="Comma-separated continue points (default: one per level)"
 flag "--frame <frame>" default="1600" help="Game frame to draw and compare"
+flag "--game <game>" default="jak1" help="jak1 or jak2"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
-run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-walk.py --frame "${usage_frame}" ${usage_places:+--places "$usage_places"}'
+run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-walk.py --game "${usage_game}" --frame "${usage_frame}" ${usage_places:+--places "$usage_places"}'
 
 [tasks."vita:platform"]
 description = "Check the Vita runtime's audio (against the desktop's), input and saves in Vita3K"
@@ -295,14 +297,21 @@ env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOM
 run = 'python3 vita/scripts/vita-platform.py "${usage_check}"'
 
 [tasks."vita:play"]
-description = "Play Jak 1 in Vita3K from boot through Geyser Rock (its cells given) into Sandover with the display and sound, pad input through the command channel, then load the save"
+description = "Play Jak 1 in Vita3K from boot through Geyser Rock (its cells given) into Sandover (Jak 2: New Game, the intro, the prison; Jak 3: New Game, the intro, the arena) with the display and sound, pad input through the command channel, then load the save"
 usage = '''
-flag "--start <point>" help="Start this continue point instead of a new game and the intro"
+flag "--start <point>" help="Start this continue point instead of a new game and the intro (Jak 1)"
 flag "--no-restore" help="Don't boot again to load the save"
-flag "--play-course" help="Play the training course by pad for Geyser Rock's four cells (slow, fragile) instead of giving them"
+flag "--play-course" help="Play the training course by pad for Geyser Rock's four cells (slow, fragile) instead of giving them (Jak 1)"
+flag "--game <game>" default="jak1" help="jak1 (vita-play.py), jak2 (vita-play-jak2.py) or jak3 (vita-play-jak3.py)"
 '''
 env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
-run = 'python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_play_course:-false} == true ]] && echo --play-course)'
+run = '''
+if [[ ${usage_game} == jak2 || ${usage_game} == jak3 ]]; then
+  python3 vita/scripts/vita-play-${usage_game}.py $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore)
+else
+  python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_play_course:-false} == true ]] && echo --play-course)
+fi
+'''
 
 [tasks."vita:suite"]
 description = "Start play at every continue point of Jak 1 (or Jak 2's and 3's suite places) on the Vita runtime in Vita3K and check each level loads"

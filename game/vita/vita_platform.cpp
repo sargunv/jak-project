@@ -49,11 +49,11 @@ int _newlib_heap_size_user = 160 * 1024 * 1024;
 // intro has village1, misty and then beach or training, didn't fit in 256 (docs/vita/ROADMAP.md).
 // Jak 2 and 3 give 64 MB of it to vitaGL's own main memory pool instead (vita_display.cpp): what
 // doesn't fit in video memory then stays out of newlib's heap, where its long-lived blocks among
-// the loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB. Jak 1
-// gives the level heap (below) and vitaGL's bigger pool (vita_display.cpp) part of it.
+// the loader's short-lived ones left Jak 2's title with 100 MB free in pieces under 1 MB. Each
+// game gives the level heap (below) part of it, and Jak 1 vitaGL's bigger pool (vita_display.cpp).
 int _newlib_heap_size_user =
     (OG_VITA_GAME[3] != '1'
-         ? 216
+         ? OG_VITA_JAK2_MAIN_MB - OG_VITA_JAK2_LEVEL_HEAP_MB
          : OG_VITA_JAK1_MAIN_MB - OG_VITA_LEVEL_HEAP_MB - OG_VITA_JAK1_GL_EXTRA_MB) *
     1024 * 1024;
 #endif
@@ -182,7 +182,8 @@ namespace {
 #if defined(OG_VITA_NO_RENDERER)
 constexpr u32 kLevelHeap = 0;
 #else
-constexpr u32 kLevelHeap = (OG_VITA_GAME[3] == '1' ? OG_VITA_LEVEL_HEAP_MB : 0) * 1024 * 1024;
+constexpr u32 kLevelHeap =
+    (OG_VITA_GAME[3] == '1' ? OG_VITA_LEVEL_HEAP_MB : OG_VITA_JAK2_LEVEL_HEAP_MB) * 1024 * 1024;
 #endif
 SceClibMspace g_level_heap = nullptr;
 char* g_level_lo = nullptr;
@@ -195,8 +196,14 @@ inline u32 thread_tls() {
   asm volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
   return v;
 }
-// set by the loader thread around newlib functions that work on newlib's chunks themselves
+// Another thread whose allocations go to the level heap for a while (vita::LevelAllocations: the
+// renderer's thread while it sets up a level's draws), by its TLS pointer, and how deep it is.
+std::atomic<u32> g_scope_thread{0};
+u32 g_scope_depth = 0;
+// set by the loader thread (and the scope's) around newlib functions that work on newlib's chunks
+// themselves; one each, as both threads can be in such a function at once
 bool g_level_bypass = false;
+bool g_scope_bypass = false;
 SceKernelLwMutexWork g_level_lock;
 u32 g_level_fallbacks = 0;
 u64 g_level_fallback_bytes = 0;
@@ -205,12 +212,23 @@ u64 g_level_in_use = 0, g_level_peak = 0;  // (the mspace's own stats are zero i
 inline bool in_level_heap(const void* p) {
   return (const char*)p >= g_level_lo && (const char*)p < g_level_hi;
 }
-inline bool on_level_thread() {
-  u32 t = g_level_thread.load(std::memory_order_relaxed);
-  return t && thread_tls() == t;
+//! The calling thread's bypass flag if its allocations go to the level heap, else null.
+inline bool* level_thread_bypass() {
+  const u32 tls = thread_tls();
+  if (tls == g_level_thread.load(std::memory_order_relaxed) && tls) {
+    return &g_level_bypass;
+  }
+  if (tls == g_scope_thread.load(std::memory_order_relaxed) && tls) {
+    return &g_scope_bypass;
+  }
+  return nullptr;
 }
 inline bool for_level_heap() {
-  return g_level_heap && on_level_thread() && !g_level_bypass;
+  if (!g_level_heap) {
+    return false;
+  }
+  const bool* bypass = level_thread_bypass();
+  return bypass && !*bypass;
 }
 struct LevelLock {
   LevelLock() { sceKernelLockLwMutex(&g_level_lock, 1, nullptr); }
@@ -315,14 +333,14 @@ void* __wrap__realloc_r(struct _reent* r, void* old, size_t size) {
     }
   } else {
     // newlib's realloc of its own block (its _malloc_r is wrapped, so keep it in newlib's heap)
-    const bool mine = on_level_thread();
-    const bool bypass = g_level_bypass;
-    if (mine) {
-      g_level_bypass = true;
+    bool* bypass = level_thread_bypass();
+    const bool was = bypass && *bypass;
+    if (bypass) {
+      *bypass = true;
     }
     p = __real__realloc_r(r, old, size);
-    if (mine) {
-      g_level_bypass = bypass;
+    if (bypass) {
+      *bypass = was;
     }
   }
   set_owner(p, __builtin_return_address(0));
@@ -334,9 +352,10 @@ void* __wrap__calloc_r(struct _reent* r, size_t n, size_t size) {
       return p;
     }
     // newlib's calloc clears the block by its chunk header: keep its malloc in newlib's heap
-    g_level_bypass = true;
+    bool* bypass = level_thread_bypass();
+    *bypass = true;
     void* p = __real__calloc_r(r, n, size);
-    g_level_bypass = false;
+    *bypass = false;
     return p;
   }
   return __real__calloc_r(r, n, size);
@@ -344,9 +363,10 @@ void* __wrap__calloc_r(struct _reent* r, size_t n, size_t size) {
 void* __wrap__memalign_r(struct _reent* r, size_t align, size_t size) {
   // newlib's memalign splits the block its malloc returns by its chunk headers
   if (for_level_heap()) {
-    g_level_bypass = true;
+    bool* bypass = level_thread_bypass();
+    *bypass = true;
     void* p = __real__memalign_r(r, align, size);
-    g_level_bypass = false;
+    *bypass = false;
     return p;
   }
   return __real__memalign_r(r, align, size);
@@ -361,6 +381,21 @@ void use_level_heap() {
           (unsigned)sceKernelGetThreadId(), (unsigned)g_level_thread.load(), thread_tls(),
           in_level_heap(probe) ? "in it" : "not in it", level_heap_stats().c_str());
   free(probe);
+}
+
+LevelAllocations::LevelAllocations() {
+  if (!g_level_heap) {
+    return;
+  }
+  const u32 tls = thread_tls();
+  if (g_scope_depth++ == 0) {
+    g_scope_thread = tls;
+  }
+}
+LevelAllocations::~LevelAllocations() {
+  if (g_level_heap && --g_scope_depth == 0) {
+    g_scope_thread = 0;
+  }
 }
 
 std::string level_heap_stats() {
@@ -481,6 +516,10 @@ void log_heap_map(const char* when) {
 
 namespace {
 void start_heap_map(u32 every) {
+  if (g_owners) {  // (started early: early_console)
+    g_heap_map_every = every;
+    return;
+  }
   constexpr u32 bytes = sizeof(Owner) << kOwnerBits;
   SceUID block =
       sceKernelAllocMemBlock("heap-owners", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, bytes, nullptr);
@@ -549,6 +588,22 @@ void* __wrap__Znwj(size_t size) {
 void* __wrap__Znaj(size_t size) {
   return new_or_log(size, __builtin_return_address(0), __real__Znaj);
 }
+// aligned new (types with alignas over 8, e.g. vectors of math::Vector4f) goes to newlib's
+// memalign: noted here with its caller, which the heap map otherwise counts as unknown
+void* __real__ZnwjSt11align_val_t(size_t size, size_t align);
+void* __real__ZnajSt11align_val_t(size_t size, size_t align);
+void* __wrap__ZnwjSt11align_val_t(size_t size, size_t align) {
+  void* p = __real__ZnwjSt11align_val_t(size, align);
+  set_owner(p, __builtin_return_address(0));
+  note_big(size, __builtin_return_address(0), p);
+  return p;
+}
+void* __wrap__ZnajSt11align_val_t(size_t size, size_t align) {
+  void* p = __real__ZnajSt11align_val_t(size, align);
+  set_owner(p, __builtin_return_address(0));
+  note_big(size, __builtin_return_address(0), p);
+  return p;
+}
 }
 
 namespace vita {
@@ -589,6 +644,17 @@ namespace {
 // before the other static initializers, so their exceptions get reported too
 __attribute__((constructor(101))) void early_console() {
   init_console();
+  // OG_VITA_HEAP_MAP's table from the start, so that the map also names the callers of what the
+  // static initializers allocate (runtime_args reads env.txt later)
+  if (FILE* f = fopen((std::string(data_dir()) + "/env.txt").c_str(), "rb")) {
+    char buf[1024];
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    if (strstr(buf, "\nOG_VITA_HEAP_MAP=") || strncmp(buf, "OG_VITA_HEAP_MAP=", 17) == 0) {
+      start_heap_map(1);
+    }
+  }
 }
 }  // namespace
 

@@ -14,6 +14,8 @@ A level fails when the Vita didn't draw the frame, logged an OpenGL error, or wh
 desktop frame to compare. When the game itself had blacked out the screen in the Vita's frame (its
 capture's display alpha is 0, as during a continue's fade; vita-frame.py's "blackout"), the place
 is drawn again BLACKOUT_LATER frames on. --sheet-only rebuilds the sheet from the last runs.
+
+--game jak2 walks one place per level of goal2c-mixed.py's Jak 2 suite, into out/vita/walk-jak2/.
 """
 
 import argparse
@@ -36,22 +38,38 @@ RENDERERS = "vita_vs_desktop_render_of_vita_frame"
 BLACKOUT_LATER = 800
 
 
+GAME = "jak1"
+# Jak 2's frames are in out/vita/frame/jak2/ (vita-frame.py --game)
+FRAME_DIR = {"jak1": "", "jak2": "jak2/"}
+
+
 def default_places() -> list[str]:
     seen: dict[str, str] = {}
-    for place, level, _ in suite.places():
+    places = suite.places()
+    if GAME == "jak2":
+        # the suite's places: each level's -start, the intro, the title (vita-suite.py)
+        wanted = set(suite.suite_places_jak2())
+        # (not game-start: a jump while the title's intro scene plays dies in that scene's
+        # cleanup, vita-suite.py; prison-start is the same level)
+        places = [p for p in places if p[0] in wanted - {"game-start"} and "-debug" not in p[0]]
+    for place, level, _ in places:
         seen.setdefault(level, place)
     return list(seen.values())
+
+
+def frame_dir(place: str, frame: int) -> pathlib.Path:
+    return ROOT / "out/vita/frame" / f"{FRAME_DIR[GAME]}{place}-{frame}"
 
 
 def run_place(place: str, frame: int, timeout: int) -> dict:
     log = OUT / f"{place}.log"
     cmd = [sys.executable, str(ROOT / "vita/scripts/vita-frame.py"), "--place", place]
-    cmd += ["--frame", str(frame), "--timeout", str(timeout)]
+    cmd += ["--frame", str(frame), "--timeout", str(timeout), "--game", GAME]
     with open(log, "w") as f:
         code = subprocess.run(
             cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, check=False
         ).returncode
-    report_path = ROOT / "out/vita/frame" / f"{place}-{frame}" / "report.json"
+    report_path = frame_dir(place, frame) / "report.json"
     report = json.loads(report_path.read_text()) if report_path.exists() else {}
     report["exit"] = code
     report["frame"] = frame
@@ -78,7 +96,7 @@ def sheet(places: list[str], frame: int, reports: dict) -> None:
     for row, place in enumerate(places):
         y = row * (h + label)
         r = reports.get(place, {})
-        d = ROOT / "out/vita/frame" / f"{place}-{r.get('frame', frame)}"
+        d = frame_dir(place, r.get("frame", frame))
         for col, name in enumerate(["desktop.png", "vita.png"]):
             p = d / name
             if p.exists():
@@ -98,6 +116,7 @@ def sheet(places: list[str], frame: int, reports: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
     ap.add_argument("--places", default="", help="comma-separated continue points")
     ap.add_argument("--frame", type=int, default=1600)
     ap.add_argument(
@@ -105,6 +124,10 @@ def main() -> int:
     )
     ap.add_argument("--sheet-only", action="store_true")
     args = ap.parse_args()
+    global GAME, OUT
+    GAME = suite.GAME = args.game
+    if GAME != "jak1":
+        OUT = ROOT / f"out/vita/walk-{GAME}"
     places = [p for p in args.places.split(",") if p] or default_places()
     OUT.mkdir(parents=True, exist_ok=True)
     walk_json = OUT / "walk.json"

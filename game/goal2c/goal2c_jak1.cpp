@@ -2164,6 +2164,18 @@ u64 jump_fn() {
     lg::error("[jump] unknown continue point {}", name);
     return s7.offset;
   }
+  if (g_jak2) {
+    // Jak 2's title plays its intro scene (title-disk-intro) until a button is pressed. A start
+    // under it kills the title level, and the scene's cleanup then calls that level's freed code
+    // (a jump into zeroed memory, on the desktop with a window too). Stopped first, while the
+    // level is still there, as vita-suite.py does on the command channel.
+    u32 kill = symbol_value("kill-by-type");
+    u32 scene_player = symbol_value("scene-player");
+    u32 pool = symbol_value("*active-pool*");
+    if (kill && scene_player && pool) {
+      call_goal_fn(kill, scene_player, pool);
+    }
+  }
   lg::info("[jump] frame {}: (start 'play {})", g_fingerprint_frame, name);
   u64 ret = call_goal_fn(start, play, cont);
   if (g_jak2) {

@@ -36,7 +36,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/hello/`                                                   | Draws a test pattern with vitaGL for 10 seconds (`OGVT00001`)                                        |
 | `vita/spike/`                                                   | Memory and executable memory probes (`OGVT00002`, `OGVT00003`)                                       |
 | `vita/bench/`                                                   | The bench: goal2c's C against its LLVM IR, and narrowing (`OGVT00004`)                               |
-| `vita/replay/`                                                  | Draws a desktop frame capture with the renderer on vitaGL (`OGVT00005`)                              |
+| `vita/replay/`                                                  | Draws a frame capture (any game's) with the renderer on vitaGL (`OGVT00005`)                         |
 | `vita/common/`                                                  | Logging to stdout and `ux0:data/opengoal/<app>.log`                                                  |
 | `vita/patches/`                                                 | Patches on vitaGL's source for the renderer                                                          |
 | `vita/tools/versions.sh`                                        | Pinned VitaSDK, library packages and Vita3K, with SHA-256s                                           |
@@ -60,6 +60,7 @@ follows its design for an ARM kernel, and the files that reuse its code say so.
 | `vita/scripts/vita-replay.py`                                   | Plays a desktop pad script in Vita3K and compares every frame with the desktop's                     |
 | `vita/scripts/vita-platform.py`                                 | Checks the Vita runtime's audio, input and saves in Vita3K (`vita:platform`)                         |
 | `vita/scripts/vita-play.py`                                     | Plays a new game from boot into Sandover in Vita3K, and loads its save (`vita:play`)                 |
+| `vita/scripts/vita-play-jak2.py`                                | Jak 2's: New Game, the intro, the prison, a save and its load (`vita:play --game jak2`)              |
 | `vita/scripts/training_course.py`, `training-route.json`        | Geyser Rock's training course by pad, along a planned route (`vita:play`'s step 5)                   |
 | `vita/scripts/level-nav.py`                                     | Plans routes over a level's collision mesh (the decompiler's `rip_collision`)                        |
 | `vita/scripts/vita-mechanics.py`                                | Rides the flut flut and plays the boss fights in Vita3K (`vita:mechanics`)                           |
@@ -764,7 +765,11 @@ CPU frame limiter and tearing, so the Vita doesn't use either. `(fps 30)` in
 at 30 frames a second (the log says `frame pacing: every 2 vertical blanks`).
 Shaders are in the VPK (`app0:`), and vitaGL caches what libshacccg compiles in
 `ux0:data/opengoal/shader-cache` (a minute in Vita3K the first time, seconds
-after).
+after). Vita3K translates each shader once, for the formats of the textures its
+first draw samples (a one-channel texture makes every later sample one channel),
+and keeps that in its own cache, `cache/shaders/<title ID>` in the state folder:
+after a change to the formats a shader samples, remove that folder, or a state
+keeps drawing the old way (the oracle's black disc, ROADMAP).
 
 `vita:boot` boots with the display unless `args.txt` says `--no-display`
 (`vita:boot --no-display` writes that). With the display it waits for the title
@@ -1078,6 +1083,8 @@ mise run vita:data --game jak2                    # out/jak2's bundle, 5 GB, bes
 mise run vita:boot --game jak2                    # to the title, with the display
 mise run vita:boot --game jak2 --place ctysluma-start --audio --walk   # Haven City
 mise run vita:suite --game jak2 [--display]       # every suite place in one Vita3K run
+mise run vita:play --game jak2                    # New Game, the intro, the prison, a save, its load
+mise run vita:walk --game jak2                    # a frame of every level next to the desktop's
 python3 vita/scripts/vita-jumps.py                # every suite place, one boot each, no display
 ```
 
@@ -1182,7 +1189,11 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   have; on the Vita they read its low byte (`// u8` on the shader input).
   `hfrag.vert`'s 32-bit index is still to do (its levels are untried).
 - The glow renderer's depth blit is skipped (vitaGL blits color only), so every
-  glow shows, unoccluded.
+  glow shows, unoccluded. Without the probes the Vita also skipped making the
+  glows' own quads, and drew from records no frame had written: Jak 2's glows
+  bound textures read from garbage addresses (thousands of invalid reads a
+  second in Vita3K's log once the heap's layout changed). They're made and
+  uploaded each frame now.
 - The level jump's entry zone (`GOAL2C_JUMP`) was at `0x4e00000`, past the
   Vita's 64 MB of GOAL memory; on the Vita it's between the global heap and the
   kernel stack.
@@ -1212,10 +1223,18 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   (`ShrubTree::unpack_range`, `TieTree::unpack_range`, checked against
   `unpack()` in `test/test_tfrag3_unpack.cpp`), and the levels of detail and
   collision mesh it drops are read past without being stored
-  (`Serializer::set_skipping`). `vita:suite --game jak2 --display`, every place
-  in one Vita3K run, went from 47 of 53 (7 runtime deaths) to 50 or 51 of 53 (2
-  or 3): smaller vectors still fail with the heap at 150 to 180 MB of 216
-  ([ROADMAP](ROADMAP.md) Next).
+  (`Serializer::set_skipping`). That took `vita:suite --game jak2 --display`
+  from 47 of 53 places in one Vita3K run to 50 or 51: what was left was
+  fragmentation, levels coming and going among newlib's small long-lived blocks,
+  as in Jak 1's long sessions. So Jak 2 has Jak 1's level heap too (60 MB of its
+  216; newlib keeps 156), and for both games the renderer's thread puts a
+  level's draw setup there as well (`vita::LevelAllocations` around Tie3's,
+  Shrub's and TFragment's loads: index lists that live as long as the level).
+  Two fixes took the baseline down: the font banks' tries, all four games' built
+  at startup, took about 20 MB in nodes of 1 KB (a node now keeps only the
+  children it has, `common/util/Trie.h`), and the global profiler's ring of
+  65536 events took 9.5 MB (256 on the Vita, which has no debug GUI to turn it
+  on). Now every suite place passes in one run with the display.
 - `vita:suite --game jak2` starts its first place from the title. A jump while
   the title's intro scene (`title-disk-intro`) plays kills the title level under
   the scene, whose cleanup then calls that level's freed code (`call to #x0`)
@@ -1223,7 +1242,33 @@ What Jak 2 needed on the Vita, besides Jak 1's runtime:
   (`call kill-by-type scene-player *active-pool*` on the command channel), and
   for Jak 2 also waits until no level is loading (`level-get-with-status`): Jak
   2 links a DGO's code before it sets `loading-level`, which `start`'s busy
-  check reads.
+  check reads. The deterministic jump (`GOAL2C_JUMP`) stops the scene the same
+  way now: on the desktop with a window it jumped into the title's freed code at
+  most places.
+- In deterministic mode the EE waits for each IOP command to finish (`RpcBusy`),
+  and makes no vsync meanwhile; Jak 2's IOP fades the music out only on vsyncs,
+  and its "unload music" waited for the fade: deterministic runs hung there at 5
+  of 52 places. In deterministic mode there's no fade now.
+
+`vita:play --game jak2` (`vita-play-jak2.py`) plays a new game as `vita:play`
+does Jak 1's: the title's menu once it takes input (title-control's `wait`, then
+the menu process's `idle`), New Game, the first file (the game makes its save
+there), the intro's four scenes into the prison, the notice about the save icon
+closed with x, the left stick (walking 6 m) and x (a jump) in the prison, a save
+through `auto-save-user` (the pause menu's save), and on a second boot Load Game
+and the first file, back into the prison. It fails on a step that doesn't
+happen, a silent phase, OpenGL errors, calls to code that isn't there, or
+invalid accesses in Vita3K's log. Jak 2 reads the left stick through the Vita's
+controls (`ctrl` on the command channel); in the prison ahead of Jak is a pit,
+so he walks back.
+
+`vita:walk --game jak2` and `vita:frame --game jak2` draw a frame of a Jak 2
+place as Jak 1's do (`out/vita/walk-jak2/`, `out/vita/frame/jak2/`), one place
+per level of the desktop suite (`prison-start` for the prison: a jump from
+`game-start` runs during the title's scene). The renderers alone (the Vita's
+frame against its own capture drawn on the desktop) are 21.7 to 43.7 dB, median
+32.5; what's left is mostly glows, which the Vita draws through walls (no depth
+texture for their probes; [ROADMAP](ROADMAP.md) Next).
 
 ## Jak 3
 
@@ -1416,6 +1461,15 @@ differs:
 
 ```sh
 mise run vita:replay --steps desktop,vita --only tie
+```
+
+`--capture` takes a capture made elsewhere, of any game, instead of making one:
+the game runtime's own (`vita:frame`'s `vita.fcap`) or a desktop one. The
+reference is then the capture drawn with all its levels (`desktop-all.png`);
+output is in `out/vita/replay/[<game>/]capture-<the capture's folder>/`:
+
+```sh
+mise run vita:replay --game jak2 --capture out/vita/frame/jak2/oracle-start-1600/vita.fcap --only sprite
 ```
 
 `render-replay` takes the same `--only`, and `--no-multidraw` (the Vita's mode:
