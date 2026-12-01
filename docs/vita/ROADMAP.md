@@ -67,15 +67,16 @@ come after Jak 1; Jak 2's work has started (its own section below).
   and attacking under pad input, the warp gate to Sandover, a save there, and a
   second boot that loads it from the title's menu. Pad input comes through the
   command channel, not deterministic mode. Geyser Rock's training course is
-  played by pad for three of the four power cells that open the warp gate (the
-  cell on the path and the seven scout flies, along a route planned over the
-  level's collision mesh, `training_course.py`) and the precursor door's with
-  blue eco from the vent (a way set by hand); the cliff's cell is still given
-  through the command channel. Jak rides the flut flut (`vita:mechanics`), Klaww
-  starts his fight, the dark eco plant lowers its head once Jak has killed its
-  aphids by pad, and Gol and Maia's robot goes through its blue stage to the
-  dark eco bomb; desktop pad scripts replay frame for frame at Klaww's, the dark
-  eco plant's and Gol and Maia's continue points too. No boss is beaten yet.
+  played by pad for all four power cells that open the warp gate: the cell on
+  the path and the seven scout flies, along a route planned over the level's
+  collision mesh (`training_course.py`), the precursor door's with blue eco from
+  the vent, and the cliff's, up its ledges and down on the blue eco platform
+  (ways set by hand). Jak rides the flut flut (`vita:mechanics`), Klaww starts
+  his fight, the dark eco plant lowers its head once Jak has killed its aphids
+  by pad, and Gol and Maia's robot goes through its blue stage and its dark eco
+  bomb, which Jak escapes on the launcher by pad, to its green stage; desktop
+  pad scripts replay frame for frame at Klaww's, the dark eco plant's and Gol
+  and Maia's continue points too. No boss is beaten yet.
 - The desktop and Android builds still compile with the Vita work merged
   (checked on `vita/port` after the renderer and platform merges): the desktop
   `gk`, goalc, decompiler, extractor and render-replay build on macOS arm64, and
@@ -153,28 +154,27 @@ Jak 1:
    README's [On a Vita](README.md#on-a-vita)). Their numbers replace the Vita3K
    ones here. The backend is already chosen (LLVM IR); the bench now only says
    how fast it is.
-5. The Vita runtime stopped by itself twice in about 4 hours of `vita:suite`
-   runs (Vita3K logs only "Shutting down game"). One way that happens was found
-   and fixed: every script stopped Vita3K with `pkill -f "Vita3K.*<vpk>"`, which
-   also stops another script's run of the same VPK (`vita3k-run.sh` now stops
-   only its own Vita3K). Since then two runs of the same VPK side by side, in
-   their own state folders, didn't stop each other: in session 3 `vita:suite`
-   (976 s), `vita:mechanics`, `vita:replay-check` and `vita:walk` each ran next
-   to a `vita:play` or a driven session, and every run went to its end. Not
-   shown to be what stopped those two earlier runs. Not the DECI2 listener: the
-   Vita never opens it (it waits for the REPL's protocol, which no code
-   registers), so nothing on the host can reach it. A lead (session 4): a driven
-   session at Geyser Rock, about 70 minutes of teleports, falls and deaths,
-   ended in an abort (`udf` after `_kill_r`, so `abort()`, likely an uncaught
-   `std::bad_alloc`). Before it, newlib's heap had grown to its 279 MB with 136
-   MB in use and no free block over 512 KB; the arena had grown from 148 MB over
-   the hour while the bytes in use stayed near 140 MB. With
-   `OG_VITA_BIG_ALLOCS=128`, vitaGL allocated 512 KB blocks for the CPU about
-   1500 times in a few minutes, and `OG_VITA_COPY_STATS=1` shows `sprite`
-   handing vitaGL about 300 KB with `glBufferData` every frame (new storage each
-   time, freed frames later). A 200 s run of teleports didn't grow the arena, so
-   what grows it isn't pinned down yet. Next: log the arena's growth with the
-   allocation that grew it, and give stream buffers storage in fixed sizes.
+5. Long sessions running out of newlib's heap (the runtime stopping by itself):
+   a 70-minute driven session ended in an abort with the arena at all of its 279
+   MB and about 136 MB in use, and a 20-minute one at the final boss ended the
+   same way (arena 279 MB, about 160 MB in use). Session 5's heap-growth log
+   named the cause: of 6248 growths in that session, 5838 came while merc drew
+   (its `common-pri` and `l0-pris-merc` buckets), 512 KB each. vitaGL copied
+   merc's 512 KB bone buffer to new storage for each `glBufferSubData` while the
+   GPU might still read it, once per level per flush, several times a frame, and
+   in newlib's heap those copies broke the free memory into pieces. Fixed
+   (8b7ccab5f): on the Vita each frame's flushes write their bones into that
+   frame's buffer of a ring of six through `glMapBufferRange`. `vita:frame` at
+   `village1-hut` draws the same (27.67 dB) and its boot.log has no growth from
+   merc. The sprite renderer's flushes were next (storage of each flush's own
+   size, 270 to 430 KB): now the batch's full size each time (031ccd86e). Soaks
+   at the final boss are in the measurements ("Long sessions"): the arena now
+   levels off near 200 to 211 MB with about 160 MB in use, where it reached its
+   279 MB limit before. Not shown on a run of an hour or more. Left: merc's
+   blend-shape vertex buffers (`glBufferData` per effect per frame) churn
+   smaller blocks. Earlier leads, kept: `vita3k-run.sh` stops only its own
+   Vita3K (a `pkill` once stopped other runs of the same VPK), and the Vita
+   never opens the DECI2 listener.
 6. The bosses' fights are started, not won (`vita:mechanics`): Klaww starts
    stage 1 (boulders) once Jak is put on his side of the lava (`poke`), but Jak
    then goes back to the continue point and Klaww to waiting (stage 2, after the
@@ -183,9 +183,17 @@ Jak 1:
    the hit needs a bounce off its leaves onto the head, which isn't scripted
    (tried: a double jump under it and a jump on a leaf, from a spin; the head
    hangs 8 m up); the robot's blue stage ends in its dark eco bomb when it's
-   given its last hit, and the green stage needs Jak to escape the bomb on a
-   launcher. Next: Jak kept in Klaww's range, the leaf bounce, the launcher
-   jump; `level-nav.py` over those rooms' meshes and `walk` would aim them.
+   given its last hit, Jak escapes it by pad on the launcher (blue eco from the
+   vent that opens during the bomb, round the arena's ring, a jump on the
+   launcher), and the green stage starts. That stage ends when its green eco
+   lurkers are dead: Jak's spins at them didn't kill any in session 5 (he was
+   invulnerable then, and walking straight at one took him to the pool's edge).
+   For the plant, its head is solid while it's lowered (`collide-action solid`,
+   3 m) and Jak stood at -45.9 m under it in a drop test; the leaves' positions
+   aren't known yet (the leaf processes' roots sit at the plant's base). Next:
+   the lurkers, Jak kept in Klaww's range, the leaf bounce; the new
+   `walk ... from` running jumps and the duck jump (`training_course.high_jump`)
+   may help.
 7. A Vita3K kernel test app (processes that suspend, `go`, throw, die and move)
    comparing its trace with the desktop's, now that replays compare whole
    frames.
@@ -208,15 +216,14 @@ Jak 1:
 11. Renderer: run `replay.vpk` on a Vita (README's
     [On a Vita](README.md#on-a-vita)) for the hardware comparison and frame
     time.
-12. The last of the training course by pad: the cliff's cell
-    (`level-nav.py training --cliff` plans it; in Vita3K Jak stopped at the
-    climb's first ledge on the beach, where the grid without walls shows a way).
-    The precursor door's cell is played since session 4, on a way set by hand
-    from where Jak stood in Vita3K: the ripped mesh lacks the plank bridge to
-    the blue eco vent, its ways past the rocks north of the meadow are under
-    overhangs, and the pit past the door drops into a pond Jak can't climb out
-    of. The same probing (teleport Jak above a point, drop him, read where he
-    lands) would map the cliff's ledges.
+12. The training course's cliff (session 5): its way reached the cell in 3 of 3
+    runs with full health once it went over the thorns at 40 m (two driven runs
+    from a fresh start, and `vita:play`). Before that detour the first
+    `vita:play` died on those thorns, and driven runs lost one or two hits
+    there. The ride down on the blue eco platform needs it at the top, where a
+    new game has it; a fall from the top hurts or kills Jak. A miss elsewhere
+    costs time (the course retries from the nearest waypoint), and nothing above
+    was run more than a few times.
 
 ## How the plan changed
 
@@ -567,9 +574,9 @@ Vita runtime (phase 3):
 - [x] `vita:play --start training-start` reaches Sandover (the intro's task is
       closed as the intro's last scene does).
 - [x] The flut flut, ridden by pad input (`vita:mechanics`).
-- [x] Geyser Rock's training course by pad, the path's cell, the scout flies and
-      the precursor door's cell with blue eco from the vent (`vita:play`); the
-      cliff's is still given.
+- [x] Geyser Rock's training course by pad, all four cells: the path's cell, the
+      scout flies, the precursor door's cell with blue eco from the vent, and
+      the cliff's, down on the blue eco platform (`vita:play`).
 - [x] Shrubs drawn once: since `vita/port`'s shrub pieces, each shrub draw on
       the Vita also ran the desktop's `glMultiDrawElements` with the unsorted
       list's offsets (twice the vertex copies in Vita3K, stray triangles).
@@ -577,6 +584,10 @@ Vita runtime (phase 3):
       shrub of the level each frame). `ogre-start` 0 skipped draws (was 623),
       `snow-start` draws again.
 - [x] The dark eco plant's fight up to its lowered head (`vita:mechanics`).
+- [x] Gol and Maia's robot to its green stage: the blue stage's dark eco bomb
+      escaped by pad on the launcher (`vita:mechanics`).
+- [x] Merc's bones without a 512 KB copy per flush in newlib's heap, the cause
+      of long sessions running out of heap (Next item 5).
 - [ ] On a Vita.
 
 Phase 0 spikes:
@@ -1073,6 +1084,17 @@ loaded 46 s from boot, no OpenGL errors, the heap's peak 177 of 191 MB (arena
 218 MB at most). The course alone, from `--start training-start`: 533 s,
 Sandover at 655 s. 4456 particle "queue is full" lines.
 
+With all four cells played (session 5, the runtime of b0bdd4ee1, before merc's
+bone fix): title 31 s, Geyser Rock 410 s, the course in 519 s (the vent's leg
+170 s, the door's cell 23 s, the cliff's cell 108 s, down on the blue eco
+platform to the switch 11 s), Sandover 1043 s, saved 1057 s, the save loaded 76
+s from boot, no OpenGL errors, the heap's peak 177 of 204 MB (boot.log's
+heartbeats), 12894 particle "queue is full" lines. The run before it, without
+the detour over the thorns at 40 m, died there twice and failed. On the final
+build (031ccd86e, merc's and sprite's buffers): title 31 s, Geyser Rock 403 s,
+the course in 560 s with all four cells by pad, Sandover 1046 s, saved 1061 s,
+the save loaded 45 s from boot, no OpenGL errors, the heap's peak 179 of 203 MB.
+
 Under pad input at Geyser Rock: a second of left stick moved Jak 9 to 39 m over
 four runs (where "forward" points depends on the camera when the intro ends), x
 jumped 3.1 to 3.5 m, square ran into an attack. One run's steering pushed Jak
@@ -1090,6 +1112,24 @@ load 211 of 237, beach 199 of 262, training 187 of 254. The first frame was 121
 MB before the DECI2 buffer shrank. Before the loader streamed the decompression
 and dropped collision meshes, the training load failed (`std::bad_alloc`, 256 MB
 heap) and then a 13 MB vitaGL allocation did.
+
+### Long sessions: newlib's heap (Vita3K)
+
+A driven session at `finalboss-fight` with the display: the robot's blue stage
+given its hits again and again, Jak dying in each dark eco bomb and coming back
+(`scratch` script, not in the repository), Vita3K 4477. boot.log's heartbeat
+every 5 s of the runtime's clock gives the heap's bytes in use and its arena
+(newlib's sbrk total, which only drops when `free` trims the top).
+
+| Build                                                    | Heartbeat 19    | 39 or 44   | 59         | 79              | later                                                      |
+| -------------------------------------------------------- | --------------- | ---------- | ---------- | --------------- | ---------------------------------------------------------- |
+| before (b0bdd4ee1)                                       | 159 of 192 MB   | 160 of 203 | 162 of 219 | 161 of 232      | 279 (the limit) at 139, then the runtime stopped answering |
+| merc's bone ring (8b7ccab5f)                             | 158 of 169      | 157 of 177 | 157 of 183 | 158 of 192      | stopped at 80 heartbeats                                   |
+| and sprite's one size (031ccd86e without its log change) | 159 of 175 (14) | 160 of 198 | 160 of 204 | 160 of 205 (74) | 211 from 134 to 179                                        |
+| final (031ccd86e)                                        | 159 of 174 (14) | 160 of 194 | 160 of 196 | 160 of 198 (74) | 203 from 134 to 179 (the run's end)                        |
+
+In the first run 5838 of the 6248 "heap grew" lines came while merc drew, 512 KB
+each; in the last, none came while a renderer drew.
 
 ### Executable memory (Vita3K, provisional)
 

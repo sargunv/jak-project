@@ -552,11 +552,13 @@ wraps `malloc`, `memalign` and `operator new`) for `arm-vita-eabi-addr2line`. An
 `operator new` that fails is always logged that way first ("new of N KB failed,
 from free_main_memory+OFFSET"), and each "memory (...)" line in the game's log
 gives the largest block newlib's heap has left: its free memory comes apart into
-pieces as levels come and go. Each time the heap's arena grows by 256 KB or more
-(the link wraps `_sbrk_r` too), `boot.log` says so with the allocation that grew
-it ("heap grew N KB (arena now M MB), last for S KB from
-free_main_memory+OFFSET"; allocations inside newlib's own stdio are put on the
-next one).
+pieces as levels come and go. Each time the heap's arena grows 256 KB or more
+past the largest it has been (the link wraps `_sbrk_r` too; `free` trims the top
+and big per-frame buffers grow it back, which doesn't count), `boot.log` says so
+with the allocation that grew it ("heap grew N KB (arena now M MB), last for S
+KB from free_main_memory+OFFSET, thread T, renderer R"; R is the bucket renderer
+running then, and allocations inside newlib's own stdio are put on the next
+one).
 
 Logs: `ux0:data/opengoal/log/jak1.log` (the game's log), and
 `ux0:data/opengoal/log/boot.log` (startup, crashes, and a heartbeat every 5
@@ -580,13 +582,16 @@ REPL forms, from `ux0:data/opengoal/cmd/in.txt`, with results appended to
 field by its offset in `all-types.gc`), `poke <object> <offset> <word>...`
 (writes one; `1.5f` is a float) and `walk <x> <z> [r]` (steers Jak to a point
 with the left stick every frame, aimed through the camera's matrix as the game's
-`read-pad` turns it back; `walked` says when he's there or stuck), and the
-file's comment says what each does. It's read every 10 frames, and every frame
-for a second after a command. `vita:boot --place <point>` uses it to start play
-at a continue point. `start` answers `busy` while a level loads (`loading-level`
-isn't the global heap): the title screen loads village1 after it begins, and a
-start in the middle of that load killed the title level and then overran its
-heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at the title first.
+`read-pad` turns it back; `walked` says when he's there or stuck; `x 12` holds x
+on the way, `from 8.5` only once he's within 8.5 m, for a running jump, and
+`again` presses it a second time when he stops rising, the double jump's
+window), and the file's comment says what each does. It's read every 10 frames,
+and every frame for a second after a command. `vita:boot --place <point>` uses
+it to start play at a continue point. `start` answers `busy` while a level loads
+(`loading-level` isn't the global heap): the title screen loads village1 after
+it begins, and a start in the middle of that load killed the title level and
+then overran its heap (`misty-start`'s abort). `vita:boot --wait <s>` waits at
+the title first.
 
 `ux0:data/opengoal/env.txt` sets environment variables (`KEY=VALUE` lines),
 which a Vita has no other way to set, after `emulator-env.txt`, which
@@ -846,21 +851,27 @@ checkpoint does). A second boot then loads the save from the title (start, Load
 Game, the first slot) and checks that Jak stands in Sandover.
 
 Geyser Rock's warp gate opens only once its four power cells are collected.
-`vita:play` plays the training course for three of them
+`vita:play` plays the training course for them
 (`vita/scripts/training_course.py`): the cell on the path; the seven scout fly
 crates, which are iron, so Jak breaks each with an uppercut (r1 + square) or a
-dive when he lands on top (the seventh fly brings the second cell); and the cell
-behind the precursor door. For that one he climbs from the meadow past the
-thorns and up the rock steps to the training ground, crosses the plank bridge to
-the blue eco vent, runs back with the eco through the door, which opens for him,
-takes the cell and walks back the way he came to the gate's switch. The cell on
-top of the cliff is given as its pickup does: the route there stopped Jak at the
-climb's first ledge on the beach (`level-nav.py training --cliff` adds it). Jak
-follows a route of waypoints (`training-route.json`) with `walk`, and jumps
-where the route jumps (x held while `walk` steers, then higher, then double
-jumps). The game holds him during hints and a cell's moment (`target-grab`); the
-course waits those out. If he dies he comes back at a checkpoint and walks the
-course's own route back from its waypoint nearest to him.
+dive when he lands on top (the seventh fly brings the second cell); the cell
+behind the precursor door; and the cell on top of the cliff. For the door he
+climbs from the meadow past the thorns and up the rock steps to the training
+ground, crosses the plank bridge to the blue eco vent, and runs back with the
+eco through the door, which opens for him. From the door's cell he drops into
+the pond, swims to its shore and jumps out, climbs pillars to the ledge at 28 m
+and its ramp, leaps over a patch of thorns onto a box, makes a duck jump (r1,
+then x with the stick still: up to 7 m, where the double jump makes 6) from the
+step at 45 m to the ledge at 52 m, and two running jumps over gaps to the cell.
+He takes blue eco from the cluster at the top and rides the blue eco platform
+down to the beach, near the gate's switch (the fall from the top hurts or kills
+him). Jak follows a route of waypoints (`training-route.json`) with `walk`, and
+jumps where the route jumps (x held while `walk` steers, then higher, then
+double jumps), climbs up when he catches a ledge's edge, and swims out of the
+pond if he lands in it. The game holds him during hints and a cell's moment
+(`target-grab`); the course waits those out. If he dies he comes back at a
+checkpoint and walks the course's own route back from its waypoint nearest to
+him.
 
 The route comes from `vita/scripts/level-nav.py training` over Geyser Rock's
 collision mesh (the decompiler's `rip_collision`, whose obj now groups faces by
@@ -868,11 +879,15 @@ surface): a 0.5 m grid of floors with walls and headroom, A* with steps, drops
 and jumps of up to 2.5 m, away from edges, crates and training dummies, and away
 from the deadly surfaces. Those (a `deadlyup` pat event: thorns that throw Jak
 up) killed him on the meadow until the planner knew them. The route holds
-positions only, no game data. The door's way is set by hand in `level-nav.py`
-(`DOOR_IN`, `DOOR_CELL`, `DOOR_OUT`) from where Jak stood in Vita3K, found by
-teleporting him above a point and reading where he landed: the ripped mesh lacks
-the vent's plank bridge, its ways past the rocks are under overhangs, and the
-pit past the door drops into a pond Jak can't climb out of.
+positions only, no game data. The ways to the door and up the cliff are set by
+hand in `level-nav.py` (`DOOR_IN`, `DOOR_CELL`, `CLIFF_IN`, `CLIFF_DOWN`) from
+where Jak stood in Vita3K, found by teleporting him above a point and reading
+where he landed: the ripped mesh lacks the vent's plank bridge, its ways past
+the rocks are under overhangs, and the cliff's ledges are too narrow for its
+grid. The cliff's way follows a player's route (the positions in jak-vita's
+recording, `vita/scripts/replays/jak-vita-route.txt`).
+`level-nav.py training --no-cliff` leaves the cliff out and walks back from the
+door (`DOOR_OUT`); `vita:play` then gives that cell as its pickup does.
 
 `--give-cells` gives all four cells through the command channel instead, as
 their pickups do (`(adjust *game-info* 'fuel-cell <task>)`,
@@ -909,16 +924,21 @@ boss (`poke` on his root's position; spots from 148 m down until he lands alive)
 and checks that Klaww starts stage 1 (boulders); it then marks the bridge
 assembled, which stage 2 waits for with Jak close. `gol-and-maia`
 (`finalboss-fight`) gives the robot's blue stage its last yellow eco hit the way
-`robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set) and checks
-that the stage ends in the dark eco bomb; the green stage would need Jak to
-escape the bomb on a launcher. `dark-eco-plant` (`jungle-tower`) puts Jak in the
-plant's room under the tower (the way down takes blue eco and a launcher), keeps
-him from harm (invulnerable, health kept full: the plant's bite eats him), and
-kills its aphids by pad (`walk` to each, then a spin); the check passes when the
-plant lowers its head (`plant-boss-vulnerable`), the moment Jak would bounce off
-its leaves onto it. Each check fails on the game's errors as `vita:suite` does.
-Output in `out/vita/mechanics/<check>/`. `vita:replay-check` at the bosses'
-continue points compares their first minute with the desktop's frame by frame.
+`robotboss-handler` counts them (`hits-to-go` to 0, `took-hit` set), and when
+the stage ends in the dark eco bomb, Jak escapes it by pad: blue eco from the
+vent that opens on the arena's ring, round the ring (the middle is a dark eco
+pool) to the launcher, a jump on it, and the launch carries him over the blast.
+Jak is kept invulnerable between bombs (the green stage's shots killed him where
+he landed), not during one, which then never goes off. The check passes when the
+green stage starts; its green eco lurkers, which end it, aren't fought yet.
+`dark-eco-plant` (`jungle-tower`) puts Jak in the plant's room under the tower
+(the way down takes blue eco and a launcher), keeps him from harm (invulnerable,
+health kept full: the plant's bite eats him), and kills its aphids by pad
+(`walk` to each, then a spin); the check passes when the plant lowers its head
+(`plant-boss-vulnerable`), the moment Jak would bounce off its leaves onto it.
+Each check fails on the game's errors as `vita:suite` does. Output in
+`out/vita/mechanics/<check>/`. `vita:replay-check` at the bosses' continue
+points compares their first minute with the desktop's frame by frame.
 
 ## Jak 2
 
