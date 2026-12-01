@@ -140,9 +140,7 @@ come after Jak 1; both have started (their own items below).
   `vita:boot --game jak3 --place wasall-start --audio --walk` passes in the
   desert by Spargus (hfrag terrain drawn, -45 dBFS, 19 m walked with the Vita's
   left stick, no OpenGL errors), and `vita:suite --game jak3` starts play at its
-  suite's places without the display: 89 of 91 in one Vita3K run (1577 s);
-  bikearena isn't on the disc (now out of the suite), and desrally-race-start
-  passes since the suite accepts a place whose level isn't physical.
+  suite's 90 places without the display: 90 of 90 in one Vita3K run (1281 s).
 
 ## Next
 
@@ -858,10 +856,9 @@ Phase 0 spikes:
   - [ ] Jak 3 translated by goal2c and checked in desktop mixed mode (all of it
         translates and runs; the suite doesn't pass yet).
   - [x] Jak 3's Vita runtime boots in Vita3K and plays with the display, sound
-        and input
-        (`vita:boot --game jak3 --place wasall-start --audio     --walk`).
-  - [x] A Jak 3 `vita:suite` (`--game jak3`) without the display: 89 of 91 in
-        one Vita3K run, the two failures fixed in the suite (below).
+        and input (`vita:boot --game jak3 --place wasall-start --audio --walk`).
+  - [x] A Jak 3 `vita:suite` (`--game jak3`) without the display: 90 of 90 in
+        one Vita3K run.
 
 ## Measurements
 
@@ -1612,6 +1609,7 @@ from other jobs (load average 30 to 38), Vita3K build 4477, state `home-jak3`.
 | `vita:boot --game jak3 --place ctygenb-start --audio`       | passes: -38.6 dBFS                                                                                              |
 | `vita:suite --game jak3`, no display, unpaced               | ctygenb-start's levels never finished loading; the places after it failed                                       |
 | The same at 60 frames a second, 150 s per place             | 89 of 91 in 1577 s, one Vita3K session; bikearena isn't on the disc, desrally isn't physical (both fixed since) |
+| The same on the final suite (90 places)                     | 90 of 90 in 1281 s, one Vita3K session                                                                          |
 | Jak 1 and 2 `vita:suite` on the rebuilt VPKs                | Jak 2 53 of 53 (767 s); Jak 1 74 of 74 (980 s)                                                                  |
 
 ### M3 integration (vita/polish and vita/narrow merged)
