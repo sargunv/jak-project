@@ -139,6 +139,7 @@ class Tie3 : public BucketRenderer {
     std::vector<GLuint> chunk_buffers;
     const std::vector<u16>* draw_chunk = nullptr;
     const std::vector<u16>* wind_chunk = nullptr;
+    const std::vector<u32>* tints = nullptr;  // etie's (LevelData::TieOpenGL)
 #endif
   };
 

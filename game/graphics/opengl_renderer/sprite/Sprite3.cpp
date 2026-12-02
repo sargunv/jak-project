@@ -603,13 +603,19 @@ void Sprite3::flush_sprites(SharedRenderState* render_state,
   // upload vertex buffer
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
 #ifdef __vita__
-  // New storage of the batch's full size each time, then the vertices into it (new storage isn't
-  // in use, so vitaGL writes it in place): storage of each flush's own size, 270 to 430 KB in
-  // newlib's heap, came back in sizes the next flush's didn't fit, and the heap grew.
-  glBufferData(GL_ARRAY_BUFFER, m_vertices_3d.size() * sizeof(SpriteVertex3D), nullptr,
-               GL_STREAM_DRAW);
-  glBufferSubData(GL_ARRAY_BUFFER, 0, m_sprite_idx * sizeof(SpriteVertex3D) * 4,
-                  m_vertices_3d.data());
+  // New storage each time, then the vertices into it (new storage isn't in use, so vitaGL writes
+  // it in place). vitaGL frees the old storage 4 frames later, so about 5 of them are alive: of
+  // the batch's full size (3.2 MB in Jak 3) that was 16 MB of its pools. A power of two at least
+  // the flush's size instead: storage of each flush's own size, 270 to 430 KB in newlib's heap,
+  // came back in sizes the next flush's didn't fit, and the heap grew.
+  const size_t bytes = m_sprite_idx * sizeof(SpriteVertex3D) * 4;
+  size_t storage = 64 * 1024;
+  while (storage < bytes) {
+    storage *= 2;
+  }
+  storage = std::min(storage, m_vertices_3d.size() * sizeof(SpriteVertex3D));
+  glBufferData(GL_ARRAY_BUFFER, storage, nullptr, GL_STREAM_DRAW);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, m_vertices_3d.data());
 #else
   glBufferData(GL_ARRAY_BUFFER, m_sprite_idx * sizeof(SpriteVertex3D) * 4, m_vertices_3d.data(),
                GL_STREAM_DRAW);

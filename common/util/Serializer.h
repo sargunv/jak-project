@@ -185,6 +185,7 @@ class Serializer {
     ASSERT(is_loading());
     m_skipping = skipping;
   }
+  bool skipping() const { return m_skipping; }
 #endif
 
   void from_string_vector(std::vector<std::string>* vec) {

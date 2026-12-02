@@ -1,6 +1,7 @@
 #include "LoaderStages.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -449,8 +450,72 @@ std::vector<u32> split_tfrag_tree(tfrag3::TfragTree& tree,
 
 // 4 MB of shrub vertices per piece
 constexpr u32 kShrubChunkVerts = 4 * 1024 * 1024 / sizeof(tfrag3::ShrubGpuVertex);
-// and of tie vertices
+// and of tie vertices (counted as PreloadedVertex, as before the 20-byte TieGpuVertex: 2.5 MB)
 constexpr u32 kTieChunkVerts = 4 * 1024 * 1024 / sizeof(tfrag3::PreloadedVertex);
+
+/*!
+ * A tie vertex as the Vita's GPU gets it (tfrag3::TieGpuVertex), its tint added to tints.
+ * Counts the s and t that aren't exact in 16 bits, and the tints past kTieGpuTints (none in the
+ * three games' levels).
+ */
+struct TieGpuStats {
+  u32 inexact_st = 0;
+  u32 extra_tints = 0;
+};
+void to_tie_gpu_vertex(const tfrag3::PreloadedVertex& in,
+                       tfrag3::TieGpuVertex& out,
+                       std::vector<u32>& tints,
+                       TieGpuStats& stats) {
+  out.x = in.x;
+  out.y = in.y;
+  out.z = in.z;
+  const auto st = [&](float f) {
+    const float scaled = f / tfrag3::kTieGpuTexScale;
+    const float clamped = std::clamp(scaled, -32768.f, 32767.f);
+    const s16 result = (s16)std::lrint(clamped);
+    if ((float)result != scaled) {
+      stats.inexact_st++;
+    }
+    return result;
+  };
+  out.s = st(in.s);
+  out.t = st(in.t);
+  const u32 tint = in.r | (in.g << 8) | (in.b << 16) | (in.a << 24);
+  u32 tint_idx = std::find(tints.begin(), tints.end(), tint) - tints.begin();
+  if (tint_idx == tints.size()) {
+    if (tints.size() < tfrag3::kTieGpuTints) {
+      tints.push_back(tint);
+    } else {
+      stats.extra_tints++;
+      tint_idx = tfrag3::kTieGpuTints - 1;
+    }
+  }
+  out.color_and_tint = (in.color_index & ((1 << tfrag3::kTieGpuColorBits) - 1)) |
+                       (tint_idx << tfrag3::kTieGpuColorBits);
+  // the 10-bit normal (pack_to_gl_normal), octahedral
+  float n[3];
+  for (int k = 0; k < 3; k++) {
+    int c = (in.nor >> (10 * k)) & 0x3ff;
+    if (c & 0x200) {
+      c -= 0x400;
+    }
+    n[k] = c;
+  }
+  const float l1 = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
+  float u = 0, v = 0;
+  if (l1 > 0) {
+    u = n[0] / l1;
+    v = n[1] / l1;
+    if (n[2] < 0) {
+      const float fu = (1.f - std::abs(v)) * (u >= 0 ? 1.f : -1.f);
+      const float fv = (1.f - std::abs(u)) * (v >= 0 ? 1.f : -1.f);
+      u = fu;
+      v = fv;
+    }
+  }
+  out.oct_u = (s8)std::lrint(u * 127.f);
+  out.oct_v = (s8)std::lrint(v * 127.f);
+}
 #endif
 
 u64 add_texture(TexturePool& pool, const tfrag3::Texture& tex, bool is_common) {
@@ -864,7 +929,7 @@ class TieLoadStage : public LoaderStage {
           // the big ones, for the memory budget (Jak 3's rail levels: 45 and 30 MB, each
           // instance's vertices apart)
           const size_t tie_bytes =
-              in_tree.packed_vertices.color_indices.size() * sizeof(tfrag3::PreloadedVertex);
+              in_tree.packed_vertices.color_indices.size() * sizeof(tfrag3::TieGpuVertex);
           if (tie_bytes >= 4 * 1024 * 1024) {
             lg::info("[vita] loader: {} tie tree {}: {:.1f} MB of vertices",
                      data.lev_data->level->level_name, m_next_tree, tie_bytes / (1024. * 1024.));
@@ -886,28 +951,41 @@ class TieLoadStage : public LoaderStage {
           const u32 end = tree_out.chunk_starts[m_next_vert + 1];
           GLuint& buffer = tree_out.chunk_buffers[m_next_vert];
           glGenBuffers(1, &buffer);
-          vita_buffer_data(GL_ARRAY_BUFFER, buffer, (end - first) * sizeof(tfrag3::PreloadedVertex),
+          vita_buffer_data(GL_ARRAY_BUFFER, buffer, (end - first) * sizeof(tfrag3::TieGpuVertex),
                            nullptr, GL_STATIC_DRAW, "tie vertex");
           if (buffer) {                    // 0: no memory for it
-            constexpr u32 kPiece = 32768;  // 1 MB of vertices
+            constexpr u32 kPiece = 32768;  // 1 MB of vertices unpacked, 0.6 MB for the GPU
             glBindBuffer(GL_ARRAY_BUFFER, buffer);
             for (u32 v = first; v < end; v += kPiece) {
               const u32 v_end = std::min(end, v + kPiece);
               m_piece.resize(v_end - v);
+              m_gpu_piece.resize(v_end - v);
               in_tree.unpack_range(v, v_end, m_piece.data());
-              glBufferSubData(GL_ARRAY_BUFFER, (v - first) * sizeof(tfrag3::PreloadedVertex),
-                              (v_end - v) * sizeof(tfrag3::PreloadedVertex), m_piece.data());
+              for (u32 i = 0; i < v_end - v; i++) {
+                to_tie_gpu_vertex(m_piece[i], m_gpu_piece[i], tree_out.tints, m_gpu_stats);
+              }
+              glBufferSubData(GL_ARRAY_BUFFER, (v - first) * sizeof(tfrag3::TieGpuVertex),
+                              (v_end - v) * sizeof(tfrag3::TieGpuVertex), m_gpu_piece.data());
             }
           }
           m_next_vert++;
           return false;
         }
+        if (m_gpu_stats.inexact_st || m_gpu_stats.extra_tints) {
+          lg::warn(
+              "[vita] loader: {} tie tree {}: {} texture coordinates rounded to 16 bits, {} "
+              "vertices with a tint past the first {}",
+              data.lev_data->level->level_name, m_next_tree, m_gpu_stats.inexact_st,
+              m_gpu_stats.extra_tints, tfrag3::kTieGpuTints);
+        }
+        m_gpu_stats = {};
         in_tree.packed_vertices = {};
         m_next_tree++;
         m_next_vert = 0;
         return false;
       }
       std::vector<tfrag3::PreloadedVertex>().swap(m_piece);
+      std::vector<tfrag3::TieGpuVertex>().swap(m_gpu_piece);
       m_opengl_created = true;
       m_verts_done = true;
       m_indices_done = true;
@@ -1133,6 +1211,9 @@ class TieLoadStage : public LoaderStage {
     m_verts_done = false;
     m_indices_done = false;
     m_wind_indices_done = false;
+#ifdef __vita__
+    m_gpu_stats = {};
+#endif
   }
 
  private:
@@ -1146,6 +1227,8 @@ class TieLoadStage : public LoaderStage {
   u32 m_next_vert = 0;
 #ifdef __vita__
   std::vector<tfrag3::PreloadedVertex> m_piece;  // the vertices being uploaded, unpacked
+  std::vector<tfrag3::TieGpuVertex> m_gpu_piece;  // and as the GPU gets them
+  TieGpuStats m_gpu_stats;                        // to_tie_gpu_vertex's counts for this tree
 #endif
 };
 
@@ -1219,6 +1302,78 @@ class StallLoaderStage : public LoaderStage {
   int m_count = 0;
 };
 
+#ifdef __vita__
+namespace {
+// vertices per piece of the Vita's hfrag at most (1.5 MB)
+constexpr u32 kHfragPieceVerts = 131072;
+
+/*!
+ * Cuts the Vita's hfrag into pieces of runs of corners (LevelData::HfragPiece): vitaGL needs
+ * each buffer in one piece of memory, and the desert's 12 MB vertex buffer found none once the
+ * rail levels had come and gone (Vita3K then crashed on vitaGL's copy into the failed
+ * allocation). Each corner draws its own range of vertices and indices, in corner order; its
+ * indices are rebased on its piece's first vertex. A hfrag that isn't laid out that way is one
+ * piece.
+ */
+void split_hfrag(tfrag3::Hfragment& hfrag,
+                 std::vector<LevelData::HfragPiece>& pieces,
+                 std::vector<u16>& corner_piece) {
+  pieces.clear();
+  corner_piece.assign(hfrag.corners.size(), 0);
+  bool laid_out = true;
+  for (size_t c = 0; c < hfrag.corners.size() && laid_out; c++) {
+    const auto& corner = hfrag.corners[c];
+    if (!corner.index_length) {
+      corner_piece[c] = pieces.empty() ? 0 : pieces.size() - 1;
+      continue;
+    }
+    u32 lo = UINT32_MAX, hi = 0;
+    for (u32 i = corner.index_start; i < corner.index_start + corner.index_length; i++) {
+      const u32 v = hfrag.indices.at(i);
+      if (v != UINT32_MAX) {
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+      }
+    }
+    if (lo == UINT32_MAX) {
+      corner_piece[c] = pieces.empty() ? 0 : pieces.size() - 1;
+      continue;
+    }
+    if (pieces.empty() || hi + 1 - pieces.back().first_vertex > kHfragPieceVerts) {
+      auto& piece = pieces.emplace_back();
+      piece.first_vertex = piece.end_vertex = lo;
+      piece.first_index = piece.end_index = corner.index_start;
+    }
+    auto& piece = pieces.back();
+    if (lo < piece.first_vertex || corner.index_start != piece.end_index) {
+      laid_out = false;
+      break;
+    }
+    piece.end_vertex = std::max(piece.end_vertex, hi + 1);
+    piece.end_index = corner.index_start + corner.index_length;
+    corner_piece[c] = pieces.size() - 1;
+  }
+  if (!laid_out || pieces.empty()) {
+    lg::warn("[vita] loader: hfrag isn't laid out by corner, one piece");
+    pieces.assign(1, {});
+    pieces[0].end_vertex = hfrag.vita_vertex_count;
+    pieces[0].end_index = hfrag.indices.size();
+    corner_piece.assign(hfrag.corners.size(), 0);
+    return;
+  }
+  for (size_t c = 0; c < hfrag.corners.size(); c++) {
+    const auto& corner = hfrag.corners[c];
+    const u32 base = pieces[corner_piece[c]].first_vertex;
+    for (u32 i = corner.index_start; i < corner.index_start + corner.index_length; i++) {
+      if (hfrag.indices[i] != UINT32_MAX) {
+        hfrag.indices[i] -= base;
+      }
+    }
+  }
+}
+}  // namespace
+#endif
+
 class HfragLoaderStage : public LoaderStage {
  public:
   HfragLoaderStage() : LoaderStage("hfrag") {}
@@ -1234,6 +1389,58 @@ class HfragLoaderStage : public LoaderStage {
       return true;
     }
 
+#ifdef __vita__
+    // In pieces (split_hfrag): the buffers and indices first, then a piece's vertices each call,
+    // from the vertices as loaded (tfrag3::Hfragment's vita_vertex_pieces)
+    auto& hfrag = data.lev_data->level->hfrag;
+    auto& pieces = data.lev_data->hfrag_pieces;
+    if (!m_opengl) {
+      data.lev_data->hfrag_vertices = 0;
+      data.lev_data->hfrag_indices = 0;
+      if (!hfrag.vita_vertex_count) {  // most levels have none
+        pieces.clear();
+        data.lev_data->hfrag_corner_piece.clear();
+        m_done = true;
+        return true;
+      }
+      split_hfrag(hfrag, pieces, data.lev_data->hfrag_corner_piece);
+      for (auto& piece : pieces) {
+        glGenBuffers(1, &piece.vertices);
+        vita_buffer_data(GL_ARRAY_BUFFER, piece.vertices,
+                         (size_t)(piece.end_vertex - piece.first_vertex) *
+                             tfrag3::kHfragGpuVertexBytes,
+                         nullptr, GL_STATIC_DRAW, "hfrag vertex");
+        glGenBuffers(1, &piece.indices);
+        vita_buffer_data(GL_ELEMENT_ARRAY_BUFFER, piece.indices,
+                         (size_t)(piece.end_index - piece.first_index) * sizeof(u32),
+                         hfrag.indices.data() + piece.first_index, GL_STATIC_DRAW, "hfrag index");
+      }
+      m_opengl = true;
+      m_idx = 0;
+      return false;
+    }
+    if (m_idx < pieces.size()) {
+      const auto& piece = pieces[m_idx];
+      if (piece.vertices) {
+        constexpr u32 kPer = tfrag3::Hfragment::kHfragVitaPieceVertices;
+        constexpr u32 kBytes = tfrag3::kHfragGpuVertexBytes;
+        glBindBuffer(GL_ARRAY_BUFFER, piece.vertices);
+        for (u32 v = piece.first_vertex; v < piece.end_vertex;) {
+          const u32 off = v % kPer;
+          const u32 n = std::min(piece.end_vertex - v, kPer - off);
+          glBufferSubData(GL_ARRAY_BUFFER, (size_t)(v - piece.first_vertex) * kBytes,
+                          (size_t)n * kBytes,
+                          hfrag.vita_vertex_pieces.at(v / kPer).data() + (size_t)off * kBytes);
+          v += n;
+        }
+      }
+      m_idx++;
+      return false;
+    }
+    std::vector<std::vector<u8>>().swap(hfrag.vita_vertex_pieces);
+    m_done = true;
+    return true;
+#else
     if (!m_opengl) {
       glGenBuffers(1, &data.lev_data->hfrag_indices);
       glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, data.lev_data->hfrag_indices);
@@ -1243,15 +1450,9 @@ class HfragLoaderStage : public LoaderStage {
 
       glGenBuffers(1, &data.lev_data->hfrag_vertices);
       glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
-#ifdef __vita__
-      glBufferData(GL_ARRAY_BUFFER,
-                   data.lev_data->level->hfrag.vertices.size() * tfrag3::kHfragGpuVertexBytes,
-                   nullptr, GL_STATIC_DRAW);
-#else
       glBufferData(GL_ARRAY_BUFFER,
                    data.lev_data->level->hfrag.vertices.size() * sizeof(tfrag3::HfragmentVertex),
                    nullptr, GL_STATIC_DRAW);
-#endif
       m_opengl = true;
     }
 
@@ -1271,26 +1472,10 @@ class HfragLoaderStage : public LoaderStage {
 
     u32 start = m_idx;
     m_idx = std::min(start + 32768, (u32)data.lev_data->level->hfrag.vertices.size());
-#ifdef __vita__
-    // The Vita has no 32-bit integer attributes: vi goes up as a float (exact: it's under 2^18),
-    // which Hfrag reads with a float pointer and hfrag.vert's VITA path uses as one
-    // (and each vertex without its pad, tfrag3::kHfragGpuVertexBytes)
-    constexpr u32 kBytes = tfrag3::kHfragGpuVertexBytes;
-    std::vector<u8> packed((size_t)(m_idx - start) * kBytes);
-    for (u32 i = start; i < m_idx; i++) {
-      auto& v = data.lev_data->level->hfrag.vertices[i];
-      float f = (float)v.vi;
-      memcpy(&v.vi, &f, sizeof(f));
-      memcpy(packed.data() + (size_t)(i - start) * kBytes, &v, kBytes);
-    }
-    glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
-    glBufferSubData(GL_ARRAY_BUFFER, start * kBytes, packed.size(), packed.data());
-#else
     glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
     glBufferSubData(GL_ARRAY_BUFFER, start * sizeof(tfrag3::HfragmentVertex),
                     (m_idx - start) * sizeof(tfrag3::HfragmentVertex),
                     data.lev_data->level->hfrag.vertices.data() + start);
-#endif
 
     if (m_idx != data.lev_data->level->hfrag.vertices.size()) {
       return false;
@@ -1299,6 +1484,7 @@ class HfragLoaderStage : public LoaderStage {
       return true;
     }
     return true;
+#endif
   }
 
  private:

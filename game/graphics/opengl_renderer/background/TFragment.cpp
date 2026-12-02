@@ -41,8 +41,15 @@ TFragment::TFragment(const std::string& name,
   glBindVertexArray(m_debug_vao);
   glGenBuffers(1, &m_debug_verts);
   glBindBuffer(GL_ARRAY_BUFFER, m_debug_verts);
+#ifdef __vita__
+  // The debug triangles get their storage when they're drawn (render_debug's glBufferData):
+  // Jak 3 has about 40 of these renderers, and their 336 KB each, seldom drawn, were 13 MB of
+  // vitaGL's main memory pool.
+  glBufferData(GL_ARRAY_BUFFER, 3 * sizeof(DebugVertex), nullptr, GL_DYNAMIC_DRAW);
+#else
   glBufferData(GL_ARRAY_BUFFER, DEBUG_TRI_COUNT * 3 * sizeof(DebugVertex), nullptr,
                GL_DYNAMIC_DRAW);
+#endif
   glEnableVertexAttribArray(0);
   glEnableVertexAttribArray(1);
   glVertexAttribPointer(0,                                      // location 0 in the shader
@@ -758,8 +765,13 @@ void TFragment::render_tree_cull_debug(const TfragRenderSettings& settings,
   while (remaining > 0) {
     int to_do = std::min(DEBUG_TRI_COUNT * 3, remaining);
 
+#ifdef __vita__
+    glBufferData(GL_ARRAY_BUFFER, to_do * sizeof(DebugVertex), m_debug_vert_data.data() + start,
+                 GL_DYNAMIC_DRAW);
+#else
     glBufferSubData(GL_ARRAY_BUFFER, 0, to_do * sizeof(DebugVertex),
                     m_debug_vert_data.data() + start);
+#endif
     glDrawArrays(GL_TRIANGLES, 0, to_do);
     prof.add_draw_call();
     prof.add_tri(to_do / 3);

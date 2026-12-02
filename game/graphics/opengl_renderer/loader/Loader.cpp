@@ -701,6 +701,12 @@ void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
 
   m_garbage_buffers.push_back(lev->hfrag_indices);
   m_garbage_buffers.push_back(lev->hfrag_indices);
+#ifdef __vita__
+  for (auto& piece : lev->hfrag_pieces) {
+    m_garbage_buffers.push_back(piece.vertices);
+    m_garbage_buffers.push_back(piece.indices);
+  }
+#endif
 
   m_garbage_buffers.push_back(lev->collide_vertices);
   m_garbage_buffers.push_back(lev->merc_vertices);
@@ -945,6 +951,12 @@ void Loader::unload_level_data(const std::string& name, LevelData& lev, TextureP
 #endif
   glDeleteBuffers(1, &lev.hfrag_indices);
   glDeleteBuffers(1, &lev.hfrag_vertices);
+#ifdef __vita__
+  for (auto& piece : lev.hfrag_pieces) {
+    glDeleteBuffers(1, &piece.vertices);
+    glDeleteBuffers(1, &piece.indices);
+  }
+#endif
   glDeleteBuffers(1, &lev.collide_vertices);
   glDeleteBuffers(1, &lev.merc_vertices);
   glDeleteBuffers(1, &lev.merc_indices);

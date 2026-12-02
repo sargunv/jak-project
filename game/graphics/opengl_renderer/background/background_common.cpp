@@ -238,6 +238,12 @@ void first_tfrag_draw_setup(const GoalBackgroundCameraData& settings,
   glUniform1i(glGetUniformLocation(id, "decal"), false);
   glUniform1i(glGetUniformLocation(id, "tex_T0"), 0);
   glUniformMatrix4fv(glGetUniformLocation(id, "camera"), 1, GL_FALSE, settings.camera[0].data());
+#ifdef __vita__
+  // float s and t (tfrag): Tie3 sets its 16-bit ones' scale after this
+  if (const GLint loc = glGetUniformLocation(id, "tex_scale"); loc >= 0) {
+    glUniform1f(loc, 1.f);
+  }
+#endif
 
   auto newcam =
       make_new_cam_mat(settings.rot, settings.perspective, settings.fog.x(), settings.hvdf_off.z());

@@ -1,6 +1,7 @@
 #include "Tfrag3Data.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 
 #include "common/log/log.h"
@@ -558,7 +559,32 @@ void HfragmentBucket::serialize(Serializer& ser) {
 }
 
 void Hfragment::serialize(Serializer& ser) {
+#ifdef __vita__
+  if (ser.is_loading() && !ser.skipping()) {
+    // in pieces, as the GPU takes them (vita_vertex_pieces)
+    vita_vertex_pieces.clear();
+    vita_vertex_count = (u32)ser.load<u64>();
+    std::vector<HfragmentVertex> read;
+    for (u32 first = 0; first < vita_vertex_count; first += kHfragVitaPieceVertices) {
+      const u32 n = std::min(kHfragVitaPieceVertices, vita_vertex_count - first);
+      read.resize(n);
+      ser.from_raw_data(read.data(), (size_t)n * sizeof(HfragmentVertex));
+      auto& piece = vita_vertex_pieces.emplace_back((size_t)n * kHfragGpuVertexBytes);
+      for (u32 i = 0; i < n; i++) {
+        auto& v = read[i];
+        // the Vita has no 32-bit integer attributes: vi goes up as a float (exact: it's under
+        // 2^18), which Hfrag reads with a float pointer and hfrag.vert's VITA path uses as one
+        float f = (float)v.vi;
+        memcpy(&v.vi, &f, sizeof(f));
+        memcpy(piece.data() + (size_t)i * kHfragGpuVertexBytes, &v, kHfragGpuVertexBytes);
+      }
+    }
+  } else {
+    ser.from_pod_vector(&vertices);
+  }
+#else
   ser.from_pod_vector(&vertices);
+#endif
   ser.from_pod_vector(&indices);
   ser.from_pod_vector(&corners);
 

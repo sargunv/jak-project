@@ -25,6 +25,8 @@ struct LevelData {
     std::vector<u32> chunk_starts;
     std::vector<GLuint> chunk_buffers;
     std::vector<u16> draw_chunk, wind_chunk;
+    // the envmap tints of the tree's vertices (tfrag3::TieGpuVertex's tint index), as RGBA8
+    std::vector<u32> tints;
 #endif
   };
   std::array<std::vector<TieOpenGL>, tfrag3::TIE_GEOS> tie_data;
@@ -54,6 +56,18 @@ struct LevelData {
 
   GLuint hfrag_vertices;
   GLuint hfrag_indices;
+#ifdef __vita__
+  // The Vita's hfrag in pieces (LoaderStages.cpp's split_hfrag): piece i holds the vertices and
+  // indices of a run of corners, its indices counted from its first vertex, and corner c is in
+  // piece hfrag_corner_piece[c]. hfrag_vertices and hfrag_indices are 0 there.
+  struct HfragPiece {
+    GLuint vertices = 0, indices = 0;  // 0 when vitaGL had no memory for it
+    u32 first_vertex = 0, end_vertex = 0;
+    u32 first_index = 0, end_index = 0;
+  };
+  std::vector<HfragPiece> hfrag_pieces;
+  std::vector<u16> hfrag_corner_piece;
+#endif
 
   int frames_since_last_used = 0;
 };

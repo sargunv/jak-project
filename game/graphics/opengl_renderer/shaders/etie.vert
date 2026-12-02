@@ -4,13 +4,17 @@ layout (location = 0) in vec3 position_in;
 layout (location = 1) in vec3 tex_coord_in;
 layout (location = 2) in int time_of_day_index;  // u16: the Vita reads it normalized
 #ifdef VITA
-// sce_gxm has no GL_INT_2_10_10_10_REV: the Vita reads the packed normal as two 16-bit halves
-// (vitagl_compat.h), and main() unpacks it
-layout (location = 3) in ivec2 normal_bits;  // u16
+// The Vita's tie vertices (tfrag3::TieGpuVertex): the normal's direction, octahedral, and the
+// tint's index in the tree's tints in the top 2 bits of time_of_day_index
+layout (location = 3) in vec2 normal_oct;
+uniform vec4 tint0;
+uniform vec4 tint1;
+uniform vec4 tint2;
+uniform vec4 tint3;
 #else
 layout (location = 3) in vec3 normal;
-#endif
 layout (location = 4) in vec4 proto_tint;
+#endif
 
 uniform vec4 hvdf_offset;
 uniform mat4 camera;
@@ -33,13 +37,14 @@ uniform mat4 cam_no_persp;
 void main() {
   fogginess = 0.0;
 #ifdef VITA
-  // signed x, y, z in bits 0-9, 10-19 and 20-29, normalized as OpenGL does: max(c / 511, -1)
-  float lo = float(normal_bits.x);
-  float hi = float(normal_bits.y);
-  vec3 raw = vec3(mod(lo, 1024.0), floor(lo / 1024.0) + mod(hi, 16.0) * 64.0,
-                  mod(floor(hi / 16.0), 1024.0));
-  raw -= step(512.0, raw) * 1024.0;
-  vec3 normal = max(raw / 511.0, -1.0);
+  vec3 normal = vec3(normal_oct, 1.0 - abs(normal_oct.x) - abs(normal_oct.y));
+  float fold = max(-normal.z, 0.0);
+  normal.x += normal.x >= 0.0 ? -fold : fold;
+  normal.y += normal.y >= 0.0 ? -fold : fold;
+  // the desktop's normals are 0.98 to 0.99 long
+  normal = normalize(normal) * 0.988;
+  float tint_index = floor(float(time_of_day_index) / 16384.0);
+  vec4 proto_tint = tint_index < 0.5 ? tint0 : (tint_index < 1.5 ? tint1 : (tint_index < 2.5 ? tint2 : tint3));
 #endif
 
   // rotate the normal

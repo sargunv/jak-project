@@ -105,6 +105,44 @@ void set_up_tie_attribs() {
   );
 }
 #ifdef __vita__
+//! The vertex attributes of a piece of a tie tree (tfrag3::TieGpuVertex), from the bound
+//! GL_ARRAY_BUFFER. The shaders scale s and t back (tex_scale).
+void set_up_tie_gpu_attribs() {
+  using V = tfrag3::TieGpuVertex;
+  for (int i = 0; i < 4; i++) {
+    glEnableVertexAttribArray(i);
+  }
+  glDisableVertexAttribArray(4);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(V), (void*)offsetof(V, x));
+  // normalized, as the integer attributes (vitagl_compat.h): the shaders scale them back
+  glVertexAttribPointer(1, 2, GL_SHORT, GL_TRUE, sizeof(V), (void*)offsetof(V, s));
+  // the color index and the tint's (the shaders split them)
+  glVertexAttribIPointer(2, 1, GL_UNSIGNED_SHORT, sizeof(V), (void*)offsetof(V, color_and_tint));
+  glVertexAttribPointer(3, 2, GL_BYTE, GL_TRUE, sizeof(V), (void*)offsetof(V, oct_u));
+}
+
+//! etie's tints, the tree's (tfrag3::TieGpuVertex's tint index picks one)
+void set_tie_tints(SharedRenderState* render_state, const std::vector<u32>* tints) {
+  const auto id = render_state->shaders[ShaderId::ETIE].id();
+  for (int i = 0; i < tfrag3::kTieGpuTints; i++) {
+    const u32 tint = tints && i < (int)tints->size() ? (*tints)[i] : 0;
+    const GLint loc = glGetUniformLocation(id, fmt::format("tint{}", i).c_str());
+    if (loc >= 0) {
+      glUniform4f(loc, (tint & 0xff) / 255.f, ((tint >> 8) & 0xff) / 255.f,
+                  ((tint >> 16) & 0xff) / 255.f, (tint >> 24) / 255.f);
+    }
+  }
+}
+
+//! The scale of the bound tie shader's s and t (the piece's are 16-bit, tfrag3::TieGpuVertex,
+//! read normalized: over 32767)
+void set_tie_tex_scale(SharedRenderState* render_state, ShaderId shader) {
+  const GLint loc = glGetUniformLocation(render_state->shaders[shader].id(), "tex_scale");
+  if (loc >= 0) {
+    glUniform1f(loc, 32767.f * tfrag3::kTieGpuTexScale);
+  }
+}
+
 /*!
  * Binds piece c's vertex array (unless bound is c already), with index_buffer, which the vertex
  * array would replace. False when the piece has no buffer (vitaGL had no memory for it): its draws
@@ -206,6 +244,7 @@ void Tie3::load_from_fr3_data(const LevelData* loader_data) {
         const auto& tie_gl = loader_data->tie_data[l_geo][l_tree];
         auto& out = lod_tree[l_tree];
         out.chunk_buffers = tie_gl.chunk_buffers;
+        out.tints = &tie_gl.tints;
         out.draw_chunk = &tie_gl.draw_chunk;
         out.wind_chunk = &tie_gl.wind_chunk;
         out.chunk_vaos.assign(out.chunk_buffers.size(), 0);
@@ -214,7 +253,7 @@ void Tie3::load_from_fr3_data(const LevelData* loader_data) {
           glBindVertexArray(out.chunk_vaos[c]);
           glBindBuffer(GL_ARRAY_BUFFER, out.chunk_buffers[c]);
           if (out.chunk_buffers[c]) {
-            set_up_tie_attribs();
+            set_up_tie_gpu_attribs();
           }
         }
         glBindVertexArray(out.vao);
@@ -628,6 +667,9 @@ void Tie3::draw_matching_draws_for_tree(int idx,
 
   // setup OpenGL shader
   first_tfrag_draw_setup(settings.camera, render_state, shader_id);
+#ifdef __vita__
+  set_tie_tex_scale(render_state, shader_id);
+#endif
 
   if (use_envmap) {
     // if we use envmap, use the envmap-style math for the base draw to avoid rounding issue.
@@ -743,6 +785,10 @@ void Tie3::envmap_second_pass_draw(const Tree& tree,
                                    ScopedProfilerNode& prof,
                                    tfrag3::TieCategory category) {
   first_tfrag_draw_setup(settings.camera, render_state, ShaderId::ETIE);
+#ifdef __vita__
+  set_tie_tex_scale(render_state, ShaderId::ETIE);
+  set_tie_tints(render_state, tree.tints);
+#endif
   glBindVertexArray(tree.vao);
   glBindBuffer(GL_ARRAY_BUFFER, tree.vertex_buffer);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,
@@ -1041,6 +1087,9 @@ void Tie3::render_tree_wind(int idx,
 
   auto shader_id = ShaderId::TIE_WIND;
   first_tfrag_draw_setup(settings.camera, render_state, shader_id);
+#ifdef __vita__
+  set_tie_tex_scale(render_state, shader_id);
+#endif
   glBindVertexArray(tree.vao);
   glBindBuffer(GL_ARRAY_BUFFER, tree.vertex_buffer);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,

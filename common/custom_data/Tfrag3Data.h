@@ -111,6 +111,31 @@ struct PreloadedVertex {
 };
 static_assert(sizeof(PreloadedVertex) == 32, "PreloadedVertex size");
 
+#ifdef __vita__
+/*!
+ * The PS Vita's GPU copy of a tie vertex (LoaderStages.cpp, Tie3.cpp): 20 bytes, not 32. Jak 3's
+ * rail levels have 1.3 to 1.8 million of them per tree, each instance's apart, three such levels
+ * load together, and their vertices were most of what didn't fit in vitaGL's pools.
+ * - s and t are 16 bits: a tie's are integers over 4096 on the PS2 (the VU's itof12), in [-8, 8),
+ *   so s * 4096 and t * 4096 are exact (checked over every level of the three games).
+ * - color_and_tint is the time of day color's index (below 8192), and in its top 2 bits the
+ *   envmap tint's index in the tree's tints (LevelData::TieOpenGL): a level has at most 4 tints
+ *   (one is 0, for the vertices etie doesn't draw), checked over the three games.
+ * - The normal (etie's) is a direction, octahedral, 8 bits a component. PreloadedVertex's is 10
+ *   bits a component, its length 0.98 to 0.99 (etie.vert uses 0.988).
+ */
+struct TieGpuVertex {
+  float x, y, z;
+  s16 s, t;  // over kTieGpuTexScale
+  u16 color_and_tint;
+  s8 oct_u, oct_v;
+};
+static_assert(sizeof(TieGpuVertex) == 20, "TieGpuVertex size");
+constexpr float kTieGpuTexScale = 1.f / 4096.f;
+constexpr int kTieGpuColorBits = 14;
+constexpr int kTieGpuTints = 4;
+#endif
+
 struct PackedTieVertices {
   struct Vertex {
     float x, y, z;
@@ -501,6 +526,14 @@ struct HfragmentBucket {
 
 struct Hfragment {
   std::vector<HfragmentVertex> vertices;
+#ifdef __vita__
+  // The Vita loads the vertices as its GPU takes them (kHfragGpuVertexBytes each, vi as a float),
+  // in pieces of kHfragVitaPieceVertices, into vita_vertex_pieces instead of vertices: the
+  // desert's 1M vertices wanted 16 MB in one block, which a long session's heaps didn't have.
+  static constexpr u32 kHfragVitaPieceVertices = 65536;
+  std::vector<std::vector<u8>> vita_vertex_pieces;
+  u32 vita_vertex_count = 0;
+#endif
   std::vector<u32> indices;
   std::vector<HfragmentCorner> corners;
   std::vector<HfragmentBucket> buckets;

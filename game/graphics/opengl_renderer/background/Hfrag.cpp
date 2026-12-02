@@ -191,6 +191,12 @@ void Hfrag::unload_hfrag_level(Hfrag::HfragLevel* lev) {
   glBindTexture(GL_TEXTURE_1D, lev->time_of_day_texture);
   glDeleteTextures(1, &lev->time_of_day_texture);
   glDeleteVertexArrays(1, &lev->vao);
+#ifdef __vita__
+  for (auto& vao : lev->piece_vaos) {
+    glDeleteVertexArrays(1, &vao);
+  }
+  lev->piece_vaos.clear();
+#endif
 
   glDeleteVertexArrays(1, &lev->montage_vao);
   glDeleteBuffers(1, &lev->montage_vertices);
@@ -201,32 +207,9 @@ void Hfrag::unload_hfrag_level(Hfrag::HfragLevel* lev) {
   lev->hfrag = nullptr;
 }
 
-void Hfrag::load_hfrag_level(const std::string& load_name,
-                             Hfrag::HfragLevel* lev,
-                             const LevelData* data) {
-  ASSERT(!lev->in_use);
-
-  lev->in_use = true;
-  lev->name = load_name;
-  lev->load_id = data->load_id;
-  lev->vertex_buffer = data->hfrag_vertices;
-  lev->index_buffer = data->hfrag_indices;
-  lev->num_colors = data->level->hfrag.time_of_day_colors.color_count;
-  lev->hfrag = &data->level->hfrag;
-  lev->wang_texture = data->textures.at(data->level->hfrag.wang_tree_tex_id[0]);
-
-  if (m_color_result.size() < lev->num_colors) {
-    m_color_result.resize(lev->num_colors);
-  }
-
-  ASSERT(lev->hfrag->buckets.size() == kNumBuckets);
-  ASSERT(lev->hfrag->corners.size() == kNumCorners);
-  ASSERT(lev->num_colors <= TIME_OF_DAY_COLOR_COUNT);
-
-  // normal drawing opengl
-  glGenVertexArrays(1, &lev->vao);
-  glBindVertexArray(lev->vao);
-  glBindBuffer(GL_ARRAY_BUFFER, lev->vertex_buffer);
+namespace {
+//! The vertex attributes of hfrag's vertices, from the bound GL_ARRAY_BUFFER.
+void set_up_hfrag_attribs() {
   glEnableVertexAttribArray(0);
   glEnableVertexAttribArray(1);
   glEnableVertexAttribArray(2);
@@ -268,6 +251,50 @@ void Hfrag::load_hfrag_level(const std::string& load_name,
                          sizeof(tfrag3::HfragmentVertex),              // stride
                          (void*)offsetof(tfrag3::HfragmentVertex, vi)  // offset (0)
   );
+#endif
+}
+}  // namespace
+
+void Hfrag::load_hfrag_level(const std::string& load_name,
+                             Hfrag::HfragLevel* lev,
+                             const LevelData* data) {
+  ASSERT(!lev->in_use);
+
+  lev->in_use = true;
+  lev->name = load_name;
+  lev->load_id = data->load_id;
+  lev->vertex_buffer = data->hfrag_vertices;
+  lev->index_buffer = data->hfrag_indices;
+  lev->num_colors = data->level->hfrag.time_of_day_colors.color_count;
+  lev->hfrag = &data->level->hfrag;
+  lev->wang_texture = data->textures.at(data->level->hfrag.wang_tree_tex_id[0]);
+
+  if (m_color_result.size() < lev->num_colors) {
+    m_color_result.resize(lev->num_colors);
+  }
+
+  ASSERT(lev->hfrag->buckets.size() == kNumBuckets);
+  ASSERT(lev->hfrag->corners.size() == kNumCorners);
+  ASSERT(lev->num_colors <= TIME_OF_DAY_COLOR_COUNT);
+
+  // normal drawing opengl
+  glGenVertexArrays(1, &lev->vao);
+  glBindVertexArray(lev->vao);
+  glBindBuffer(GL_ARRAY_BUFFER, lev->vertex_buffer);
+  set_up_hfrag_attribs();
+#ifdef __vita__
+  lev->pieces = &data->hfrag_pieces;
+  lev->corner_piece = &data->hfrag_corner_piece;
+  lev->piece_vaos.assign(data->hfrag_pieces.size(), 0);
+  for (size_t p = 0; p < data->hfrag_pieces.size(); p++) {
+    glGenVertexArrays(1, &lev->piece_vaos[p]);
+    glBindVertexArray(lev->piece_vaos[p]);
+    glBindBuffer(GL_ARRAY_BUFFER, data->hfrag_pieces[p].vertices);
+    if (data->hfrag_pieces[p].vertices) {
+      set_up_hfrag_attribs();
+    }
+  }
+  glBindVertexArray(lev->vao);
 #endif
   glActiveTexture(GL_TEXTURE10);
   glGenTextures(1, &lev->time_of_day_texture);
@@ -425,6 +452,9 @@ void Hfrag::render_hfrag_level(Hfrag::HfragLevel* lev,
   // glBindTexture(GL_TEXTURE_2D, lev->hfrag->wang_tree_tex_id[0]);
 
   // draw pass
+#ifdef __vita__
+  int bound_piece = -1;
+#endif
   for (u32 bucket_idx = 0; bucket_idx < lev->hfrag->buckets.size(); bucket_idx++) {
     if (!m_bucket_used[bucket_idx]) {
       continue;  // no need to bind texture.
@@ -439,8 +469,24 @@ void Hfrag::render_hfrag_level(Hfrag::HfragLevel* lev,
     for (u32 corner_idx : bucket.corners) {
       const auto& corner = lev->hfrag->corners[corner_idx];
       if (m_corner_vis[corner_idx]) {
+#ifdef __vita__
+        // from the corner's piece (LevelData::HfragPiece), skipped when it has no buffers
+        const u16 p = lev->corner_piece->at(corner_idx);
+        const auto& piece = lev->pieces->at(p);
+        if (!piece.vertices || !piece.indices) {
+          continue;
+        }
+        if ((int)p != bound_piece) {
+          glBindVertexArray(lev->piece_vaos[p]);
+          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, piece.indices);
+          bound_piece = p;
+        }
+        glDrawElements(GL_TRIANGLE_STRIP, corner.index_length, GL_UNSIGNED_INT,
+                       (void*)((size_t)(corner.index_start - piece.first_index) * sizeof(u32)));
+#else
         glDrawElements(GL_TRIANGLE_STRIP, corner.index_length, GL_UNSIGNED_INT,
                        (void*)(corner.index_start * sizeof(u32)));
+#endif
         prof.add_draw_call(1);
         prof.add_tri(corner.num_tris);
       }
