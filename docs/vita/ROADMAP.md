@@ -143,8 +143,8 @@ come after Jak 1; both have started (their own items below).
   had at most 116 MB in use (arena 142 of 156) and the level heap peaked at 28
   of 60. `vita:boot --game jak3 --place wasall-start --audio --walk` passes in
   the desert by Spargus, and `vita:suite --game jak3` starts play at its suite's
-  90 places without the display: 90 of 90 in one Vita3K run. With the display it
-  reaches 88 of 90 in 3 sessions (the rail levels are at the edge of memory),
+  90 places without the display: 90 of 90 in one Vita3K run. With the display:
+  90 of 90 in one Vita3K session too, with no OpenGL errors,
   `vita:suite --tasks` starts the story's tasks with their progress
   (`play-task`), and `vita:walk --game jak3` draws 17 of 18 levels next to the
   desktop's.
@@ -172,29 +172,33 @@ First, the user's reports from the screenshots (all games):
 
 Jak 3:
 
-1. Jak 3 with the display in one session. `vita:suite --game jak3 --display`
-   went from 72 of 90 (18 sessions) to 87 and 88 of 90 (3 and 4 sessions;
-   measurements), but the rail levels are at the edge: railb2 or raile still
-   runs out (newlib's largest free block falls to 1 to 3 MB there, and at nstb),
-   and one level-heap allocation of 5 to 7 MB (a tie tree's index list) finds no
-   piece. The rail levels hold 45 and 30 MB of tie vertices because each
-   instance's vertices are stored apart: drawing tie instances from one copy of
-   each prototype (the PS2's way) is the real fix. vitaGL's pools hold about 60
-   MB of buffers at most while 30 to 47 MB more go to newlib's heap, whatever
-   the piece size (2 MB pieces were tried: no change); check on a Vita whether
-   its pools fill the same way. Shrub and TFragment's per-frame index lists
-   still copy (one `index_temp` shared by every tree). The other failures were
-   Vita3K's own: it died at boot after most VPK rebuilds, and once in the middle
-   of a session (a write to video memory it protects, then MoltenVK lost its
-   device), with the game's heap fine.
-2. The physically contiguous pool (24 MB, Jak 3 only) and the level heap scope
-   around the loader's stages (every game) for Jak 1 and 2: both are free memory
-   for them too; check with their display suites.
-3. `vita:suite --game jak3 --tasks` over all 61 story tasks in one session. The
-   first run passed the first 44, then the desert beast battle's turret code was
-   called after its level left (a jump away mid-mission), and the places after
-   it stayed loading. Failed places now end their session; the suite should also
-   end the mission first (as it does a resetter's).
+1. Jak 3's memory margin with the display. `vita:suite --game jak3 --display`
+   passes all 90 places in one session now (measurements), with newlib's largest
+   free block at least 14 MB, but the level heap peaked at 59 of 60 MB and 21 of
+   the loader thread's allocations (51 MB, the biggest a 7.4 MB tie index list)
+   went to newlib instead. Tie instancing (one copy of each prototype's
+   vertices, the PS2's way; railb's tree has 6,598 prototype vertices for 1.48
+   million instance vertices) would take most of the rail levels' 28 and 19 MB
+   of tie vertices, and their index lists with them. vitaGL's ring for per-frame
+   data (15 MB, 5 MB a frame) took up to 11 MB in a rail frame: the rest is
+   allocated from its pools and freed 4 frames later; a bigger ring took that
+   memory from the pools for good and was worse (tried, 30 MB). The Vita's pools
+   may fill differently from Vita3K's; the memory lines now say what each can
+   still give (README). Vita3K itself still dies at boot now and then right
+   after another session was killed (MoltenVK GPU timeout).
+2. The physically contiguous pool (24 MB) for Jak 1 and 2 too: free memory for
+   them. Jak 2's display suite passes with the changes that apply to every game
+   (the level heap scope, 20-byte tie vertices, the debug and particle buffers)
+   and newlib's arena stayed at 100 MB or less; Jak 1's display checks weren't
+   run.
+3. `vita:suite --game jak3 --tasks`: 60 of 61. The desert beast battle's turret
+   no longer breaks the next jump (the suite stops the player before
+   `play-task`). factory-assault fails alone too: loading `lfaccar`, the
+   `faccar` DGO overruns its level heap by 44,448 bytes ("dgo file header ...
+   has overrun heap") and the kernel stops. Not checked on the desktop
+   (`GOAL2C_PROGRESS` with factory-assault's task, then `factoryc-start`): it
+   may be the game's own level layout for that task's progress, or the PC's
+   bigger objects in a borrowed heap.
 4. The screenshot sheet's differences (measurements, "Jak 3's levels drawn"):
    railb-start ran out of memory in the walk's deterministic run; the sun's glow
    through walls (wascitya) and the sky's streaks are the glow and sky items
@@ -202,14 +206,16 @@ Jak 3:
 
 Jak 2:
 
-1. Jak 2's memory margin. `vita:suite --game jak2 --display` now passes every
-   place in one session, but newlib's arena reached 153 MB of its 156 there (145
-   of 156 with the profiler's 9.5 MB back), and the level heap's peak was 49
-   of 60. A soak (the suite's places three times over, as Jak 1's) would show
-   whether that holds; the renderers' CPU buffers sized for the desktop
-   (DirectRenderer 5 MB, Merc2 5 MB, Generic2 4.7 MB, merc vertices 4 MB) and
-   the IOP's 11 coroutine stacks (5.6 MB) are what's left of the 78 MB baseline.
-   (Jak 2 has no hfrag renderer: `init_bucket_renderers_jak2` makes none.)
+1. Jak 2's memory margin. `vita:suite --game jak2 --display` passes every place
+   in one session. newlib's arena had reached 153 MB of its 156 there (145 of
+   156 with the profiler's 9.5 MB back); on the runtime with 20-byte tie
+   vertices and without the idle debug and particle buffers it stayed at 100 MB
+   (88 used, 55 MB in one free block), and the level heap's peak was 50 of 60. A
+   soak (the suite's places three times over, as Jak 1's) would show whether
+   that holds; the renderers' CPU buffers sized for the desktop (DirectRenderer
+   5 MB, Merc2 5 MB, Generic2 4.7 MB, merc vertices 4 MB) and the IOP's 11
+   coroutine stacks (5.6 MB) are what's left of the 78 MB baseline. (Jak 2 has
+   no hfrag renderer: `init_bucket_renderers_jak2` makes none.)
 2. Glows through walls: the most visible difference in `vita:walk --game jak2`
    (measurements). The first of the user's reports above.
 3. The sky's clouds at `mountain-start` streak out from the horizon on the Vita,
@@ -623,6 +629,15 @@ Jak 1:
   second. The ISO queue showed the music stream's first page never taken:
   nothing signaled the IOP's vblank without a display, and Jak 3 feeds its VAG
   streams there. A slow Vita can't hit it (every displayed frame signals one).
+- **Jak 3's rail levels fit without tie instancing.** The plan's fix for the
+  rail levels was drawing tie instances from one copy of each prototype. Cheaper
+  changes were enough for one session: tie vertices in 20 bytes instead of 32
+  (16-bit s and t are exact, the tint is an index, the normal octahedral), the
+  desert's hfrag loaded and uploaded in pieces, and two kinds of GPU memory
+  nothing used: TFragment's debug buffers (13 MB) and the particles' storage
+  sized to the batch, which vitaGL keeps 4 frames of (16 MB). Probing vitaGL's
+  pools (allocate and free) found the last two; its own statistics are garbage
+  in Vita3K. Instancing is still the way to a real margin.
 - **Physically contiguous memory is a pool of its own.** The Vita leaves an app
   26 MB of it apart from main memory, and vitaGL had used 2. Jak 3 gives vitaGL
   24 MB of it; Jak 1 and 2 could take it too.
@@ -946,8 +961,8 @@ Phase 0 spikes:
   - [ ] The sky's streaks at `mountain-start` (Next).
   - [ ] Glows hidden behind walls on the Vita, and the ocean's mip levels (the
         user's reports, Next).
-  - [ ] Jak 3 with the display over many levels in one run (88 of 90 in 3
-        sessions: Next).
+  - [x] Jak 3 with the display over many levels in one run
+        (`vita:suite --game jak3 --display`: 90 of 90 in one session).
   - [x] Jak 3 unpaced without the display: the IOP's vblank (the music stream's
         stall explained and fixed).
   - [x] Progress jumps for Jak 3's tasks (`GOAL2C_PROGRESS`,
@@ -1733,23 +1748,33 @@ agents (load average 20 to 28), Vita3K build 4477, states `home-jak3-*` (clones
 of `home-jak3` with `vita:data --game jak3`). Heap numbers are the display's
 memory lines (newlib used/arena, largest free block).
 
-| Check                                                  | Result                                                                                                                                             |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--display`, M4's VPK                                  | 72 of 90 in 1987 s, 18 sessions: bad_alloc or vitaGL "gave up" at towera/b, comb, rail, minec, desert b/c/g, nstb, precurd                         |
-| Level heap peak there                                  | 38 of 60 MB, nothing fell back                                                                                                                     |
-| Rail levels' GPU data                                  | raila 18 MB static buffers; railb's tie tree 45.2 MB, railc's 29.9 MB; railb-start alone held 94 MB of static buffers, 51 MB in newlib             |
-| Free physically contiguous memory                      | 26 MB (vitaGL had a 2 MB pool)                                                                                                                     |
-| After phycont 24 MB, level heap stages, borrowed lists | rail places 5 of 6; failures were 7 to 8.5 MB copies of tie index lists in newlib                                                                  |
-| `--display`, all fixes but in-place split and hfrag    | 87 of 90 in 2711 s, 4 sessions: raile (a 7.5 MB tie index list), desert-start (hfrag's 16 MB buffer), nstb (frozen by a failed mission)            |
-| `--display`, all fixes (HEAD's runtime)                | 88 of 90 in 2276 s, 3 sessions: railb2 (5.4 MB `index_temp`), wasall (Vita3K crashed: write to protected video memory)                             |
-| Its heap                                               | newlib at most 132 of 155 MB used, largest free block down to 2 MB; level heap peak 58 of 60; 0 OpenGL errors                                      |
-| Typical place's heap, before and after                 | city levels 85 to 99 MB used with 39 to 48 MB free in one block (before: 105 to 120, 0 to 30)                                                      |
-| Rail sequence alone (combn, railb to raile)            | 7 of 7 in one session (260 s), level heap peak 41                                                                                                  |
-| Unpaced without the display, before the vblank fix     | ctysluma-start: a level stayed loading; the ISO queue picked the music (`city1`, no read rate yet) every time over the DGO and bank                |
-| The same after                                         | ctygenb, ctysluma, ctyslumb pass unpaced                                                                                                           |
-| `--tasks`, unpaced                                     | the first 44 of 61 pass (about 10 s each); then the desert beast battle's turret code was called after its level left, and the rest stayed loading |
-| `GOAL2C_PROGRESS=11` on the desktop                    | `(play-task 11 'debug 'play)` gives `wasstada-fight`, then the jump loads wasall                                                                   |
-| Jak 1 and 2 `vita:suite` (no display) on this runtime  | Jak 1 74 of 74 (505 s); Jak 2 53 of 53 (607 s), one session each                                                                                   |
+| Check                                                   | Result                                                                                                                                                               |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--display`, M4's VPK                                   | 72 of 90 in 1987 s, 18 sessions: bad_alloc or vitaGL "gave up" at towera/b, comb, rail, minec, desert b/c/g, nstb, precurd                                           |
+| Level heap peak there                                   | 38 of 60 MB, nothing fell back                                                                                                                                       |
+| Rail levels' GPU data                                   | raila 18 MB static buffers; railb's tie tree 45.2 MB, railc's 29.9 MB; railb-start alone held 94 MB of static buffers, 51 MB in newlib                               |
+| Free physically contiguous memory                       | 26 MB (vitaGL had a 2 MB pool)                                                                                                                                       |
+| After phycont 24 MB, level heap stages, borrowed lists  | rail places 5 of 6; failures were 7 to 8.5 MB copies of tie index lists in newlib                                                                                    |
+| `--display`, all fixes but in-place split and hfrag     | 87 of 90 in 2711 s, 4 sessions: raile (a 7.5 MB tie index list), desert-start (hfrag's 16 MB buffer), nstb (frozen by a failed mission)                              |
+| `--display`, 36049ff30's fixes                          | 88 of 90 in 2276 s, 3 sessions: railb2 (5.4 MB `index_temp`), wasall (Vita3K crashed; likely hfrag's 12 MB buffer, below)                                            |
+| Its heap                                                | newlib at most 132 of 155 MB used, largest free block down to 2 MB; level heap peak 58 of 60; 0 OpenGL errors                                                        |
+| Typical place's heap, before and after                  | city levels 85 to 99 MB used with 39 to 48 MB free in one block (before: 105 to 120, 0 to 30)                                                                        |
+| Rail sequence alone (combn, railb to raile)             | 7 of 7 in one session (260 s), level heap peak 41                                                                                                                    |
+| Unpaced without the display, before the vblank fix      | ctysluma-start: a level stayed loading; the ISO queue picked the music (`city1`, no read rate yet) every time over the DGO and bank                                  |
+| The same after                                          | ctygenb, ctysluma, ctyslumb pass unpaced                                                                                                                             |
+| `--tasks`, unpaced                                      | the first 44 of 61 pass (about 10 s each); then the desert beast battle's turret code was called after its level left, and the rest stayed loading                   |
+| `GOAL2C_PROGRESS=11` on the desktop                     | `(play-task 11 'debug 'play)` gives `wasstada-fight`, then the jump loads wasall                                                                                     |
+| Jak 1 and 2 `vita:suite` (no display) on this runtime   | Jak 1 74 of 74 (505 s); Jak 2 53 of 53 (607 s), one session each                                                                                                     |
+| Tie vertices at 24 bytes (16-bit s and t, 8-bit normal) | 88 of 90 in 1766 s, 3 sessions: railb2 (newlib's largest block 0 MB with railb, railc and railb2 in), templex (newlib down to 2 MB after the desert)                 |
+| Tie vertices at 20 bytes                                | railb's tree 33.9 MB at 24 bytes, 28.2 at 20; the run failed at pre-intro-start: hfrag's 16 MB vector found no block                                                 |
+| Probing vitaGL's pools (renderer created)               | its main memory pool could give 24 MB of 72; 13 MB of it were TFragment's debug buffers (336 KB in each of about 40), 34 MB after the fix                            |
+| Per-frame churn                                         | the particles' 3.2 MB storage made new each frame (vitaGL keeps 4 frames): 0.5 MB a frame after; the frame data ring peaked at 8.3 of 5 MB at railb                  |
+| railb2 loaded behind railb (`vita:frame`, fresh)        | newlib 111 of 134 MB used, largest block 21 MB (32-byte ties) to 92 of 115, largest 40 (all fixes)                                                                   |
+| All fixes but hfrag's GPU pieces                        | 68 of 69 when stopped: wasall-start failed (the desert's 12 MB hfrag vertex buffer found no block; vitaGL's copy into it made Vita3K crash)                          |
+| `--display`, all fixes (HEAD)                           | **90 of 90 in 1690 s, one session**, 0 OpenGL errors, no allocation vitaGL gave up on                                                                                |
+| Its heap                                                | newlib at most 113 MB used (arena up to 141), largest free block at least 14 MB; level heap peak 59 of 60 (21 allocations, 51 MB, went to newlib); ring peak 11.2 MB |
+| Jak 2 `--display` on this runtime                       | 53 of 53 in 796 s, one session; newlib at most 88 MB used (arena 100), largest free block at least 55 MB; level heap peak 50                                         |
+| Jak 1 `vita:suite` (no display) on this runtime         | 74 of 74 in 342 s, one session                                                                                                                                       |
 
 ### Jak 3's levels drawn (Vita3K, `vita:walk --game jak3`)
 

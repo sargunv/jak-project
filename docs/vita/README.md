@@ -875,10 +875,18 @@ frees uploaded vertices, `Generic2` holds 150,000 vertices, sprite batches Jak
 their first draw, and GOAL memory is 64 MB (goal2c's level jump writes its data
 just past the global heap there, not at 78 MB). The log's `[vita] memory` lines
 (after each level's upload, the first frame and every 1800 frames) give newlib's
-heap and what vitaGL holds, by where it put it. A failed vitaGL allocation is
-logged (`vitaGL couldn't allocate`), and so is a copy to address 0 by
-`sceClibMemcpy` or `sceDmacMemcpy` (the link wraps both): the copy is skipped
-and its caller logged as an offset from `og_vitagl_alloc_failed`, which
+heap and what vitaGL holds, by where it put it (textures too), and after each
+one: what each of vitaGL's pools can still give (`can still give`: allocated in
+1 MB pieces and freed again, with the largest piece; `vglMemFree` is garbage in
+Vita3K), the most a frame put in vitaGL's ring for per-frame data (client
+indices, draws' uniforms; past it vitaGL allocates from its pools and frees 4
+frames later), and the most the renderers' buffer uploads made vitaGL allocate
+in a frame (each `glBufferData` of a buffer drawn in the last 4 frames gets new
+storage), with that frame's biggest renderer. The first frame's line also lists
+the stream buffers by renderer. A failed vitaGL allocation is logged
+(`vitaGL couldn't allocate`), and so is a copy to address 0 by `sceClibMemcpy`
+or `sceDmacMemcpy` (the link wraps both): the copy is skipped and its caller
+logged as an offset from `og_vitagl_alloc_failed`, which
 `arm-vita-eabi-addr2line -e game/gk` maps. Such a copy made Vita3K fault host
 side with no word on who made it.
 
@@ -1322,9 +1330,30 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   slow the frame, so a Vita can't stall this way. `OG_ISO_TRACE=1` in `env.txt`
   logs the ISO queue once a second (what a stalled load waits behind).
 - Memory with the display. Jak 3's levels hold more GPU data than Jak 2's: the
-  rail levels' tie trees are 45 and 30 MB of vertices (each instance's vertices
-  apart), and three of them load together. `vita:suite --game jak3 --display`
-  reaches 88 of 90 places (ROADMAP, Next); what got it there from 72:
+  rail levels' tie trees were 45 and 30 MB of vertices (each instance's vertices
+  apart), and three of them load together. What took
+  `vita:suite --game jak3 --display` from 72 of 90 places to 90 of 90 in one
+  session (ROADMAP, measurements):
+  - Tie vertices go to the GPU in 20 bytes, not 32 (`tfrag3::TieGpuVertex`,
+    every game): s and t in 16 bits (a tie's are integers over 4096 on the PS2,
+    exact), the time of day color's index and, in its top 2 bits, the envmap
+    tint's index in the tree's 4 tints (uniforms `tint0` to `tint3` in
+    `etie.vert`), and the normal's direction octahedral in 2 bytes. The shaders
+    scale s and t back (`tex_scale`, 1 for tfrag's floats). The rail trees are
+    28 and 19 MB now. The loader warns if a level ever breaks those assumptions
+    (checked over the three games' levels).
+  - hfrag (the desert's height field, also wasintro's) loads in pieces as the
+    GPU takes them (`Hfragment::vita_vertex_pieces`, not one 16 MB vector), and
+    goes to the GPU in pieces of runs of its corners (`split_hfrag`, each
+    corner's indices rebased on its piece), not one 12 MB vertex buffer and a 5
+    MB index buffer: those found no block late in a session (the 16 MB vector
+    failed at pre-intro-start, the 12 MB buffer made Vita3K crash at
+    wasall-start).
+  - TFragment's debug triangles get storage only when drawn (about 40 of those
+    renderers held 336 KB each in vitaGL's main memory pool), and the particles'
+    per-flush storage is a power of two at least the flush's size, not the
+    batch's 3.2 MB: vitaGL keeps the last 4 frames' storage, so that was 16 MB
+    of its pool.
   - vitaGL has a pool of 24 MB of physically contiguous memory for Jak 3
     (`kPhycontPool`, `vita_display.cpp`): the Vita gives an app 26 MB of it
     apart from main memory, and vitaGL places GPU data there after video memory
@@ -1336,7 +1365,7 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
     wanted 12 MB at once for a 4 MB list), and `split_tie_tree` cuts a tree into
     pieces in place when every strip ends in a restart (no second list).
   - hfrag's vertices go to the GPU without their pad (12 bytes, not 16:
-    `kHfragGpuVertexBytes`); the desert's buffer is one piece of 12 MB.
+    `kHfragGpuVertexBytes`).
   - Tie3's per-frame index list is drawn from where Tie3 made it
     (`og_vita_buffer_data_borrowed`, `vitagl_compat.h`), not from a copy in
     newlib's heap (8 MB for a rail tree).
@@ -1350,8 +1379,9 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   reset, the task's `game-task-node`s up to its play node closed), then starts
   the continue point that returns. On the desktop, `GOAL2C_PROGRESS=<task>` does
   the same before `GOAL2C_JUMP`'s start. A place that fails ends its Vita3K
-  session (a level left loading, or a process still running code its level took
-  with it: the desert beast battle's turret after a jump elsewhere).
+  session. The player is stopped first (`call stop 'play`): `play-task` changes
+  the levels the game wants, and the desert beast battle's turret left the
+  player running `target-turret`'s code after its level was gone.
 - On every game the Vita no longer compiles the shaders no renderer uses and
   libshacccg rejects (`direct_basic_textured_multi_unit`, `direct2`,
   `sprite_3d`, `collision`): their compile failed at every start.
