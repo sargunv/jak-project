@@ -1602,15 +1602,23 @@ own). Never commit it.
 ### On a Vita
 
 Install a VPK with VitaShell, or with
-[vitacompanion](https://github.com/devnoname120/vitacompanion) over FTP (port
-1337). The apps write their logs to `ux0:data/opengoal/`. `mise run vita:hw`
-(`vita/tools/vita-hw.py`) drives a Vita with vitacompanion from this machine, so
-agents can test on hardware unattended: set `VITA_IP`, then
-`vita:hw install <vpk>`, `vita:hw put-dir <dir> ux0:data/opengoal` (skips files
-already there), `vita:hw run <TITLEID> <ux0:log> --until <text>` (launches,
-waits, fetches the log, closes the app) and `vita:hw get`. The apps are unsafe
-homebrew (`vita_create_self ... UNSAFE`), which the spikes need for the kernel
-memory calls.
+[vitacompanion](https://github.com/devnoname120/vitacompanion) 1.11 or later
+(its user plugin under `*main` and its kernel plugin under `*KERNEL` in
+`ur0:tai/config.txt`; FTP on 1337, commands on 1338). The apps write their logs
+to `ux0:data/opengoal/`. `mise run vita:hw` (`vita/tools/vita-hw.py`) drives a
+Vita with vitacompanion from this machine, so agents can test on hardware
+unattended: set `VITA_IP`, then `vita:hw install <vpk>` (unpacks it, uploads the
+folder and promotes it; install one app at a time),
+`vita:hw put-dir <dir> ux0:data/opengoal` (skips files already there, retries
+dropped connections), `vita:hw progress <dir> ux0:data/opengoal`,
+`vita:hw run <TITLEID> <ux0:log> --until <text>` (launches, waits, fetches the
+log, quits the app), `vita:hw get`, `rm` (folders too) and
+`cmd '<vitacompanion command>'` (input, waits). The apps are unsafe homebrew
+(`vita_create_self ... UNSAFE`), which the spikes need for the kernel memory
+calls. A real Vita differs from Vita3K in ways the roadmap's
+[On a Vita Slim](ROADMAP.md#on-a-vita-slim) lists: the app's own code counts
+against its memory, system calls from a stack outside the thread's bounds kill
+it, and a GPU fault hangs the console until a hard reset.
 
 The bench (`bench.vpk`, "OpenGOAL bench") sets the CPU to 444 MHz, shows nothing
 on screen and exits by itself after a minute or less; its results are in

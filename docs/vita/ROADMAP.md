@@ -7,6 +7,13 @@ come after Jak 1; both have started (their own items below).
 
 ## Status
 
+- **On a real Vita (Slim, 3.65 Ensō), Jak 1 boots, plays its title (about 51
+  frames shown per second) and loads village1, then the GPU crashes on
+  village1's first frames.** The crash hangs the console until a hard reset. It
+  doesn't happen in Vita3K. The first item under Next is this crash; the
+  hardware setup and what's been ruled out are in
+  [On a Vita Slim](#on-a-vita-slim). The M5 milestone (render fixes, backend
+  hardening, Jak 3's display) was stopped partway, see Next.
 - VitaSDK, its libraries and Vita3K install from pinned versions with
   `mise run vita:setup`, on macOS.
 - A hello world VPK builds, runs in Vita3K and draws with vitaGL. A mise task
@@ -151,7 +158,46 @@ come after Jak 1; both have started (their own items below).
 
 ## Next
 
-First, the user's reports from the screenshots (all games):
+First, the GPU crash on a real Vita (Jak 1, village1), see
+[On a Vita Slim](#on-a-vita-slim):
+
+1. Find it without crashing the console where possible: each crash needs the
+   user to hard-reset the Vita, so test from code reading, Vita3K and the
+   desktop first, and only bring a run to the Vita that tells several suspects
+   apart at once. Suspects not yet ruled out:
+   - vitaGL's physically contiguous pool as GPU memory for Jak 1 (24 MB, set in
+     this session to make room for GOAL memory, `vita_display.cpp`): every
+     hardware GPU crash ran with it, and it was never used on hardware before
+     (Jak 3 only used it in Vita3K). Trying 2 MB again needs the main memory
+     back from somewhere else.
+   - Our vitaGL patches (`vita/patches/`), above all the one that keeps a
+     framebuffer's depth across another framebuffer being drawn to (sce_gxm
+     scene handling): never run on hardware before.
+   - tfrag and tie (village1 is the first level that draws them), merc, generic,
+     and the "other" renderers village1 uses and the title doesn't (eyes,
+     shadow).
+   - sce_gxm limits vitaGL doesn't enforce and Vita3K ignores (texture size and
+     format, vertex stride and attribute formats, uniforms). Ruled out on
+     hardware: shrub (crashes with it off), the ocean renderers (crashes with
+     them off), and everything `OG_VITA_DRAW_CHECK` checks (zero violations up
+     to the crash: indices within buffers, element ranges, no deleted or empty
+     buffers or textures). A code reading of these suspects was in progress when
+     the session stopped.
+2. Jak 2's and Jak 3's memory budgets on hardware: like Jak 1's, they were sized
+   in Vita3K, which doesn't count the app's own code and system modules (about
+   28 MB for Jak 1; Jak 2's and 3's executables are bigger). Size them the way
+   Jak 1's now are (`vita_platform.h`) before their first hardware run.
+3. The M5 milestone, stopped when desktop captures kept opening fullscreen over
+   the user's screen (fixed: `OG_FORCE_WINDOWED`, which `replay.py` sets; check
+   every script that starts gk with a display uses it). Its state: the
+   `vita/render` branch (worktree `vita-port-render2`) has uncommitted glow
+   shader work; `vita/backend` (worktree `vita-port-backend`) is committed but
+   not merged; the Jak 3 track left uncommitted work in this worktree
+   (`game/CMakeLists.txt`, `game/vita/vita_platform.cpp`: a lock around newlib's
+   FILE slots for "desertf.fr3 ends early"), which the hardware builds included.
+   Neither branch is merged into `vita/port`.
+
+Then the user's reports from the screenshots (all games):
 
 1. Glows show through walls on the Vita (Jak 2's lamps, eco vents and guards'
    lights; Jak 1's too). The Vita skips the glow probes (`GlowRenderer.cpp`,
@@ -986,6 +1032,49 @@ Phase 0 spikes:
         `vita:suite --tasks`).
 
 ## Measurements
+
+### On a Vita Slim
+
+The user's PS Vita Slim (PCH-2000), firmware 3.65 with HENkaku Ensō, on the
+local network (the address is in the session's notes, not here). Set up in this
+session:
+
+- vitacompanion 1.11 (user plugin under `*main`, kernel plugin under `*KERNEL`
+  in `ur0:tai/config.txt`; the old config is `ur0:tai/config.txt.bak-opengoal`):
+  FTP on 1337, commands on 1338. `mise run vita:hw` drives it: install (unpacks
+  the VPK, uploads and `promote`s it), launch, quit, run, put-dir (retries
+  dropped connections), progress, get (keeps the last copy if the Vita dies
+  mid-download), rm (folders too), cmd. Install one app at a time and wait for
+  it: two promotes close together hung the shell's installer, which took a hard
+  reset and lost the apps installed before it.
+- Storage: an SD2Vita with a 64 GB microSD as `ux0` (TexFAT, formatted with
+  VitaDeploy; YAMT 4.0 full with its helper). vitacompanion's FTP can't list
+  `ux0:`'s root (550) but everything below it works. VitaDeploy and YAMT
+  Installer stay on the built-in storage as a fallback (ux0 = Default in
+  Settings → Devices → Storage Devices).
+- On `ux0`: VitaShell 2.02, iTLS-Enso (installed and applied), Jak 1's runtime
+  (`OGVT00010`) and its full data bundle (all six voice languages, 1.55 GB) in
+  `ux0:data/opengoal`. `libshacccg.suprx` is in `ur0:data`. PSVshell is
+  installed and not overclocking; SELECT + UP shows its FPS overlay.
+- Screen off pauses the game (its clock stopped for the minutes the screen was
+  off), so keep it on during runs.
+
+What the hardware showed that Vita3K didn't:
+
+| What                | On the Vita                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| bench.vpk (444 MHz) | All checks pass, digests equal to Vita3K's. TOTAL ns: C 172416, LLVM 111441 (0.65 of C), C gpr32 154289, LLVM gpr32 65774. 32-bit GPRs make LLVM's code 0.59 of the time; in Vita3K they made it 1.35 times slower, so Vita3K's timing can't decide speed questions. About 15 times slower than Vita3K on a Mac mini.                                                                                   |
+| Memory              | 153 MB of main memory free at start against Vita3K's 181: a Vita charges the app's own code (22 MB for Jak 1) and system modules to its budget. GOAL memory's 64 MB didn't fit (37 MB free). Fixed in 6bbcd57b0: 22 MB of vitaGL's main pool moved to its physically contiguous pool, newlib's heap 168 MB; 11 MB left after GOAL memory.                                                               |
+| Stacks              | The kernel kills the app (stop reason 0x10006) when it's entered (a system call or a page fault) with sp outside the thread's stack bounds, which SceLibKernel keeps at TPIDRURO - 2040 (high) and - 2036 (low). The IOP's libco coroutines and GOAL code's stacks are outside them. Fixed in 6bbcd57b0 (libco's switch, `vita::allow_stack_range`); `vita/costack` (OGVT00006) shows it.               |
+| Shaders             | The first start compiles every shader on the Vita (a vitaGL logo spins; a minute to several), cached in `ux0:data/opengoal/shader-cache` after. Next: ship them compiled.                                                                                                                                                                                                                               |
+| Title               | `[perf]`: about 51 game frames and 51 frames shown per second (the new "shown" field, from vitaGL's display callback), 18 ms of render thread time a frame, 26 ms from submit to shown. The user found it "super slow" by eye; whether that's choppiness or slow motion is open.                                                                                                                        |
+| village1            | Loads (tie tree 6.1 MB, merc 3.1 MB), shows 16 to 20 frames a second while loading, then game frames take about 250 ms each and the GPU crashes within seconds. Every run since 6bbcd57b0 (five runs, with and without 7049cbe03's 16-bit index fix, shrub off, ocean off, the draw checker on). GPU crash dumps (`ux0:data/psp2core-*-GPUCRASH.psp2dmp`) hold undocumented SGX registers; not decoded. |
+
+Crash dumps: `vita-parse-core` (xyzz, Python 3.9 with `pyelftools==0.24`,
+VitaSDK's `bin` on PATH) reads CPU crash dumps against
+`out/build/Release-vita/game/gk`; the module's load address changes from run to
+run, so take "gk@1 + offset" and symbolize `0x81000000 + offset` with
+`arm-vita-eabi-addr2line`.
 
 ### The Vita runtime in Vita3K
 
