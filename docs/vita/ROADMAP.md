@@ -195,10 +195,11 @@ Jak 3:
    no longer breaks the next jump (the suite stops the player before
    `play-task`). factory-assault fails alone too: loading `lfaccar`, the
    `faccar` DGO overruns its level heap by 44,448 bytes ("dgo file header ...
-   has overrun heap") and the kernel stops. Not checked on the desktop
-   (`GOAL2C_PROGRESS` with factory-assault's task, then `factoryc-start`): it
-   may be the game's own level layout for that task's progress, or the PC's
-   bigger objects in a borrowed heap.
+   has overrun heap") and the kernel stops. The desktop does the same with
+   goalc's code (`GOAL2C_PROGRESS=59 GOAL2C_JUMP=factoryc-start`, no display):
+   not the Vita's. The debug menu's play of that task loads a level layout the
+   PC's bigger objects don't fit; the suite could skip it or start it another
+   way.
 4. The screenshot sheet's differences (measurements, "Jak 3's levels drawn"):
    railb-start ran out of memory in the walk's deterministic run; the sun's glow
    through walls (wascitya) and the sky's streaks are the glow and sky items
