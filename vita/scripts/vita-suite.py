@@ -252,6 +252,10 @@ def check_place(
             # never runs (deserth-start's mission failed, and deswalk-start's player had no state).
             v.command("call set-master-mode 'game")
         if task is not None:
+            # The player goes first: play-task changes what levels the game wants, and the one
+            # the last task left the player in can leave before start kills the player (the
+            # desert beast battle's turret: target-turret's code called after desbattl left).
+            v.command("call stop 'play")
             # the game's progress up to the task (its continue point comes back as a string)
             t = v.command(f"call play-task {task} 'debug 'play")
             if t is None or not t.startswith("ok") or f'"{place}"' not in t:
