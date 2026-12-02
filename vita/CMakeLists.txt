@@ -56,6 +56,13 @@ target_compile_definitions(spike_ext PRIVATE SPIKE_LOG="ux0:data/opengoal/spike_
 og_vita_app(spike OGVT00002 "OpenGOAL spike")
 og_vita_app(spike_ext OGVT00003 "OpenGOAL spike ext" SFO_FLAGS "-d ATTRIBUTE2=12")
 
+# costack: which system calls work from a libco coroutine's stack, as the runtime's IOP threads
+# make them (OGVT00006)
+add_executable(costack costack/main.cpp common/log.cpp ../third-party/libco/libco.c)
+target_include_directories(costack PRIVATE ../third-party/libco)
+target_link_libraries(costack pthread)
+og_vita_app(costack OGVT00006 "OpenGOAL costack")
+
 # bench: goal2c's C (gcc) against its LLVM IR (clang), and the IR with 64-bit GPRs against the
 # narrowed IR (with and without the typed calling convention), on the same GOAL code (OGVT00004). Built when vita/scripts/llvm-spike.py has written its inputs to OG_BENCH_DIR and
 # OG_VITA_CLANG names a clang (mise run vita:bench does both). See vita/bench/bench.c.

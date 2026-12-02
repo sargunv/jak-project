@@ -759,7 +759,27 @@ u8* alloc_goal_memory(size_t size) {
   sceKernelGetMemBlockBase(g_goal_block, &base);
   lg::info("[vita] GOAL memory: {} MB at {}, {} MB of main memory left", rounded >> 20, base,
            free_main_memory() >> 20);
+  // GOAL code runs on stacks in GOAL memory, on this thread (the EE's), and calls the C kernel,
+  // which makes system calls from there
+  allow_stack_range(base, rounded);
   return (u8*)base;
+}
+
+void allow_stack_range(const void* base, size_t size) {
+  // SceLibKernel keeps the running thread's stack bounds in two words of its TLS, below TPIDRURO
+  // (found on a Vita Slim with vita/costack), and kills the app (stop reason 0x10006) when a
+  // system call comes from a stack outside them. Vita3K doesn't check. Widened to take in the range
+  // too, they stay a valid range for the thread's own stack.
+  u32* tls;
+  asm volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tls));
+  const u32 low = (u32)(uintptr_t)base, high = low + (u32)size;
+  u32& tls_low = tls[-509];
+  u32& tls_high = tls[-510];
+  const u32 was_low = tls_low, was_high = tls_high;
+  tls_low = std::min(was_low, low);
+  tls_high = std::max(was_high, high);
+  lg::info("[vita] stack bounds of thread {:x}: {:08x} to {:08x}, now {:08x} to {:08x}",
+           (u32)sceKernelGetThreadId(), was_low, was_high, (u32)tls_low, (u32)tls_high);
 }
 
 void free_goal_memory(u8*) {

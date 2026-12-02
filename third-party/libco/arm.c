@@ -13,6 +13,15 @@
 extern "C" {
 #endif
 
+#if defined(__vita__)
+/* OpenGOAL: words of a context past its registers (r4-r11, sp, lr, d8-d15: 26) with the stack
+   bounds it runs with, and where SceLibKernel keeps the running thread's in its TLS (words below
+   TPIDRURO, found on a Vita Slim with vita/costack) */
+  #define CO_VITA_STACK_LOW 26
+  #define CO_VITA_STACK_HIGH 27
+  #define CO_VITA_TLS_LOW (-509)
+  #define CO_VITA_TLS_HIGH (-510)
+#endif
 static thread_local unsigned long co_active_buffer[64];
 static thread_local cothread_t co_active_handle = 0;
 static void (*co_swap)(cothread_t, cothread_t) = 0;
@@ -65,6 +74,10 @@ cothread_t co_derive(void* memory, unsigned int size, void (*entrypoint)(void)) 
     unsigned long* p = (unsigned long*)((unsigned char*)handle + offset);
     handle[8] = (unsigned long)p;
     handle[9] = (unsigned long)entrypoint;
+#if defined(__vita__)
+    handle[CO_VITA_STACK_LOW] = (unsigned long)memory;
+    handle[CO_VITA_STACK_HIGH] = (unsigned long)p;
+#endif
   }
 
   return handle;
@@ -82,6 +95,30 @@ void co_delete(cothread_t handle) {
 
 void co_switch(cothread_t handle) {
   cothread_t co_previous_handle = co_active_handle;
+#if defined(__vita__)
+  /* OpenGOAL: the Vita kernel kills the app (stop reason 0x10006) when it's entered (a system
+     call, or a page fault) with sp outside the thread's stack bounds, which SceLibKernel keeps in
+     the thread's TLS: a coroutine's stack is outside them. Each context keeps its own stack's
+     bounds (a thread's own context takes them from the TLS on its first switch out), and the TLS
+     gets the range over both stacks, so sp is inside it before, during and after the switch. */
+  {
+    unsigned long* tls;
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tls));
+    unsigned long* prev = (unsigned long*)co_previous_handle;
+    unsigned long* next = (unsigned long*)handle;
+    if(!prev[CO_VITA_STACK_HIGH]) {
+      prev[CO_VITA_STACK_LOW] = tls[CO_VITA_TLS_LOW];
+      prev[CO_VITA_STACK_HIGH] = tls[CO_VITA_TLS_HIGH];
+    }
+    if(next[CO_VITA_STACK_HIGH]) {
+      unsigned long lo = prev[CO_VITA_STACK_LOW], hi = prev[CO_VITA_STACK_HIGH];
+      if(next[CO_VITA_STACK_LOW] < lo) lo = next[CO_VITA_STACK_LOW];
+      if(next[CO_VITA_STACK_HIGH] > hi) hi = next[CO_VITA_STACK_HIGH];
+      tls[CO_VITA_TLS_LOW] = lo;
+      tls[CO_VITA_TLS_HIGH] = hi;
+    }
+  }
+#endif
   co_swap(co_active_handle = handle, co_previous_handle);
 }
 

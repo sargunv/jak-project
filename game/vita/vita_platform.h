@@ -19,9 +19,13 @@
 // video memory, which in newlib's heap (38 MB of it in a long run) came and went among small
 // long-lived blocks until no piece of 1 MB was left; they fit in the pool since the trees go up in
 // pieces of 4 MB (LoaderStages.cpp). Before that the pool didn't take village3's 18 MB tie buffer.
-#define OG_VITA_JAK1_MAIN_MB 280
+// On a Vita the app's own code (22 MB for Jak 1) and the system modules it loads come out of the
+// same budget, about 28 MB that Vita3K doesn't count: 280 MB left GOAL memory 27 MB short on a Vita
+// Slim. 22 MB of vitaGL's extra moved to its physically contiguous pool (vita_display.cpp), which is
+// apart from main memory, and newlib's heap is 16 MB smaller (168 MB).
+#define OG_VITA_JAK1_MAIN_MB 242
 #define OG_VITA_LEVEL_HEAP_MB 56
-#define OG_VITA_JAK1_GL_EXTRA_MB 40
+#define OG_VITA_JAK1_GL_EXTRA_MB 18
 // Jak 2's and 3's: newlib's heap and the level heap share OG_VITA_JAK2_MAIN_MB, and vitaGL's main memory
 // pool has 72 MB (vita_display.cpp).
 #define OG_VITA_JAK2_MAIN_MB 216
@@ -35,6 +39,10 @@ const char* data_dir();
 
 //! GOAL memory: one block of main memory (sceKernelAllocMemBlock), zeroed by the caller.
 u8* alloc_goal_memory(size_t size);
+//! Lets the calling thread make system calls from stacks in [base, base + size) too (on a Vita a
+//! system call from outside the thread's stack bounds kills the app; GOAL code's stacks are in GOAL
+//! memory). alloc_goal_memory does it for GOAL memory.
+void allow_stack_range(const void* base, size_t size);
 void free_goal_memory(u8* mem);
 
 //! Free main memory now, in bytes, for the log.

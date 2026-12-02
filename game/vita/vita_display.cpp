@@ -54,8 +54,9 @@ constexpr int kCdramPool = 96 * MB;
 // Physically contiguous memory is apart from main memory: the Vita (and Vita3K) leave an app 26
 // MB of it. vitaGL places GPU data there after video memory and its main memory pool, before
 // newlib's heap: Jak 3's rail levels hold 94 MB of vertex buffers, and their overflow into
-// newlib's heap (51 MB) ran it out. Jak 1 and 2 keep the 2 MB they were checked with.
-constexpr int kPhycontPool = (OG_VITA_GAME[3] == '3' ? 24 : 2) * MB;
+// newlib's heap (51 MB) ran it out. Jak 1 has 24 MB too, in place of 22 MB of its main memory pool
+// (vita_platform.h); Jak 2 keeps the 2 MB it was checked with.
+constexpr int kPhycontPool = (OG_VITA_GAME[3] == '2' ? 2 : 24) * MB;
 constexpr int kCommonDialogPool = 1 * MB;
 }  // namespace
 
