@@ -30,6 +30,7 @@ level-group's method 28, and the logs go to out/vita/suite-jak2/.
 point, arena-training-1 to desert-final-boss), each with the game's progress up to it: before the
 start it sends `call play-task <task> 'debug 'play`, as the debug menu's play does (the game's state
 reset and the task's nodes up to its play node closed), then starts the task's continue point.
+Without task names it leaves out JAK3_TASKS_SKIPPED, which fail on the desktop too.
 
     python3 vita/scripts/vita-suite.py [--game jak1] [--settle 10] [--display] [place ...]
     python3 vita/scripts/vita-suite.py --game jak3 --tasks [task ...]
@@ -100,6 +101,12 @@ def jak2_places() -> list[tuple[str, str, set[str]]]:
             found[m.group(1)] = (m.group(1), m.group(2), loads | {m.group(2)})
     suite = suite_places_jak2()
     return [found[p] for p in suite if p in found] + [v for k, v in found.items() if k not in suite]
+
+
+# Story tasks the whole run leaves out (naming one still runs it): their debug-menu play fails on
+# the desktop too, with goalc's code. factory-assault's progress loads lfaccar, whose faccar DGO
+# overruns its level heap by 44,448 bytes and the kernel stops.
+JAK3_TASKS_SKIPPED = {"factory-assault"}
 
 
 def jak3_tasks() -> list[tuple[int, str, str]]:
@@ -397,6 +404,8 @@ def main() -> int:
             if missing:
                 sys.exit(f"error: not story tasks: {' '.join(missing)}")
             tasks = [t for t in tasks if t[1] in args.places]
+        else:
+            tasks = [t for t in tasks if t[1] not in JAK3_TASKS_SKIPPED]
         todo = [(name, c, *conts[c], i) for i, name, c in tasks]
     elif GAME in ("jak2", "jak3") and not args.places:
         suite = set(suite_places_jak2())

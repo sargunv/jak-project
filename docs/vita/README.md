@@ -1381,7 +1381,9 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   the same before `GOAL2C_JUMP`'s start. A place that fails ends its Vita3K
   session. The player is stopped first (`call stop 'play`): `play-task` changes
   the levels the game wants, and the desert beast battle's turret left the
-  player running `target-turret`'s code after its level was gone.
+  player running `target-turret`'s code after its level was gone. Without task
+  names it leaves out factory-assault, whose progress overruns the `faccar`
+  level heap on the desktop too (name it to run it anyway).
 - On every game the Vita no longer compiles the shaders no renderer uses and
   libshacccg rejects (`direct_basic_textured_multi_unit`, `direct2`,
   `sprite_3d`, `collision`): their compile failed at every start.
