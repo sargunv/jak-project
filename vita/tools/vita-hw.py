@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Drive a real PS Vita over Wi-Fi through vitacompanion (FTP on 1337, commands on 1338).
 
-The Vita needs HENkaku with unsafe homebrew on and the vitacompanion plugin. Set VITA_IP.
+The Vita needs HENkaku with unsafe homebrew on and vitacompanion 1.11 or later (its user plugin
+under *main and its kernel plugin under *KERNEL in ur0:tai/config.txt). Set VITA_IP.
 
   vita-hw.py ping
   vita-hw.py put <local> <ux0:remote>        upload a file (folders are created)
@@ -9,8 +10,9 @@ The Vita needs HENkaku with unsafe homebrew on and the vitacompanion plugin. Set
   vita-hw.py get <ux0:remote> <local>        download a file
   vita-hw.py ls <ux0:dir>
   vita-hw.py rm <ux0:remote>
-  vita-hw.py install <vpk>                   upload a VPK and install it
-  vita-hw.py launch <TITLEID> | kill | reboot
+  vita-hw.py install <vpk>                   unpack a VPK, upload it and promote it (install)
+  vita-hw.py launch <TITLEID> | kill [TITLEID] | reboot
+  vita-hw.py cmd '<vitacompanion command>'   e.g. 'press cross; wait 100ms; release cross'
   vita-hw.py run <TITLEID> <ux0:log> [--until TEXT] [--timeout S] [--out FILE]
       launch an installed app, poll its log until TEXT appears (or the app's log stops growing
       for 30 s), download the log, then close the app
@@ -21,8 +23,11 @@ import contextlib
 import ftplib
 import os
 import socket
+import struct
 import sys
+import tempfile
 import time
+import zipfile
 
 FTP_PORT = 1337
 CMD_PORT = 1338
@@ -89,6 +94,26 @@ def get(f, rpath, local):
         f.retrbinary(f"RETR {rpath}", fh.write)
 
 
+def title_id(sfo):
+    # param.sfo: header, key table, data table; find TITLE_ID
+    magic, _, key_off, data_off, n = struct.unpack_from("<4sIIII", sfo)
+    if magic != b"\0PSF":
+        sys.exit("not a param.sfo")
+    for i in range(n):
+        k, _, ln, _, d = struct.unpack_from("<HHIII", sfo, 20 + 16 * i)
+        key = sfo[key_off + k : sfo.index(b"\0", key_off + k)].decode()
+        if key == "TITLE_ID":
+            return sfo[data_off + d : data_off + d + ln].rstrip(b"\0").decode()
+    sys.exit("no TITLE_ID in param.sfo")
+
+
+def put_tree(f, local, base):
+    for root, _, files in os.walk(local):
+        for name in files:
+            lp = os.path.join(root, name)
+            put(f, lp, base + "/" + os.path.relpath(lp, local).replace(os.sep, "/"))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -138,17 +163,23 @@ def main():
         f.delete(remote(args[0]))
         f.quit()
     elif op == "install":
-        rp = "ux0:data/opengoal/install/" + os.path.basename(args[0])
-        cmd("destroy")
-        f = ftp()
-        put(f, args[0], remote(rp))
-        f.quit()
-        cmd(f"vpk {remote(rp)}")
-        print("installing; vitacompanion doesn't say when it's done: wait ~20 s, then launch")
+        # vitacompanion promotes an unpacked app folder (it doesn't install VPKs)
+        with zipfile.ZipFile(args[0]) as z, tempfile.TemporaryDirectory() as tmp:
+            tid = title_id(z.read("sce_sys/param.sfo"))
+            z.extractall(tmp)
+            cmd(f"quit {tid}")
+            rdir = f"ux0:data/opengoal/install/{tid}"
+            f = ftp()
+            put_tree(f, tmp, remote(rdir))
+            f.quit()
+        reply = cmd(f"promote {rdir}")
+        print(f"{tid}: {reply or 'promote sent'}")
     elif op == "launch":
         cmd(f"launch {args[0]}")
-    elif op in ("kill", "destroy"):
-        cmd("destroy")
+    elif op in ("kill", "quit"):
+        cmd(f"quit {args[0] if args else 'all'}")
+    elif op == "cmd":
+        cmd(" ".join(args))
     elif op == "reboot":
         cmd("reboot")
     elif op == "run":
@@ -183,7 +214,7 @@ def main():
         f = ftp()
         get(f, rlog, out)
         f.quit()
-        cmd("destroy")
+        cmd(f"quit {title}")
         print(f"log: {out} ({os.path.getsize(out)} bytes, {time.time() - start:.0f} s)")
     else:
         sys.exit(f"unknown op {op}")
