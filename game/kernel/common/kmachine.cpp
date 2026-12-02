@@ -11,10 +11,12 @@
 #include "common/util/string_util.h"
 
 #include "game/external/discord.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
 #include "game/graphics/screenshot.h"
 #include "game/kernel/common/Ptr.h"
+#include "game/kernel/common/goal_c_fn.h"
 #include "game/kernel/common/kernel_types.h"
 #include "game/kernel/common/kprint.h"
 #include "game/kernel/common/kscheme.h"
@@ -159,6 +161,14 @@ u64 CPadOpen(u64 cpad_info, s32 pad_number) {
  */
 u64 CPadGetData(u64 cpad_info) {
   using namespace ee;
+  struct ScriptedPad {  // goal2c: GOAL2C_REPLAY / GOAL2C_RECORD, after the pad is read
+    u64 info;
+    ~ScriptedPad() {
+      if (goal2c_runtime::game_supported(g_game_version)) {
+        goal2c_runtime::scripted_pad(info);
+      }
+    }
+  } scripted_pad{cpad_info};
   auto cpad = Ptr<CPadInfo>(cpad_info).c();
   auto pad_state = scePadGetState(cpad->number, 0);
   if (pad_state == scePadStateDiscon) {
@@ -416,6 +426,13 @@ void DecodeTime(u32 ptr) {
 
 void vif_interrupt_callback(int bucket_id) {
   // added for the PC port for faking VIF interrupts from the graphics system.
+#ifdef __vita__
+  // The renderer's thread calls this. Native GOAL code on the Vita runs on GOAL stacks, and only
+  // the game's thread may use them. Without the debug segment (the Vita has none) the handler
+  // Jak 2 installs, vif1-handler, does nothing on the PC port; Jak 1 installs one only in debug.
+  (void)bucket_id;
+  return;
+#endif
   if (vif1_interrupt_handler && MasterExit == RuntimeExitStatus::RUNNING) {
     call_goal(Ptr<Function>(vif1_interrupt_handler), bucket_id, 0, 0, s7.offset, g_ee_main_mem);
   }
@@ -477,6 +494,10 @@ u64 pc_filter_debug_string(u32 str_ptr, u32 dist_ptr) {
 CommonPCPortFunctionWrappers g_pc_port_funcs;
 
 u64 read_ee_timer() {
+  unsigned long long vticks;
+  if (goal2c_runtime::game_supported(g_game_version) && goal2c_runtime::virtual_ee_timer(&vticks)) {
+    return vticks;  // goal2c deterministic mode: virtual clock
+  }
   u64 ns = ee_clock_timer.getNs();
   return (ns * 3) / 10;
 }
@@ -486,8 +507,14 @@ void pc_memmove(u32 dst, u32 src, u32 size) {
 }
 
 void send_gfx_dma_chain(u32 /*bank*/, u32 chain) {
+  if (goal2c_runtime::game_supported(g_game_version)) {
+    goal2c_runtime::frame_fingerprint(chain);  // only does something with GOAL2C_FINGERPRINT
+  }
   if (Gfx::GetCurrentRenderer()) {
     Gfx::GetCurrentRenderer()->send_chain(g_ee_main_mem, chain);
+  } else if (goal2c_runtime::game_supported(g_game_version)) {
+    // without a display (a renderer may read the chain later, from game memory)
+    goal2c_runtime::after_dma_chain(chain);  // only does something with GOAL2C_FINGERPRINT
   }
 }
 
@@ -526,9 +553,20 @@ u64 pc_get_mips2c(u32 name) {
   return Mips2C::gLinkedFunctionTable.get(n);
 }
 
+// goal2c deterministic mode (GOAL2C_FINGERPRINT, GOAL2C_RECORD; Jak 1 and 2): the game sees no
+// display, as in a run without one, even when there's a window. The window and screen size and
+// resolutions change the aspect ratio and the camera, so play recorded with a window wouldn't
+// replay the same without one (from jak-vita). Only what the game reads; settings still apply.
+static std::shared_ptr<GfxDisplay> game_display() {
+  if (goal2c_runtime::game_supported(g_game_version) && goal2c_runtime::deterministic_mode()) {
+    return nullptr;
+  }
+  return Display::GetMainDisplay();
+}
+
 u64 pc_get_display_id() {
-  if (Display::GetMainDisplay()) {
-    return Display::GetMainDisplay()->get_display_manager()->get_active_display_index();
+  if (game_display()) {
+    return game_display()->get_display_manager()->get_active_display_index();
   }
   return 0;
 }
@@ -541,8 +579,8 @@ void pc_set_display_id(u64 display_id) {
 
 u64 pc_get_display_name(u32 id, u32 str_dest_ptr) {
   std::string name = "";
-  if (Display::GetMainDisplay()) {
-    name = Display::GetMainDisplay()->get_display_manager()->get_connected_display_name(id);
+  if (game_display()) {
+    name = game_display()->get_display_manager()->get_connected_display_name(id);
   }
   if (name.empty()) {
     return bool_to_symbol(false);
@@ -561,8 +599,8 @@ u64 pc_get_display_name(u32 id, u32 str_dest_ptr) {
 
 u32 pc_get_display_mode() {
   auto display_mode = game_settings::DisplaySettings::DisplayMode::Windowed;
-  if (Display::GetMainDisplay()) {
-    display_mode = Display::GetMainDisplay()->get_display_manager()->get_display_mode();
+  if (game_display()) {
+    display_mode = game_display()->get_display_manager()->get_display_mode();
   }
   switch (display_mode) {
     case game_settings::DisplaySettings::DisplayMode::Borderless:
@@ -591,69 +629,69 @@ void pc_set_display_mode(u32 symptr, u64 window_width, u64 window_height) {
 }
 
 u64 pc_get_display_count() {
-  if (Display::GetMainDisplay()) {
-    return Display::GetMainDisplay()->get_display_manager()->num_connected_displays();
+  if (game_display()) {
+    return game_display()->get_display_manager()->num_connected_displays();
   }
   return 0;
 }
 
 void pc_get_active_display_size(u32 w_ptr, u32 h_ptr) {
-  if (!Display::GetMainDisplay()) {
+  if (!game_display()) {
     return;
   }
   if (w_ptr) {
     auto w_out = Ptr<s64>(w_ptr).c();
     if (w_out) {
-      *w_out = Display::GetMainDisplay()->get_display_manager()->get_screen_width();
+      *w_out = game_display()->get_display_manager()->get_screen_width();
     }
   }
   if (h_ptr) {
     auto h_out = Ptr<s64>(h_ptr).c();
     if (h_out) {
-      *h_out = Display::GetMainDisplay()->get_display_manager()->get_screen_height();
+      *h_out = game_display()->get_display_manager()->get_screen_height();
     }
   }
 }
 
 s64 pc_get_active_display_refresh_rate() {
-  if (Display::GetMainDisplay()) {
-    return Display::GetMainDisplay()->get_display_manager()->get_active_display_refresh_rate();
+  if (game_display()) {
+    return game_display()->get_display_manager()->get_active_display_refresh_rate();
   }
   return 0;
 }
 
 void pc_get_window_size(u32 w_ptr, u32 h_ptr) {
-  if (!Display::GetMainDisplay()) {
+  if (!game_display()) {
     return;
   }
   if (w_ptr) {
     auto w = Ptr<s64>(w_ptr).c();
     if (w) {
-      *w = Display::GetMainDisplay()->get_display_manager()->get_window_width();
+      *w = game_display()->get_display_manager()->get_window_width();
     }
   }
   if (h_ptr) {
     auto h = Ptr<s64>(h_ptr).c();
     if (h) {
-      *h = Display::GetMainDisplay()->get_display_manager()->get_window_height();
+      *h = game_display()->get_display_manager()->get_window_height();
     }
   }
 }
 
 void pc_get_window_scale(u32 x_ptr, u32 y_ptr) {
-  if (!Display::GetMainDisplay()) {
+  if (!game_display()) {
     return;
   }
   if (x_ptr) {
     auto x = Ptr<float>(x_ptr).c();
     if (x) {
-      *x = Display::GetMainDisplay()->get_display_manager()->get_window_scale_x();
+      *x = game_display()->get_display_manager()->get_window_scale_x();
     }
   }
   if (y_ptr) {
     auto y = Ptr<float>(y_ptr).c();
     if (y) {
-      *y = Display::GetMainDisplay()->get_display_manager()->get_window_scale_y();
+      *y = game_display()->get_display_manager()->get_window_scale_y();
     }
   }
 }
@@ -665,17 +703,16 @@ void pc_set_window_size(u64 width, u64 height) {
 }
 
 s64 pc_get_num_resolutions(u32 for_windowed) {
-  if (Display::GetMainDisplay()) {
-    return Display::GetMainDisplay()->get_display_manager()->get_num_resolutions(
-        symbol_to_bool(for_windowed));
+  if (game_display()) {
+    return game_display()->get_display_manager()->get_num_resolutions(symbol_to_bool(for_windowed));
   }
   return 0;
 }
 
 void pc_get_resolution(u32 id, u32 for_windowed, u32 w_ptr, u32 h_ptr) {
-  if (Display::GetMainDisplay()) {
-    auto res = Display::GetMainDisplay()->get_display_manager()->get_resolution(
-        id, symbol_to_bool(for_windowed));
+  if (game_display()) {
+    auto res =
+        game_display()->get_display_manager()->get_resolution(id, symbol_to_bool(for_windowed));
     auto w = Ptr<s64>(w_ptr).c();
     if (w) {
       *w = res.width;
@@ -688,17 +725,17 @@ void pc_get_resolution(u32 id, u32 for_windowed, u32 w_ptr, u32 h_ptr) {
 }
 
 u64 pc_is_supported_resolution(u64 width, u64 height) {
-  if (Display::GetMainDisplay()) {
+  if (game_display()) {
     return bool_to_symbol(
-        Display::GetMainDisplay()->get_display_manager()->is_supported_resolution(width, height));
+        game_display()->get_display_manager()->is_supported_resolution(width, height));
   }
   return bool_to_symbol(false);
 }
 
 u64 pc_get_controller_name(u32 id, u32 str_dest_ptr) {
   std::string name = "";
-  if (Display::GetMainDisplay()) {
-    name = Display::GetMainDisplay()->get_input_manager()->get_controller_name(id);
+  if (game_display()) {
+    name = game_display()->get_input_manager()->get_controller_name(id);
   }
   if (name.empty()) {
     return bool_to_symbol(false);
@@ -717,7 +754,7 @@ u64 pc_get_controller_name(u32 id, u32 str_dest_ptr) {
 }
 
 u64 pc_get_current_bind(s32 bind_assignment_info, u32 str_dest_ptr) {
-  if (!Display::GetMainDisplay()) {
+  if (!game_display()) {
     // TODO - return something that lets the runtime use a translatable string if unknown
     strcpy(Ptr<String>(str_dest_ptr).c()->data(), str_util::to_upper("unknown").c_str());
     return bool_to_symbol(true);
@@ -730,8 +767,8 @@ u64 pc_get_current_bind(s32 bind_assignment_info, u32 str_dest_ptr) {
   auto input_idx = (int)info->input_idx;
   auto analog_min_range = info->analog_min_range != s7.offset;
 
-  if (Display::GetMainDisplay()) {
-    auto name = Display::GetMainDisplay()->get_input_manager()->get_current_bind(
+  if (game_display()) {
+    auto name = game_display()->get_input_manager()->get_current_bind(
         port, (InputDeviceType)device_type, for_button, input_idx, analog_min_range);
     if (name.empty()) {
       return bool_to_symbol(false);
@@ -752,15 +789,15 @@ u64 pc_get_current_bind(s32 bind_assignment_info, u32 str_dest_ptr) {
 }
 
 u64 pc_get_controller_count() {
-  if (Display::GetMainDisplay()) {
-    return Display::GetMainDisplay()->get_input_manager()->get_num_controllers();
+  if (game_display()) {
+    return game_display()->get_input_manager()->get_num_controllers();
   }
   return 0;
 }
 
 u64 pc_get_controller_index(u32 port) {
-  if (Display::GetMainDisplay()) {
-    return Display::GetMainDisplay()->get_input_manager()->get_controller_index(port);
+  if (game_display()) {
+    return game_display()->get_input_manager()->get_controller_index(port);
   }
   return 0;
 }
@@ -772,8 +809,8 @@ void pc_set_controller(u32 controller_id, u32 port) {
 }
 
 u32 pc_get_keyboard_enabled() {
-  if (Display::GetMainDisplay()) {
-    return bool_to_symbol(Display::GetMainDisplay()->get_input_manager()->is_keyboard_enabled());
+  if (game_display()) {
+    return bool_to_symbol(game_display()->get_input_manager()->is_keyboard_enabled());
   }
   return bool_to_symbol(false);
 }
@@ -809,15 +846,15 @@ void pc_ignore_background_controller_events(u32 sym_val) {
 }
 
 u64 pc_current_controller_has_led() {
-  if (Display::GetMainDisplay()) {
-    return bool_to_symbol(Display::GetMainDisplay()->get_input_manager()->controller_has_led(0));
+  if (game_display()) {
+    return bool_to_symbol(game_display()->get_input_manager()->controller_has_led(0));
   }
   return bool_to_symbol(false);
 }
 
 u64 pc_current_controller_has_rumble() {
-  if (Display::GetMainDisplay()) {
-    return bool_to_symbol(Display::GetMainDisplay()->get_input_manager()->controller_has_rumble(0));
+  if (game_display()) {
+    return bool_to_symbol(game_display()->get_input_manager()->controller_has_rumble(0));
   }
   return bool_to_symbol(false);
 }
@@ -830,8 +867,8 @@ void pc_set_controller_led(const int port, const u8 red, const u8 green, const u
 }
 
 u64 pc_waiting_for_bind() {
-  if (Display::GetMainDisplay()) {
-    return bool_to_symbol(Display::GetMainDisplay()->get_input_manager()->get_waiting_for_bind());
+  if (game_display()) {
+    return bool_to_symbol(game_display()->get_input_manager()->get_waiting_for_bind());
   }
   return bool_to_symbol(false);
 }
@@ -840,8 +877,8 @@ void pc_set_waiting_for_bind(InputDeviceType device_type,
                              u32 for_analog,
                              u32 for_minimum_analog,
                              s32 input_idx) {
-  if (Display::GetMainDisplay()) {
-    Display::GetMainDisplay()->get_input_manager()->set_wait_for_bind(
+  if (game_display()) {
+    game_display()->get_input_manager()->set_wait_for_bind(
         device_type, symbol_to_bool(for_analog), symbol_to_bool(for_minimum_analog), input_idx);
   }
 }
@@ -867,9 +904,8 @@ void pc_set_auto_hide_cursor(u32 val) {
 }
 
 u64 pc_get_pressure_sensitivity_enabled() {
-  if (Display::GetMainDisplay()) {
-    return bool_to_symbol(
-        Display::GetMainDisplay()->get_input_manager()->is_pressure_sensitivity_enabled());
+  if (game_display()) {
+    return bool_to_symbol(game_display()->get_input_manager()->is_pressure_sensitivity_enabled());
   }
   return bool_to_symbol(false);
 }
@@ -898,26 +934,24 @@ u32 pc_get_axis_scale() {
 }
 
 u64 pc_current_controller_has_pressure_sensitivity() {
-  if (Display::GetMainDisplay()) {
+  if (game_display()) {
     return bool_to_symbol(
-        Display::GetMainDisplay()->get_input_manager()->controller_has_pressure_sensitivity_support(
-            0));
+        game_display()->get_input_manager()->controller_has_pressure_sensitivity_support(0));
   }
   return bool_to_symbol(false);
 }
 
 u64 pc_current_controller_has_trigger_effect_support() {
-  if (Display::GetMainDisplay()) {
+  if (game_display()) {
     return bool_to_symbol(
-        Display::GetMainDisplay()->get_input_manager()->controller_has_trigger_effect_support(0));
+        game_display()->get_input_manager()->controller_has_trigger_effect_support(0));
   }
   return bool_to_symbol(false);
 }
 
 u64 pc_get_trigger_effects_enabled() {
-  if (Display::GetMainDisplay()) {
-    return bool_to_symbol(
-        Display::GetMainDisplay()->get_input_manager()->are_trigger_effects_enabled());
+  if (game_display()) {
+    return bool_to_symbol(game_display()->get_input_manager()->are_trigger_effects_enabled());
   }
   return bool_to_symbol(false);
 }
@@ -1051,6 +1085,9 @@ u32 pc_get_os() {
   return g_pc_port_funcs.intern_from_c("linux").offset;
 #elif __APPLE__
   return g_pc_port_funcs.intern_from_c("darwin").offset;
+#elif defined(__vita__)
+  // (its name takes as much of the global heap as the desktops', so the heaps' layouts compare)
+  return g_pc_port_funcs.intern_from_c("vita").offset;
 #else
   return s7.offset;
 #endif
@@ -1114,124 +1151,128 @@ void init_common_pc_port_functions(
   g_pc_port_funcs.intern_from_c = intern_from_c_func;
   g_pc_port_funcs.make_string_from_c = make_string_from_c_func;
   // Get a 300MHz timer value. Called from EE thread
-  make_func_symbol_func("__read-ee-timer", (void*)read_ee_timer);
+  make_func_symbol_func("__read-ee-timer", GOAL_C_FN(read_ee_timer));
   // Do a fast memory copy.
-  make_func_symbol_func("__mem-move", (void*)pc_memmove);
+  make_func_symbol_func("__mem-move", GOAL_C_FN(pc_memmove));
   // Called from game thread to submit rendering DMA chain.
-  make_func_symbol_func("__send-gfx-dma-chain", (void*)send_gfx_dma_chain);
+  make_func_symbol_func("__send-gfx-dma-chain", GOAL_C_FN(send_gfx_dma_chain));
   // Called from game thread to upload a texture outside of the main DMA chain.
-  make_func_symbol_func("__pc-texture-upload-now", (void*)pc_texture_upload_now);
-  make_func_symbol_func("__pc-texture-relocate", (void*)pc_texture_relocate);
+  make_func_symbol_func("__pc-texture-upload-now", GOAL_C_FN(pc_texture_upload_now));
+  make_func_symbol_func("__pc-texture-relocate", GOAL_C_FN(pc_texture_relocate));
   // Called from the game thread at initialization. The game thread is the only one to touch the
   // mips2c function table (through the linker and ugh this function), so no locking is needed.
-  make_func_symbol_func("__pc-get-mips2c", (void*)pc_get_mips2c);
-  make_func_symbol_func("__pc-force-reload-all-levels", (void*)pc_force_reload_all);
-  make_func_symbol_func("__pc-force-reload-level", (void*)pc_force_reload_level);
-  make_func_symbol_func("__pc-force-reload-common-level", (void*)pc_force_reload_common);
+  make_func_symbol_func("__pc-get-mips2c", GOAL_C_FN(pc_get_mips2c));
+  make_func_symbol_func("__pc-force-reload-all-levels", GOAL_C_FN(pc_force_reload_all));
+  make_func_symbol_func("__pc-force-reload-level", GOAL_C_FN(pc_force_reload_level));
+  make_func_symbol_func("__pc-force-reload-common-level", GOAL_C_FN(pc_force_reload_common));
 
   // -- DISPLAY RELATED --
   // Returns the name of the display with the given id or #f if not found / empty
-  make_func_symbol_func("pc-get-display-id", (void*)pc_get_display_id);
-  make_func_symbol_func("pc-set-display-id!", (void*)pc_set_display_id);
-  make_func_symbol_func("pc-get-display-name", (void*)pc_get_display_name);
-  make_func_symbol_func("pc-get-display-mode", (void*)pc_get_display_mode);
-  make_func_symbol_func("pc-set-display-mode!", (void*)pc_set_display_mode);
-  make_func_symbol_func("pc-get-display-count", (void*)pc_get_display_count);
+  make_func_symbol_func("pc-get-display-id", GOAL_C_FN(pc_get_display_id));
+  make_func_symbol_func("pc-set-display-id!", GOAL_C_FN(pc_set_display_id));
+  make_func_symbol_func("pc-get-display-name", GOAL_C_FN(pc_get_display_name));
+  make_func_symbol_func("pc-get-display-mode", GOAL_C_FN(pc_get_display_mode));
+  make_func_symbol_func("pc-set-display-mode!", GOAL_C_FN(pc_set_display_mode));
+  make_func_symbol_func("pc-get-display-count", GOAL_C_FN(pc_get_display_count));
   // Returns resolution of the monitor's current display mode
-  make_func_symbol_func("pc-get-active-display-size", (void*)pc_get_active_display_size);
+  make_func_symbol_func("pc-get-active-display-size", GOAL_C_FN(pc_get_active_display_size));
   // Returns the current refresh rate of the currently selected monitor's display mode.
   make_func_symbol_func("pc-get-active-display-refresh-rate",
-                        (void*)pc_get_active_display_refresh_rate);
+                        GOAL_C_FN(pc_get_active_display_refresh_rate));
   // Returns size of window. Called from game thread
-  make_func_symbol_func("pc-get-window-size", (void*)pc_get_window_size);
+  make_func_symbol_func("pc-get-window-size", GOAL_C_FN(pc_get_window_size));
   // Returns scale of window. This is for DPI stuff.
-  make_func_symbol_func("pc-get-window-scale", (void*)pc_get_window_scale);
-  make_func_symbol_func("pc-set-window-size!", (void*)pc_set_window_size);
-  make_func_symbol_func("pc-get-num-resolutions", (void*)pc_get_num_resolutions);
-  make_func_symbol_func("pc-get-resolution", (void*)pc_get_resolution);
-  make_func_symbol_func("pc-is-supported-resolution?", (void*)pc_is_supported_resolution);
+  make_func_symbol_func("pc-get-window-scale", GOAL_C_FN(pc_get_window_scale));
+  make_func_symbol_func("pc-set-window-size!", GOAL_C_FN(pc_set_window_size));
+  make_func_symbol_func("pc-get-num-resolutions", GOAL_C_FN(pc_get_num_resolutions));
+  make_func_symbol_func("pc-get-resolution", GOAL_C_FN(pc_get_resolution));
+  make_func_symbol_func("pc-is-supported-resolution?", GOAL_C_FN(pc_is_supported_resolution));
 
   // -- INPUT RELATED --
   // Returns the name of the display with the given id or #f if not found / empty
-  make_func_symbol_func("pc-get-controller-name", (void*)pc_get_controller_name);
-  make_func_symbol_func("pc-get-current-bind", (void*)pc_get_current_bind);
-  make_func_symbol_func("pc-get-controller-count", (void*)pc_get_controller_count);
-  make_func_symbol_func("pc-get-controller-index", (void*)pc_get_controller_index);
-  make_func_symbol_func("pc-set-controller!", (void*)pc_set_controller);
-  make_func_symbol_func("pc-get-keyboard-enabled?", (void*)pc_get_keyboard_enabled);
-  make_func_symbol_func("pc-set-keyboard-enabled!", (void*)pc_set_keyboard_enabled);
-  make_func_symbol_func("pc-set-mouse-options!", (void*)pc_set_mouse_options);
-  make_func_symbol_func("pc-set-mouse-camera-sens!", (void*)pc_set_mouse_camera_sens);
+  make_func_symbol_func("pc-get-controller-name", GOAL_C_FN(pc_get_controller_name));
+  make_func_symbol_func("pc-get-current-bind", GOAL_C_FN(pc_get_current_bind));
+  make_func_symbol_func("pc-get-controller-count", GOAL_C_FN(pc_get_controller_count));
+  make_func_symbol_func("pc-get-controller-index", GOAL_C_FN(pc_get_controller_index));
+  make_func_symbol_func("pc-set-controller!", GOAL_C_FN(pc_set_controller));
+  make_func_symbol_func("pc-get-keyboard-enabled?", GOAL_C_FN(pc_get_keyboard_enabled));
+  make_func_symbol_func("pc-set-keyboard-enabled!", GOAL_C_FN(pc_set_keyboard_enabled));
+  make_func_symbol_func("pc-set-mouse-options!", GOAL_C_FN(pc_set_mouse_options));
+  make_func_symbol_func("pc-set-mouse-camera-sens!", GOAL_C_FN(pc_set_mouse_camera_sens));
   make_func_symbol_func("pc-ignore-background-controller-events!",
-                        (void*)pc_ignore_background_controller_events);
-  make_func_symbol_func("pc-current-controller-has-led?", (void*)pc_current_controller_has_led);
+                        GOAL_C_FN(pc_ignore_background_controller_events));
+  make_func_symbol_func("pc-current-controller-has-led?", GOAL_C_FN(pc_current_controller_has_led));
   make_func_symbol_func("pc-current-controller-has-rumble?",
-                        (void*)pc_current_controller_has_rumble);
-  make_func_symbol_func("pc-set-controller-led!", (void*)pc_set_controller_led);
-  make_func_symbol_func("pc-waiting-for-bind?", (void*)pc_waiting_for_bind);
-  make_func_symbol_func("pc-set-waiting-for-bind!", (void*)pc_set_waiting_for_bind);
-  make_func_symbol_func("pc-stop-waiting-for-bind!", (void*)pc_stop_waiting_for_bind);
-  make_func_symbol_func("pc-reset-bindings-to-defaults!", (void*)pc_reset_bindings_to_defaults);
-  make_func_symbol_func("pc-set-auto-hide-cursor!", (void*)pc_set_auto_hide_cursor);
+                        GOAL_C_FN(pc_current_controller_has_rumble));
+  make_func_symbol_func("pc-set-controller-led!", GOAL_C_FN(pc_set_controller_led));
+  make_func_symbol_func("pc-waiting-for-bind?", GOAL_C_FN(pc_waiting_for_bind));
+  make_func_symbol_func("pc-set-waiting-for-bind!", GOAL_C_FN(pc_set_waiting_for_bind));
+  make_func_symbol_func("pc-stop-waiting-for-bind!", GOAL_C_FN(pc_stop_waiting_for_bind));
+  make_func_symbol_func("pc-reset-bindings-to-defaults!", GOAL_C_FN(pc_reset_bindings_to_defaults));
+  make_func_symbol_func("pc-set-auto-hide-cursor!", GOAL_C_FN(pc_set_auto_hide_cursor));
   make_func_symbol_func("pc-get-pressure-sensitivity-enabled?",
-                        (void*)pc_get_pressure_sensitivity_enabled);
+                        GOAL_C_FN(pc_get_pressure_sensitivity_enabled));
   make_func_symbol_func("pc-set-pressure-sensitivity-enabled!",
-                        (void*)pc_set_pressure_sensitivity_enabled);
-  make_func_symbol_func("pc-set-axis-scale!", (void*)pc_set_axis_scale);
-  make_func_symbol_func("pc-get-axis-scale", (void*)pc_get_axis_scale);
+                        GOAL_C_FN(pc_set_pressure_sensitivity_enabled));
+  make_func_symbol_func("pc-set-axis-scale!", GOAL_C_FN(pc_set_axis_scale));
+  make_func_symbol_func("pc-get-axis-scale", GOAL_C_FN(pc_get_axis_scale));
   make_func_symbol_func("pc-current-controller-has-pressure-sensitivity?",
-                        (void*)pc_current_controller_has_pressure_sensitivity);
+                        GOAL_C_FN(pc_current_controller_has_pressure_sensitivity));
   make_func_symbol_func("pc-current-controller-has-trigger-effect-support?",
-                        (void*)pc_current_controller_has_trigger_effect_support);
-  make_func_symbol_func("pc-get-trigger-effects-enabled?", (void*)pc_get_trigger_effects_enabled);
-  make_func_symbol_func("pc-set-trigger-effects-enabled!", (void*)pc_set_trigger_effects_enabled);
-  make_func_symbol_func("pc-clear-trigger-effect!", (void*)pc_clear_trigger_effect);
-  make_func_symbol_func("pc-send-trigger-effect-feedback!", (void*)pc_send_trigger_effect_feedback);
-  make_func_symbol_func("pc-send-trigger-effect-vibrate!", (void*)pc_send_trigger_effect_vibrate);
-  make_func_symbol_func("pc-send-trigger-effect-weapon!", (void*)pc_send_trigger_effect_weapon);
-  make_func_symbol_func("pc-send-trigger-rumble!", (void*)pc_send_trigger_rumble);
+                        GOAL_C_FN(pc_current_controller_has_trigger_effect_support));
+  make_func_symbol_func("pc-get-trigger-effects-enabled?",
+                        GOAL_C_FN(pc_get_trigger_effects_enabled));
+  make_func_symbol_func("pc-set-trigger-effects-enabled!",
+                        GOAL_C_FN(pc_set_trigger_effects_enabled));
+  make_func_symbol_func("pc-clear-trigger-effect!", GOAL_C_FN(pc_clear_trigger_effect));
+  make_func_symbol_func("pc-send-trigger-effect-feedback!",
+                        GOAL_C_FN(pc_send_trigger_effect_feedback));
+  make_func_symbol_func("pc-send-trigger-effect-vibrate!",
+                        GOAL_C_FN(pc_send_trigger_effect_vibrate));
+  make_func_symbol_func("pc-send-trigger-effect-weapon!", GOAL_C_FN(pc_send_trigger_effect_weapon));
+  make_func_symbol_func("pc-send-trigger-rumble!", GOAL_C_FN(pc_send_trigger_rumble));
 
   // graphics things
-  make_func_symbol_func("pc-set-vsync", (void*)pc_set_vsync);
-  make_func_symbol_func("pc-set-msaa", (void*)pc_set_msaa);
-  make_func_symbol_func("pc-set-frame-rate", (void*)pc_set_frame_rate);
-  make_func_symbol_func("pc-set-game-resolution", (void*)pc_set_game_resolution);
-  make_func_symbol_func("pc-set-brightness-contrast", (void*)pc_set_brightness_contrast);
-  make_func_symbol_func("pc-set-letterbox", (void*)pc_set_letterbox);
-  make_func_symbol_func("pc-renderer-tree-set-lod", (void*)pc_renderer_tree_set_lod);
-  make_func_symbol_func("pc-set-collision-mode", (void*)Gfx::CollisionRendererSetMode);
-  make_func_symbol_func("pc-set-collision-mask", (void*)pc_set_collision_mask);
-  make_func_symbol_func("pc-get-collision-mask", (void*)pc_get_collision_mask);
-  make_func_symbol_func("pc-set-collision-wireframe", (void*)pc_set_collision_wireframe);
-  make_func_symbol_func("pc-set-collision", (void*)pc_set_collision);
-  make_func_symbol_func("pc-set-gfx-hack", (void*)pc_set_gfx_hack);
+  make_func_symbol_func("pc-set-vsync", GOAL_C_FN(pc_set_vsync));
+  make_func_symbol_func("pc-set-msaa", GOAL_C_FN(pc_set_msaa));
+  make_func_symbol_func("pc-set-frame-rate", GOAL_C_FN(pc_set_frame_rate));
+  make_func_symbol_func("pc-set-game-resolution", GOAL_C_FN(pc_set_game_resolution));
+  make_func_symbol_func("pc-set-brightness-contrast", GOAL_C_FN(pc_set_brightness_contrast));
+  make_func_symbol_func("pc-set-letterbox", GOAL_C_FN(pc_set_letterbox));
+  make_func_symbol_func("pc-renderer-tree-set-lod", GOAL_C_FN(pc_renderer_tree_set_lod));
+  make_func_symbol_func("pc-set-collision-mode", GOAL_C_FN(Gfx::CollisionRendererSetMode));
+  make_func_symbol_func("pc-set-collision-mask", GOAL_C_FN(pc_set_collision_mask));
+  make_func_symbol_func("pc-get-collision-mask", GOAL_C_FN(pc_get_collision_mask));
+  make_func_symbol_func("pc-set-collision-wireframe", GOAL_C_FN(pc_set_collision_wireframe));
+  make_func_symbol_func("pc-set-collision", GOAL_C_FN(pc_set_collision));
+  make_func_symbol_func("pc-set-gfx-hack", GOAL_C_FN(pc_set_gfx_hack));
 
   // -- OTHER --
   // Return the current OS as a symbol. Actually returns what it was compiled for!
-  make_func_symbol_func("pc-get-os", (void*)pc_get_os);
-  make_func_symbol_func("pc-get-unix-timestamp", (void*)pc_get_unix_timestamp);
-  make_func_symbol_func("pc-treat-pad0-as-pad1", (void*)pc_treat_pad0_as_pad1);
-  make_func_symbol_func("pc-is-imgui-visible?", (void*)pc_is_imgui_visible);
+  make_func_symbol_func("pc-get-os", GOAL_C_FN(pc_get_os));
+  make_func_symbol_func("pc-get-unix-timestamp", GOAL_C_FN(pc_get_unix_timestamp));
+  make_func_symbol_func("pc-treat-pad0-as-pad1", GOAL_C_FN(pc_treat_pad0_as_pad1));
+  make_func_symbol_func("pc-is-imgui-visible?", GOAL_C_FN(pc_is_imgui_visible));
 
   // file related functions
-  make_func_symbol_func("pc-filepath-exists?", (void*)pc_filepath_exists);
-  make_func_symbol_func("pc-mkdir-file-path", (void*)pc_mkdir_filepath);
+  make_func_symbol_func("pc-filepath-exists?", GOAL_C_FN(pc_filepath_exists));
+  make_func_symbol_func("pc-mkdir-file-path", GOAL_C_FN(pc_mkdir_filepath));
 
   // discord rich presence
-  make_func_symbol_func("pc-discord-rpc-set", (void*)set_discord_rpc);
+  make_func_symbol_func("pc-discord-rpc-set", GOAL_C_FN(set_discord_rpc));
 
   // profiler
-  make_func_symbol_func("pc-prof", (void*)pc_prof);
+  make_func_symbol_func("pc-prof", GOAL_C_FN(pc_prof));
 
   // RNG
-  make_func_symbol_func("pc-rand", (void*)pc_rand);
+  make_func_symbol_func("pc-rand", GOAL_C_FN(pc_rand));
 
   // text
-  make_func_symbol_func("pc-encode-utf8-string", (void*)pc_encode_utf8_string);
+  make_func_symbol_func("pc-encode-utf8-string", GOAL_C_FN(pc_encode_utf8_string));
 
   // debugging tools
-  make_func_symbol_func("pc-filter-debug-string?", (void*)pc_filter_debug_string);
-  make_func_symbol_func("pc-screen-shot", (void*)pc_screen_shot);
+  make_func_symbol_func("pc-filter-debug-string?", GOAL_C_FN(pc_filter_debug_string));
+  make_func_symbol_func("pc-screen-shot", GOAL_C_FN(pc_screen_shot));
   make_func_symbol_func("pc-register-screen-shot-settings",
-                        (void*)pc_register_screen_shot_settings);
+                        GOAL_C_FN(pc_register_screen_shot_settings));
 }

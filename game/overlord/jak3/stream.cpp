@@ -3,6 +3,7 @@
 #include "common/util/Assert.h"
 #include "common/util/FileUtil.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/overlord/jak3/iso_api.h"
 #include "game/overlord/jak3/iso_cd.h"
 #include "game/overlord/jak3/overlord.h"
@@ -150,6 +151,14 @@ void* RPC_PLAY(unsigned int, void* msg_in, int size) {
   }
 
   auto* msg_array = (RPC_Play_Cmd*)msg_in;
+
+  // goal2c deterministic mode: no VAG streams (dialogue, music...). Their buffers fill pages
+  // the ISO thread shares with file loads and empty as the sound plays, in real time: a queued
+  // stream held every page while the EE waited for an animation chunk (STR RPC) to load, and when
+  // that happened depended on the machine. Without streams, loads depend only on the EE.
+  if (goal2c_runtime::deterministic_mode()) {
+    return msg_in;
+  }
 
   for (u32 msg_idx = 0; msg_idx < size / sizeof(RPC_Play_Cmd); msg_idx++) {
     auto* msg = &msg_array[msg_idx];

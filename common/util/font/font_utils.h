@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -57,6 +58,18 @@ class GameTextFontBank {
   Trie<ReplaceInfo> m_replace_to_game_trie;
 
   std::unordered_set<char>* m_passthrus;
+#ifdef __vita__
+  // On the Vita the tries are built on first use: every game's bank is a global, and building them
+  // all at startup took 22 MB of the heap (docs/vita/ROADMAP.md)
+  std::vector<EncodeInfo>* m_encode_info;
+  std::vector<ReplaceInfo>* m_replace_info;
+  mutable std::once_flag m_tries_built;
+  void build_tries() const;
+#else
+  void build_tries() const {}
+#endif
+  void insert_tries(const std::vector<EncodeInfo>* encode_info,
+                    const std::vector<ReplaceInfo>* replace_info);
   // jamo=>6 orientations with their drawing info
   std::optional<std::unordered_map<std::string, KoreanLookupOrientations>> m_korean_db =
       std::nullopt;

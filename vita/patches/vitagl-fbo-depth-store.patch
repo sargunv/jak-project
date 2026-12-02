@@ -1,0 +1,12 @@
+--- a/source/gxm.c	2026-11-29 15:45:09
++++ b/source/gxm.c	2026-11-29 15:45:09
+@@ -684,6 +684,9 @@
+ 				init_depth_stencil_buffer(active_write_fb->width, active_write_fb->height, &active_write_fb->depthbuffer, active_write_fb->depthbuffer_state == DEPTHBUFFER_WANTS_STENCIL, VGL_FRAMEBUFFER_MSAA(active_write_fb));
+ 				active_write_fb->depthbuffer_ptr = &active_write_fb->depthbuffer;
+ 				active_write_fb->depthbuffer_state |= DEPTHBUFFER_READY;
++				// OpenGOAL: keep a framebuffer's depth when another one is drawn to in between
++				sceGxmDepthStencilSurfaceSetForceLoadMode(active_write_fb->depthbuffer_ptr, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
++				sceGxmDepthStencilSurfaceSetForceStoreMode(active_write_fb->depthbuffer_ptr, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+ 			}
+ 
+ 			// If a rendertarget is not bound to the in use framebuffer, we get one for it

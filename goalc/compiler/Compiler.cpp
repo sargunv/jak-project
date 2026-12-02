@@ -1,6 +1,7 @@
 #include "Compiler.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 #include "CompilerException.h"
@@ -10,6 +11,8 @@
 #include "common/link_types.h"
 #include "common/util/FileUtil.h"
 
+#include "goalc/c_backend/CBackend.h"
+#include "goalc/c_backend/LLVMBackend.h"
 #include "goalc/compiler/CodeGenerator.h"
 #include "goalc/emitter/InstructionSet.h"
 #include "goalc/make/Tools.h"
@@ -338,6 +341,153 @@ std::vector<u8> Compiler::codegen_object_file(FileEnv* env) {
   return {};
 }
 
+/*!
+ * goal2c: translate a FileEnv to C (from jak-vita, ISC, see goalc/c_backend/CBackend.h).
+ * It first runs register allocation and codegen as for a normal object. The C doesn't need that
+ * code, but it gives the final offset of each static in its segment, which the C uses to find
+ * the static in the loaded object. The object is written next to the C (<c>.o) so a check can
+ * confirm it's identical to the one the game loads.
+ */
+void Compiler::goal2c_object_file(FileEnv* env,
+                                  const std::string& obj_name,
+                                  const std::string& c_path,
+                                  const std::string& ll_path) {
+  color_object_file(env);
+  auto debug_info = &m_debugger.get_debug_info_for_object(env->name());
+  debug_info->clear();
+  CodeGenerator gen(env, debug_info, m_version, m_instr_set);
+  auto data = gen.run(&m_ts);
+
+  goal2c::StaticLocations locs;
+  for (auto& st : env->statics()) {
+    locs[st.get()] = {st->rec.seg, gen.object_generator().get_static_location(st->rec)};
+  }
+  // Jak 1's symbol is its value; from Jak 2 on the value is the word before the symbol
+  const int sym_value_offset = m_version == GameVersion::Jak1 ? 0 : -1;
+  goal2c::FunctionLocations flocs;
+  for (auto& fe : env->functions()) {
+    if (fe->idx_in_file < 0) {
+      continue;
+    }
+    goal2c::FunctionLocation loc;
+    gen.object_generator().get_function_location(fe->idx_in_file, &loc.seg, &loc.offset,
+                                                 &loc.length);
+    flocs[fe.get()] = loc;
+  }
+  if (!c_path.empty()) {
+    auto res = goal2c::emit_file(env, obj_name, locs, flocs, data, m_instr_set, sym_value_offset);
+    file_util::create_dir_if_needed_for_file(c_path);
+    file_util::write_text_file(c_path, res.c_source);
+    file_util::write_binary_file(c_path + ".o", data.data(), data.size());
+    lg::print("[goal2c] {}: {} functions translated, {} not translated -> {}\n", obj_name,
+              res.translated.size(), res.skipped.size(), c_path);
+    for (auto& s : res.skipped) {
+      lg::print("[goal2c]   not translated: {}\n", s);
+    }
+    if (!res.top_level_skipped.empty()) {
+      lg::print("[goal2c]   top level not translated: {}\n", res.top_level_skipped);
+    }
+  }
+  if (!ll_path.empty()) {
+    // the typed calling convention's view of each function: the type its callers see, which is
+    // the method's declared type, or the symbol's for a named function, rather than the
+    // lambda's own (whose return type is the most specific one its body gives)
+    for (auto& fe : env->functions()) {
+      if (fe->method_id.has_value() && fe->method_function_type.arg_count() > 0) {
+        fe->lambda_type =
+            fe->method_function_type.substitute_for_method_call(fe->method_of_type_name);
+      } else if (const auto* declared = m_symbol_types.lookup(m_goos.intern_ptr(fe->name()));
+                 declared && declared->base_type() == "function" &&
+                 declared->arg_count() == fe->lambda_type.arg_count()) {
+        fe->lambda_type = *declared;
+      }
+    }
+    // LLVM IR: native calls (<x>.ll), desktop mixed mode (<x>-mixed.ll) and 32-bit GPRs, for
+    // measurement only (<x>-gpr32.ll). See goalc/c_backend/LLVMBackend.h.
+    auto stem = ll_path.size() > 3 && ll_path.substr(ll_path.size() - 3) == ".ll"
+                    ? ll_path.substr(0, ll_path.size() - 3)
+                    : ll_path;
+    struct Variant {
+      std::string path;
+      goal2c::LLOptions opt;
+    };
+    goal2c::LLOptions native, mixed, gpr32;
+    native.sym_value_offset = mixed.sym_value_offset = gpr32.sym_value_offset = sym_value_offset;
+    mixed.mixed = true;
+    gpr32.gpr_bits = 32;
+    std::vector<Variant> variants = {Variant{ll_path, native}, Variant{stem + "-mixed.ll", mixed},
+                                     Variant{stem + "-gpr32.ll", gpr32}};
+    // GOAL2C_LL_VITA=1: only the native file, for the all-native runtime (the Vita), with each
+    // call checking its native pointer (vita/scripts/vita-goal2c.py)
+    if (const char* vita = std::getenv("GOAL2C_LL_VITA"); vita && *vita == '1') {
+      variants.resize(1);
+      variants[0].opt.native_check = true;
+      variants[0].opt.ptr32 = true;  // the Vita's pointers are 32 bits
+    }
+    // GOAL2C_PTR32=1: the native file is for a 32-bit target without being the Vita runtime's
+    // (the bench)
+    if (const char* p = std::getenv("GOAL2C_PTR32"); p && *p == '1') {
+      for (auto& v : variants) {
+        v.opt.ptr32 = v.opt.ptr32 || (!v.opt.mixed && v.opt.gpr_bits == 64);
+      }
+    }
+    // GOAL2C_NARROW=1: GPRs kept in 32 bits where that's exact (LLVMNarrow.h); 2: also
+    // registers of structure types (basics, symbols...), assumed to hold GOAL addresses, in the
+    // files for a 32-bit target (GOAL2C_LL_VITA, GOAL2C_PTR32); 3: (pointer x) registers too
+    int narrow = 0;
+    if (const char* n = std::getenv("GOAL2C_NARROW"); n && *n) {
+      narrow = std::atoi(n);
+    }
+    // GOAL2C_TYPED_CALLS=1: the typed calling convention in the native files (not mixed mode,
+    // whose calls go through the runtime)
+    const char* typed_env = std::getenv("GOAL2C_TYPED_CALLS");
+    bool typed = typed_env && *typed_env == '1';
+    for (auto& v : variants) {
+      if (narrow >= 1 && v.opt.gpr_bits == 64) {
+        v.opt.narrow = true;
+        v.opt.narrow_types = narrow >= 2 && v.opt.ptr32;
+        v.opt.narrow_types_pointers = narrow >= 3 && v.opt.ptr32;
+        v.opt.types = &m_ts;
+      }
+      if (typed && v.opt.gpr_bits == 64 && !v.opt.mixed) {
+        v.opt.typed_calls = true;
+        // GOAL2C_CHECK_WIDE=1: typed calls report pointer arguments whose upper half the
+        // adapter drops (LLOptions::check_wide; the Vita runtime logs them)
+        const char* cw = std::getenv("GOAL2C_CHECK_WIDE");
+        v.opt.check_wide = cw && *cw == '1';
+        v.opt.types = &m_ts;
+      }
+    }
+    for (auto& v : variants) {
+      auto res = goal2c::emit_file_llvm(env, obj_name, locs, flocs, data, m_instr_set, v.opt);
+      file_util::create_dir_if_needed_for_file(v.path);
+      file_util::write_text_file(v.path, res.ir);
+      lg::print("[goal2ll] {}: {} functions translated, {} not translated -> {}\n", obj_name,
+                res.translated.size(), res.skipped.size(), v.path);
+      if (v.opt.typed_calls) {
+        lg::print(
+            "[goal2ll]   typed convention: {} functions, {} call signatures; kept in 64 bits: {} "
+            "pointer-like parameters, {} call arguments\n",
+            res.typed_functions, res.typed_call_sigs, res.wide_pointer_args, res.wide_call_args);
+      }
+      if (v.opt.narrow) {
+        lg::print(
+            "[goal2ll]   narrowed {} of {} GPR registers ({} by value, {} by use, {} by type)\n",
+            res.narrow_stats[1] + res.narrow_stats[2] + res.narrow_stats[3], res.narrow_stats[0],
+            res.narrow_stats[1], res.narrow_stats[2], res.narrow_stats[3]);
+      }
+      for (auto& s : res.skipped) {
+        lg::print("[goal2ll]   not translated: {}\n", s);
+      }
+      if (!res.top_level_skipped.empty()) {
+        lg::print("[goal2ll]   top level not translated: {}\n", res.top_level_skipped);
+      }
+    }
+    file_util::write_binary_file(ll_path + ".o", data.data(), data.size());
+  }
+  env->cleanup_after_codegen();
+}
+
 bool Compiler::codegen_and_disassemble_object_file(FileEnv* env,
                                                    std::vector<u8>* data_out,
                                                    std::string* asm_out,
@@ -494,6 +644,31 @@ void Compiler::asm_file(const CompilationOptions& options) {
 
   // COMPILE
   auto obj_file = compile_object_file(obj_file_name, code, !options.no_code);
+
+  // goal2c: IR -> C. This replaces the rest of the build for this file: it generates the object
+  // (to place the statics) and the C, and nothing else.
+  if (!options.goal2c_output_file.empty() || !options.goal2ll_output_file.empty()) {
+    goal2c_object_file(obj_file, obj_file_name, options.goal2c_output_file,
+                       options.goal2ll_output_file);
+    return;
+  }
+  // goal2c: with GOAL2C_EMIT_DIR and GOAL2C_EMIT_ONLY=obj,obj, a normal build (such as (mi))
+  // translates those files to C instead of compiling them, with the types that exist at that
+  // point of the game's build (the autogenerated inspect of res-h and level-h depends on which
+  // types exist; translated after (mi), their object isn't identical). goalc's object goes to
+  // <dir>/<obj>.c.o, and the game's object isn't touched. GOAL2C_EMIT_LLVM=1 also writes the
+  // LLVM IR (<dir>/<obj>.ll and its variants, as :goal2ll).
+  if (const char* emit_dir = std::getenv("GOAL2C_EMIT_DIR"); emit_dir && *emit_dir) {
+    const char* only = std::getenv("GOAL2C_EMIT_ONLY");
+    if (only &&
+        ("," + std::string(only) + ",").find("," + obj_file_name + ",") != std::string::npos) {
+      const char* llvm = std::getenv("GOAL2C_EMIT_LLVM");
+      std::string base = std::string(emit_dir) + "/" + obj_file_name;
+      goal2c_object_file(obj_file, obj_file_name, base + ".c",
+                         llvm && *llvm == '1' ? base + ".ll" : "");
+      return;
+    }
+  }
 
   if (options.color) {
     // register allocation

@@ -287,6 +287,39 @@
       }
     },
     {
+      "name": "Release-vita",
+      "displayName": "PS Vita Release",
+      "description": "Build the game runtime for the PS Vita with VitaSDK (docs/vita/README.md)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VITASDK}/share/vita.toolchain.cmake",
+        "STATICALLY_LINK": "true",
+        "ZYDIS_BUILD_SHARED_LIB": "OFF"
+      }
+    },
+    {
+      "name": "Release-vita-jak2",
+      "displayName": "PS Vita Release (Jak II)",
+      "description": "The PS Vita runtime for Jak II (docs/vita/README.md)",
+      "inherits": "Release-vita",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "OG_VITA_GAME": "jak2"
+      }
+    },
+    {
+      "name": "Release-vita-jak3",
+      "displayName": "PS Vita Release (Jak 3)",
+      "description": "The PS Vita runtime for Jak 3 (docs/vita/README.md)",
+      "inherits": "Release-vita",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "cacheVariables": {
+        "OG_VITA_GAME": "jak3"
+      }
+    },
+    {
       "name": "Release-android-x86_64",
       "displayName": "Android x86_64 Release",
       "description": "Build the game runtime for Android on x86_64, for emulators",

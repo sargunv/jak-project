@@ -35,7 +35,13 @@ class GlobalProfiler {
 
  private:
   std::atomic_bool m_enabled = false;
+#ifdef __vita__
+  // the Vita has no debug GUI to turn the profiler on, and 65536 events are 9.5 MB of its main
+  // memory (docs/vita/ROADMAP.md)
+  size_t m_max_events = 256;
+#else
   size_t m_max_events = 65536;
+#endif
   u64 m_t0 = 0;
   std::atomic_size_t m_next_idx = 0;
   std::vector<ProfNode> m_nodes;

@@ -2,6 +2,8 @@
 
 #include "common/log/log.h"
 
+#include "game/graphics/opengl_renderer/FrameCapture.h"
+
 #include "third-party/imgui/imgui.h"
 
 Hfrag::Hfrag(const std::string& name, int my_id) : BucketRenderer(name, my_id) {
@@ -128,6 +130,9 @@ Hfrag::HfragLevel* Hfrag::get_hfrag_level(const std::string& name,
                                           SharedRenderState* render_state) {
   // first, see if this level is loaded. If not, there's nothing we can do.
   auto lev_data = render_state->loader->get_tfrag3_level(name);
+  if (lev_data && render_state->capture) {
+    render_state->capture->note_level(name);
+  }
   if (!lev_data) {
     // printf("[hfrag] can't display %s because it's not loaded.\n", name.c_str());
     // render_state->loader->debug_print_loaded_levels();
@@ -186,6 +191,12 @@ void Hfrag::unload_hfrag_level(Hfrag::HfragLevel* lev) {
   glBindTexture(GL_TEXTURE_1D, lev->time_of_day_texture);
   glDeleteTextures(1, &lev->time_of_day_texture);
   glDeleteVertexArrays(1, &lev->vao);
+#ifdef __vita__
+  for (auto& vao : lev->piece_vaos) {
+    glDeleteVertexArrays(1, &vao);
+  }
+  lev->piece_vaos.clear();
+#endif
 
   glDeleteVertexArrays(1, &lev->montage_vao);
   glDeleteBuffers(1, &lev->montage_vertices);
@@ -195,6 +206,54 @@ void Hfrag::unload_hfrag_level(Hfrag::HfragLevel* lev) {
   lev->last_used_frame = 0;
   lev->hfrag = nullptr;
 }
+
+namespace {
+//! The vertex attributes of hfrag's vertices, from the bound GL_ARRAY_BUFFER.
+void set_up_hfrag_attribs() {
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glEnableVertexAttribArray(2);
+  glEnableVertexAttribArray(3);
+
+#ifdef __vita__
+  constexpr GLsizei kStride = tfrag3::kHfragGpuVertexBytes;  // the pad left out (the loader)
+#else
+  constexpr GLsizei kStride = sizeof(tfrag3::HfragmentVertex);
+#endif
+  glVertexAttribPointer(0,         // location 0 in the shader
+                        3,         // 3 values per vert
+                        GL_FLOAT,  // floats
+                        GL_FALSE,  // normalized (ignored)
+                        kStride,   // stride
+                        (void*)offsetof(tfrag3::HfragmentVertex, height)  // offset
+  );
+
+  glVertexAttribIPointer(1,                  // location 1 in the shader
+                         1,                  // 1 values per vert
+                         GL_UNSIGNED_SHORT,  // u16
+                         kStride,            // stride
+                         (void*)offsetof(tfrag3::HfragmentVertex, color_index)  // offset (0)
+  );
+  glVertexAttribIPointer(2,                                           // location 1 in the shader
+                         2,                                           // 2 values per vert
+                         GL_UNSIGNED_BYTE,                            // u8
+                         kStride,                                     // stride
+                         (void*)offsetof(tfrag3::HfragmentVertex, u)  // offset (0)
+  );
+#ifdef __vita__
+  // a float on the Vita, which has no 32-bit integer attributes (the loader converts it)
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, kStride,
+                        (void*)offsetof(tfrag3::HfragmentVertex, vi));
+#else
+  glVertexAttribIPointer(3,                                            // location 1 in the shader
+                         1,                                            // 2 values per vert
+                         GL_UNSIGNED_INT,                              // u32
+                         sizeof(tfrag3::HfragmentVertex),              // stride
+                         (void*)offsetof(tfrag3::HfragmentVertex, vi)  // offset (0)
+  );
+#endif
+}
+}  // namespace
 
 void Hfrag::load_hfrag_level(const std::string& load_name,
                              Hfrag::HfragLevel* lev,
@@ -222,37 +281,21 @@ void Hfrag::load_hfrag_level(const std::string& load_name,
   glGenVertexArrays(1, &lev->vao);
   glBindVertexArray(lev->vao);
   glBindBuffer(GL_ARRAY_BUFFER, lev->vertex_buffer);
-  glEnableVertexAttribArray(0);
-  glEnableVertexAttribArray(1);
-  glEnableVertexAttribArray(2);
-  glEnableVertexAttribArray(3);
-
-  glVertexAttribPointer(0,                                // location 0 in the shader
-                        3,                                // 3 values per vert
-                        GL_FLOAT,                         // floats
-                        GL_FALSE,                         // normalized (ignored)
-                        sizeof(tfrag3::HfragmentVertex),  // stride
-                        (void*)offsetof(tfrag3::HfragmentVertex, height)  // offset
-  );
-
-  glVertexAttribIPointer(1,                                // location 1 in the shader
-                         1,                                // 1 values per vert
-                         GL_UNSIGNED_SHORT,                // u16
-                         sizeof(tfrag3::HfragmentVertex),  // stride
-                         (void*)offsetof(tfrag3::HfragmentVertex, color_index)  // offset (0)
-  );
-  glVertexAttribIPointer(2,                                           // location 1 in the shader
-                         2,                                           // 2 values per vert
-                         GL_UNSIGNED_BYTE,                            // u8
-                         sizeof(tfrag3::HfragmentVertex),             // stride
-                         (void*)offsetof(tfrag3::HfragmentVertex, u)  // offset (0)
-  );
-  glVertexAttribIPointer(3,                                            // location 1 in the shader
-                         1,                                            // 2 values per vert
-                         GL_UNSIGNED_INT,                              // u32
-                         sizeof(tfrag3::HfragmentVertex),              // stride
-                         (void*)offsetof(tfrag3::HfragmentVertex, vi)  // offset (0)
-  );
+  set_up_hfrag_attribs();
+#ifdef __vita__
+  lev->pieces = &data->hfrag_pieces;
+  lev->corner_piece = &data->hfrag_corner_piece;
+  lev->piece_vaos.assign(data->hfrag_pieces.size(), 0);
+  for (size_t p = 0; p < data->hfrag_pieces.size(); p++) {
+    glGenVertexArrays(1, &lev->piece_vaos[p]);
+    glBindVertexArray(lev->piece_vaos[p]);
+    glBindBuffer(GL_ARRAY_BUFFER, data->hfrag_pieces[p].vertices);
+    if (data->hfrag_pieces[p].vertices) {
+      set_up_hfrag_attribs();
+    }
+  }
+  glBindVertexArray(lev->vao);
+#endif
   glActiveTexture(GL_TEXTURE10);
   glGenTextures(1, &lev->time_of_day_texture);
   glBindTexture(GL_TEXTURE_1D, lev->time_of_day_texture);
@@ -409,6 +452,9 @@ void Hfrag::render_hfrag_level(Hfrag::HfragLevel* lev,
   // glBindTexture(GL_TEXTURE_2D, lev->hfrag->wang_tree_tex_id[0]);
 
   // draw pass
+#ifdef __vita__
+  int bound_piece = -1;
+#endif
   for (u32 bucket_idx = 0; bucket_idx < lev->hfrag->buckets.size(); bucket_idx++) {
     if (!m_bucket_used[bucket_idx]) {
       continue;  // no need to bind texture.
@@ -423,8 +469,24 @@ void Hfrag::render_hfrag_level(Hfrag::HfragLevel* lev,
     for (u32 corner_idx : bucket.corners) {
       const auto& corner = lev->hfrag->corners[corner_idx];
       if (m_corner_vis[corner_idx]) {
+#ifdef __vita__
+        // from the corner's piece (LevelData::HfragPiece), skipped when it has no buffers
+        const u16 p = lev->corner_piece->at(corner_idx);
+        const auto& piece = lev->pieces->at(p);
+        if (!piece.vertices || !piece.indices) {
+          continue;
+        }
+        if ((int)p != bound_piece) {
+          glBindVertexArray(lev->piece_vaos[p]);
+          glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, piece.indices);
+          bound_piece = p;
+        }
+        glDrawElements(GL_TRIANGLE_STRIP, corner.index_length, GL_UNSIGNED_INT,
+                       (void*)((size_t)(corner.index_start - piece.first_index) * sizeof(u32)));
+#else
         glDrawElements(GL_TRIANGLE_STRIP, corner.index_length, GL_UNSIGNED_INT,
                        (void*)(corner.index_start * sizeof(u32)));
+#endif
         prof.add_draw_call(1);
         prof.add_tri(corner.num_tris);
       }

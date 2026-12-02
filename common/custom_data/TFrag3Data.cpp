@@ -1,6 +1,7 @@
 #include "Tfrag3Data.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 
 #include "common/log/log.h"
@@ -64,9 +65,9 @@ void TfragTree::serialize(Serializer& ser) {
   ser.from_ptr(&kind);
 
   if (ser.is_saving()) {
-    ser.save<size_t>(draws.size());
+    ser.save<u64>(draws.size());
   } else {
-    draws.resize(ser.load<size_t>());
+    draws.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : draws) {
     draw.serialize(ser);
@@ -319,6 +320,98 @@ void TieTree::unpack() {
   }
 }
 
+void TieTree::unpack_indices() {
+  unpacked.indices.clear();
+#ifdef __vita__
+  // the list's size up front: growing it by doubling needs 1.5 times its size at once (a big
+  // tree's 4 MB list wanted 8 MB more while the 4 MB were still there)
+  size_t total = 0;
+  for (const auto& draw : static_draws) {
+    for (const auto& run : draw.runs) {
+      total += run.length + 1;
+    }
+    total += draw.plain_indices.size();
+  }
+  unpacked.indices.reserve(total);
+#endif
+  for (auto& draw : static_draws) {
+    draw.unpacked.idx_of_first_idx_in_full_buffer = unpacked.indices.size();
+    for (auto& run : draw.runs) {
+      for (u32 ri = 0; ri < run.length; ri++) {
+        unpacked.indices.push_back(run.vertex0 + ri);
+      }
+      unpacked.indices.push_back(UINT32_MAX);
+    }
+    unpacked.indices.insert(unpacked.indices.end(), draw.plain_indices.begin(),
+                            draw.plain_indices.end());
+  }
+}
+
+void TieTree::unpack_range(u32 first, u32 end, PreloadedVertex* out) const {
+  u32 i = 0;  // the unpacked index of the group's first vertex
+  for (const auto& grp : packed_vertices.matrix_groups) {
+    const u32 count = grp.end_vert - grp.start_vert;
+    if (i + count <= first || i >= end) {
+      i += count;
+      if (i >= end) {
+        break;
+      }
+      continue;
+    }
+    const u32 v0 = std::max(i, first), v1 = std::min(i + count, end);
+    // the same arithmetic as unpack()'s, vertex for vertex
+    if (grp.matrix_idx == -1) {
+      for (u32 v = v0; v < v1; v++) {
+        auto& vtx = out[v - first];
+        vtx.color_index = packed_vertices.color_indices[v];
+        const auto& proto_vtx = packed_vertices.vertices[grp.start_vert + (v - i)];
+        vtx.x = proto_vtx.x;
+        vtx.y = proto_vtx.y;
+        vtx.z = proto_vtx.z;
+        vtx.s = proto_vtx.s;
+        vtx.t = proto_vtx.t;
+        vtx.nor = pack_to_gl_normal(proto_vtx.nx << 1, proto_vtx.ny << 1, proto_vtx.nz << 1);
+        vtx.r = proto_vtx.r;
+        vtx.g = proto_vtx.g;
+        vtx.b = proto_vtx.b;
+        vtx.a = proto_vtx.a;
+      }
+    } else {
+      const auto& mat = packed_vertices.matrices[grp.matrix_idx];
+      __m128 mat0 = _mm_loadu_ps(mat[0].data());
+      __m128 mat1 = _mm_loadu_ps(mat[1].data());
+      __m128 mat2 = _mm_loadu_ps(mat[2].data());
+      __m128 mat3 = _mm_loadu_ps(mat[3].data());
+      std::array<math::Vector3f, 3> nmat;
+      if (grp.has_normals) {
+        nmat = tie_normal_transform_v2(mat);
+      }
+      for (u32 v = v0; v < v1; v++) {
+        auto& vtx = out[v - first];
+        vtx.color_index = packed_vertices.color_indices[v];
+        const auto& proto_vtx = packed_vertices.vertices[grp.start_vert + (v - i)];
+        __m128 transformed = mat3;
+        transformed = _mm_add_ps(transformed, _mm_mul_ps(_mm_set1_ps(proto_vtx.x), mat0));
+        transformed = _mm_add_ps(transformed, _mm_mul_ps(_mm_set1_ps(proto_vtx.y), mat1));
+        transformed = _mm_add_ps(transformed, _mm_mul_ps(_mm_set1_ps(proto_vtx.z), mat2));
+        _mm_storeu_ps(&vtx.x, transformed);
+        vtx.s = proto_vtx.s;
+        vtx.t = proto_vtx.t;
+        vtx.nor =
+            grp.has_normals ? unpack_tie_normal(nmat, proto_vtx.nx, proto_vtx.ny, proto_vtx.nz) : 0;
+        vtx.r = proto_vtx.r;
+        vtx.g = proto_vtx.g;
+        vtx.b = proto_vtx.b;
+        vtx.a = proto_vtx.a;
+      }
+    }
+    i += count;
+    if (i >= end) {
+      break;
+    }
+  }
+}
+
 void ShrubTree::unpack() {
   unpacked.vertices.resize(packed_vertices.total_vertex_count);
   size_t i = 0;
@@ -340,6 +433,32 @@ void ShrubTree::unpack() {
     }
   }
   ASSERT(i == unpacked.vertices.size());
+}
+
+void ShrubTree::unpack_range(u32 first, u32 end, ShrubGpuVertex* out) const {
+  u32 i = 0;  // the unpacked index of the group's first vertex
+  for (const auto& grp : packed_vertices.instance_groups) {
+    const u32 count = grp.end_vert - grp.start_vert;
+    if (i + count > first && i < end) {
+      const auto& mat = packed_vertices.matrices[grp.matrix_idx];
+      for (u32 v = std::max(i, first); v < std::min(i + count, end); v++) {
+        auto& vtx = out[v - first];
+        vtx.color_index = grp.color_index;
+        const auto& proto_vtx = packed_vertices.vertices[grp.start_vert + (v - i)];
+        auto temp = mat[0] * proto_vtx.x + mat[1] * proto_vtx.y + mat[2] * proto_vtx.z + mat[3];
+        vtx.x = temp.x();
+        vtx.y = temp.y();
+        vtx.z = temp.z();
+        vtx.s = proto_vtx.s;
+        vtx.t = proto_vtx.t;
+        memcpy(vtx.rgba_base, proto_vtx.rgba, 3);
+      }
+    }
+    i += count;
+    if (i >= end) {
+      break;
+    }
+  }
 }
 
 void TfragTree::unpack() {
@@ -379,9 +498,9 @@ void TfragTree::unpack() {
 
 void TieTree::serialize(Serializer& ser) {
   if (ser.is_saving()) {
-    ser.save<size_t>(static_draws.size());
+    ser.save<u64>(static_draws.size());
   } else {
-    static_draws.resize(ser.load<size_t>());
+    static_draws.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : static_draws) {
     draw.serialize(ser);
@@ -390,18 +509,18 @@ void TieTree::serialize(Serializer& ser) {
   ser.from_ptr(&category_draw_indices);
 
   if (ser.is_saving()) {
-    ser.save<size_t>(instanced_wind_draws.size());
+    ser.save<u64>(instanced_wind_draws.size());
   } else {
-    instanced_wind_draws.resize(ser.load<size_t>());
+    instanced_wind_draws.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : instanced_wind_draws) {
     draw.serialize(ser);
   }
 
   if (ser.is_saving()) {
-    ser.save<size_t>(wind_instance_info.size());
+    ser.save<u64>(wind_instance_info.size());
   } else {
-    wind_instance_info.resize(ser.load<size_t>());
+    wind_instance_info.resize((size_t)ser.load<u64>());
   }
   for (auto& inst : wind_instance_info) {
     inst.serialize(ser);
@@ -422,9 +541,9 @@ void ShrubTree::serialize(Serializer& ser) {
   ser.from_pod_vector(&indices);
   packed_vertices.serialize(ser);
   if (ser.is_saving()) {
-    ser.save<size_t>(static_draws.size());
+    ser.save<u64>(static_draws.size());
   } else {
-    static_draws.resize(ser.load<size_t>());
+    static_draws.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : static_draws) {
     draw.serialize(ser);
@@ -440,14 +559,39 @@ void HfragmentBucket::serialize(Serializer& ser) {
 }
 
 void Hfragment::serialize(Serializer& ser) {
+#ifdef __vita__
+  if (ser.is_loading() && !ser.skipping()) {
+    // in pieces, as the GPU takes them (vita_vertex_pieces)
+    vita_vertex_pieces.clear();
+    vita_vertex_count = (u32)ser.load<u64>();
+    std::vector<HfragmentVertex> read;
+    for (u32 first = 0; first < vita_vertex_count; first += kHfragVitaPieceVertices) {
+      const u32 n = std::min(kHfragVitaPieceVertices, vita_vertex_count - first);
+      read.resize(n);
+      ser.from_raw_data(read.data(), (size_t)n * sizeof(HfragmentVertex));
+      auto& piece = vita_vertex_pieces.emplace_back((size_t)n * kHfragGpuVertexBytes);
+      for (u32 i = 0; i < n; i++) {
+        auto& v = read[i];
+        // the Vita has no 32-bit integer attributes: vi goes up as a float (exact: it's under
+        // 2^18), which Hfrag reads with a float pointer and hfrag.vert's VITA path uses as one
+        float f = (float)v.vi;
+        memcpy(&v.vi, &f, sizeof(f));
+        memcpy(piece.data() + (size_t)i * kHfragGpuVertexBytes, &v, kHfragGpuVertexBytes);
+      }
+    }
+  } else {
+    ser.from_pod_vector(&vertices);
+  }
+#else
   ser.from_pod_vector(&vertices);
+#endif
   ser.from_pod_vector(&indices);
   ser.from_pod_vector(&corners);
 
   if (ser.is_saving()) {
-    ser.save<size_t>(buckets.size());
+    ser.save<u64>(buckets.size());
   } else {
-    buckets.resize(ser.load<size_t>());
+    buckets.resize((size_t)ser.load<u64>());
   }
   for (auto& x : buckets) {
     x.serialize(ser);
@@ -509,18 +653,18 @@ void Blerc::serialize(Serializer& ser) {
 
 void MercModifiableDrawGroup::serialize(Serializer& ser) {
   if (ser.is_saving()) {
-    ser.save<size_t>(mod_draw.size());
+    ser.save<u64>(mod_draw.size());
   } else {
-    mod_draw.resize(ser.load<size_t>());
+    mod_draw.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : mod_draw) {
     draw.serialize(ser);
   }
 
   if (ser.is_saving()) {
-    ser.save<size_t>(fix_draw.size());
+    ser.save<u64>(fix_draw.size());
   } else {
-    fix_draw.resize(ser.load<size_t>());
+    fix_draw.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : fix_draw) {
     draw.serialize(ser);
@@ -535,9 +679,9 @@ void MercModifiableDrawGroup::serialize(Serializer& ser) {
 
 void MercEffect::serialize(Serializer& ser) {
   if (ser.is_saving()) {
-    ser.save<size_t>(all_draws.size());
+    ser.save<u64>(all_draws.size());
   } else {
-    all_draws.resize(ser.load<size_t>());
+    all_draws.resize((size_t)ser.load<u64>());
   }
   for (auto& draw : all_draws) {
     draw.serialize(ser);
@@ -554,9 +698,9 @@ void MercEffect::serialize(Serializer& ser) {
 void MercModel::serialize(Serializer& ser) {
   ser.from_str(&name);
   if (ser.is_saving()) {
-    ser.save<size_t>(effects.size());
+    ser.save<u64>(effects.size());
   } else {
-    effects.resize(ser.load<size_t>());
+    effects.resize((size_t)ser.load<u64>());
   }
   for (auto& effect : effects) {
     effect.serialize(ser);
@@ -570,9 +714,9 @@ void MercModel::serialize(Serializer& ser) {
 
 void MercModelGroup::serialize(Serializer& ser) {
   if (ser.is_saving()) {
-    ser.save<size_t>(models.size());
+    ser.save<u64>(models.size());
   } else {
-    models.resize(ser.load<size_t>());
+    models.resize((size_t)ser.load<u64>());
   }
   for (auto& model : models) {
     model.serialize(ser);
@@ -593,18 +737,18 @@ void Level::serialize(Serializer& ser) {
   ser.from_str(&level_name);
 
   if (ser.is_saving()) {
-    ser.save<size_t>(textures.size());
+    ser.save<u64>(textures.size());
   } else {
-    textures.resize(ser.load<size_t>());
+    textures.resize((size_t)ser.load<u64>());
   }
   for (auto& tex : textures) {
     tex.serialize(ser);
   }
 
   if (ser.is_saving()) {
-    ser.save<size_t>(index_textures.size());
+    ser.save<u64>(index_textures.size());
   } else {
-    index_textures.resize(ser.load<size_t>());
+    index_textures.resize((size_t)ser.load<u64>());
   }
   for (auto& tex : index_textures) {
     tex.serialize(ser);
@@ -612,10 +756,22 @@ void Level::serialize(Serializer& ser) {
 
   for (int geom = 0; geom < 3; ++geom) {
     if (ser.is_saving()) {
-      ser.save<size_t>(tfrag_trees[geom].size());
+      ser.save<u64>(tfrag_trees[geom].size());
     } else {
-      tfrag_trees[geom].resize(ser.load<size_t>());
+      tfrag_trees[geom].resize((size_t)ser.load<u64>());
     }
+#ifdef __vita__
+    if (ser.is_loading() && load_tfrag_geo >= 0 && geom != load_tfrag_geo) {
+      size_t n = tfrag_trees[geom].size();
+      tfrag_trees[geom].clear();
+      ser.set_skipping(true);
+      for (size_t i = 0; i < n; i++) {
+        TfragTree().serialize(ser);
+      }
+      ser.set_skipping(false);
+      continue;
+    }
+#endif
     for (auto& tree : tfrag_trees[geom]) {
       tree.serialize(ser);
     }
@@ -623,19 +779,31 @@ void Level::serialize(Serializer& ser) {
 
   for (int geom = 0; geom < 4; ++geom) {
     if (ser.is_saving()) {
-      ser.save<size_t>(tie_trees[geom].size());
+      ser.save<u64>(tie_trees[geom].size());
     } else {
-      tie_trees[geom].resize(ser.load<size_t>());
+      tie_trees[geom].resize((size_t)ser.load<u64>());
     }
+#ifdef __vita__
+    if (ser.is_loading() && load_tie_geo >= 0 && geom != load_tie_geo) {
+      size_t n = tie_trees[geom].size();
+      tie_trees[geom].clear();
+      ser.set_skipping(true);
+      for (size_t i = 0; i < n; i++) {
+        TieTree().serialize(ser);
+      }
+      ser.set_skipping(false);
+      continue;
+    }
+#endif
     for (auto& tree : tie_trees[geom]) {
       tree.serialize(ser);
     }
   }
 
   if (ser.is_saving()) {
-    ser.save<size_t>(shrub_trees.size());
+    ser.save<u64>(shrub_trees.size());
   } else {
-    shrub_trees.resize(ser.load<size_t>());
+    shrub_trees.resize((size_t)ser.load<u64>());
   }
   for (auto& tree : shrub_trees) {
     tree.serialize(ser);
@@ -643,7 +811,17 @@ void Level::serialize(Serializer& ser) {
 
   hfrag.serialize(ser);
 
+#ifdef __vita__
+  if (ser.is_loading() && !load_collision) {
+    ser.set_skipping(true);
+    CollisionMesh().serialize(ser);
+    ser.set_skipping(false);
+  } else {
+    collision.serialize(ser);
+  }
+#else
   collision.serialize(ser);
+#endif
   merc_data.serialize(ser);
 
   ser.from_ptr(&version2);

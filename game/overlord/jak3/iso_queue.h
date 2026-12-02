@@ -14,6 +14,7 @@ void ReturnMessage(ISO_Hdr* msg);
 void InitBuffers();
 bool DgoCmdWaiting();
 ISO_Hdr* GetMessage();
+void TraceQueue(ISO_Hdr* selected);
 int ProcessMessageData(ISO_Hdr* msg);
 void FreeVAGCommand(ISO_VAGCommand* msg);
 ISO_VAGCommand* GetVAGCommand();

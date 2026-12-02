@@ -3,13 +3,109 @@
 #include <ranges>
 
 #include "common/global_profiler/GlobalProfiler.h"
+#include "common/log/log.h"
 #include "common/util/FileUtil.h"
 #include "common/util/Timer.h"
 #include "common/util/compress.h"
 
+#include "game/graphics/gfx.h"
 #include "game/graphics/opengl_renderer/loader/LoaderStages.h"
+#ifdef __vita__
+#include "game/runtime.h"
+#include "game/vita/vita_display.h"
+#include "game/vita/vita_platform.h"
+#endif
 
 #include "third-party/imgui/imgui.h"
+
+#ifdef __vita__
+#include <cstdio>
+
+#include "third-party/zstd/lib/zstd.h"
+
+namespace {
+//! A level's fr3 file (compress_zstd's 8-byte size, then one zstd frame), decompressed as the
+//! Serializer reads it: only zstd's window and a buffer of the file are in memory.
+class ZstdFileSource : public Serializer::Source {
+ public:
+  explicit ZstdFileSource(const std::string& path) : m_path(path) {
+    m_file = fopen(path.c_str(), "rb");
+    ASSERT_MSG(m_file, fmt::format("can't open {}", path));
+    u64 size;
+    ASSERT_MSG(fread(&size, sizeof(size), 1, m_file) == 1, fmt::format("{} is empty", path));
+    m_stream = ZSTD_createDStream();
+    ZSTD_initDStream(m_stream);
+    m_in.resize(ZSTD_DStreamInSize());
+  }
+  ~ZstdFileSource() override {
+    ZSTD_freeDStream(m_stream);
+    fclose(m_file);
+  }
+  void read(void* out, size_t size) override {
+    ZSTD_outBuffer o = {out, size, 0};
+    while (o.pos < o.size) {
+      if (m_input.pos == m_input.size) {
+        size_t n = fread(m_in.data(), 1, m_in.size(), m_file);
+        ASSERT_MSG(n > 0, fmt::format("{} ends early", m_path));
+        m_input = {m_in.data(), n, 0};
+      }
+      size_t r = ZSTD_decompressStream(m_stream, &o, &m_input);
+      ASSERT_MSG(!ZSTD_isError(r), fmt::format("{}: {}", m_path, ZSTD_getErrorName(r)));
+    }
+  }
+
+ private:
+  std::string m_path;
+  FILE* m_file = nullptr;
+  ZSTD_DStream* m_stream = nullptr;
+  std::vector<u8> m_in;
+  ZSTD_inBuffer m_input = {nullptr, 0, 0};
+};
+}  // namespace
+#endif
+
+#ifdef __vita__
+namespace {
+/*!
+ * The PS Vita has no memory for a second copy of what the GPU has: once a level is uploaded, drop
+ * tfrag's vertices from main memory (tie's go as each tree is uploaded, LoaderStages.cpp). The
+ * renderers keep reading the indices, colors and draws (and tfrag's packed vertex count).
+ */
+void free_uploaded_vertices(tfrag3::Level& level) {
+  size_t freed = 0;
+  for (auto& trees : level.tfrag_trees) {
+    for (auto& tree : trees) {
+      freed += tree.unpacked.vertices.capacity() * sizeof(tfrag3::PreloadedVertex);
+      std::vector<tfrag3::PreloadedVertex>().swap(tree.unpacked.vertices);
+    }
+  }
+  // and shrub's (the renderer reads their indices; 30 MB at strip)
+  for (auto& tree : level.shrub_trees) {
+    freed += tree.unpacked.vertices.capacity() * sizeof(tfrag3::ShrubGpuVertex);
+    std::vector<tfrag3::ShrubGpuVertex>().swap(tree.unpacked.vertices);
+  }
+  // and hfrag's (Jak 3's desert: 16 MB of vertices; the renderer reads its buckets and corners)
+  freed += level.hfrag.vertices.capacity() * sizeof(tfrag3::HfragmentVertex) +
+           level.hfrag.indices.capacity() * sizeof(u32);
+  std::vector<tfrag3::HfragmentVertex>().swap(level.hfrag.vertices);
+  std::vector<u32>().swap(level.hfrag.indices);
+  // Jak 2 on: and the textures' pixels. Only Jak 1's sky blend reads a level texture's pixels
+  // after its upload (SkyBlendCPU); the eye renderer only checks the texture pool's pointer to
+  // them isn't null, and the texture animator reads the common level's. Jak 2's title has 53 MB of
+  // level textures in RGBA8 (lwidea alone 37), which newlib's heap doesn't have room for.
+  size_t freed_textures = 0;
+  if (g_game_version != GameVersion::Jak1) {
+    for (auto& tex : level.textures) {
+      freed_textures += tex.data.capacity() * sizeof(tex.data[0]);
+      std::vector<u32>().swap(tex.data);
+    }
+  }
+  lg::info("[vita] loader: {} uploaded, {:.1f} MB of vertices and {:.1f} MB of textures freed",
+           level.level_name, freed / (1024. * 1024.), freed_textures / (1024. * 1024.));
+  vita::log_gl_memory(level.level_name.c_str());
+}
+}  // namespace
+#endif
 
 Loader::Loader(const fs::path& base_path, int max_levels)
     : m_base_path(base_path), m_max_levels(max_levels) {
@@ -44,6 +140,21 @@ const LevelData* Loader::get_tfrag3_level(const std::string& level_name) {
   }
 }
 
+std::vector<std::string> Loader::loaded_level_names() {
+  std::unique_lock<std::mutex> lk(m_loader_mutex);
+  std::vector<std::string> names;
+  for (const auto& [name, _] : m_loaded_tfrag3_levels) {
+    names.push_back(name);
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+std::vector<std::string> Loader::active_level_names() {
+  std::unique_lock<std::mutex> lk(m_loader_mutex);
+  return m_active_levels;
+}
+
 void Loader::debug_print_loaded_levels() {
   std::unique_lock<std::mutex> lk(m_loader_mutex);
   for (const auto& [name, _] : m_loaded_tfrag3_levels) {
@@ -68,6 +179,16 @@ void Loader::set_want_levels(const std::vector<std::string>& levels) {
     // can't do anything, we're initializing a level right now
     return;
   }
+
+#ifdef __vita__
+  // The Vita has room for two levels' data (beside the renderer's own): a level the game no longer
+  // wants is unloaded, and its buffers and textures deleted, before the next one loads. Otherwise
+  // a third level's load ran out of memory (Sandover's levels and firecanyon at firecanyon-end).
+  // (update() decides, on the render thread, which owns the loaded levels and the garbage)
+  if (m_vita_hold_loads) {
+    return;
+  }
+#endif
 
   // loader isn't busy, try to load one of the requested levels.
   for (auto& lev : levels) {
@@ -216,6 +337,10 @@ void Loader::draw_debug_window() {
  * This is used for file I/O and unpacking.
  */
 void Loader::loader_thread() {
+#ifdef __vita__
+  // the levels' data comes from a heap of its own (Jak 1; vita_platform.cpp)
+  vita::use_level_heap();
+#endif
   try {
     while (!m_want_shutdown) {
       prof().root_event();
@@ -233,6 +358,28 @@ void Loader::loader_thread() {
       // simulate slower hard drive (so that the loader thread can lose to the game loads)
       // std::this_thread::sleep_for(std::chrono::milliseconds(1500));
 
+#ifdef __vita__
+      // The Vita's peak is the level itself: its file is decompressed as it's deserialized
+      // (ZstdFileSource), so neither the compressed file (11 MB for village1) nor the
+      // decompressed one (37 MB) is ever in memory. With both, Sandover next to misty, as the
+      // intro has them, ran newlib's heap out.
+      prof().begin_event("read-file");
+      Timer import_timer;
+      auto result = std::make_unique<tfrag3::Level>();
+      // only the level of detail drawn, and no collision mesh (below), dropped as they're read:
+      // with every one at once, Jak 2's atoll ran newlib's heap out
+      result->load_tie_geo = Gfx::g_global_settings.lod_tie;
+      result->load_tfrag_geo = Gfx::g_global_settings.lod_tfrag;
+      result->load_collision = false;
+      {
+        ZstdFileSource source((m_base_path / fmt::format("{}.fr3", lev)).string());
+        Serializer ser(&source);
+        result->serialize(ser);
+      }
+      double import_time = import_timer.getSeconds();
+      double disk_load_time = 0, decomp_time = 0;
+      prof().end_event();
+#else
       // load the fr3 file
       prof().begin_event("read-file");
       Timer disk_timer;
@@ -255,10 +402,13 @@ void Loader::loader_thread() {
       result->serialize(ser);
       double import_time = import_timer.getSeconds();
       prof().end_event();
+#endif
 
       // and finally "unpack", which creates the vertex data we'll upload to the GPU
 
       Timer unpack_timer;
+#ifndef __vita__
+      // (the Vita unpacks tie trees one at a time as it uploads them, LoaderStages.cpp)
       {
         auto p = scoped_prof("tie-unpack");
         for (auto& tie_tree : result->tie_trees) {
@@ -267,6 +417,7 @@ void Loader::loader_thread() {
           }
         }
       }
+#endif
 
       {
         auto p = scoped_prof("tfrag-unpack");
@@ -277,12 +428,16 @@ void Loader::loader_thread() {
         }
       }
 
+#ifndef __vita__
+      // (the Vita unpacks shrub trees a piece at a time as it uploads them: strip's would be 30 MB
+      // in one block, which newlib's heap doesn't have once a few levels have come and gone)
       {
         auto p = scoped_prof("shrub-unpack");
         for (auto& shrub_tree : result->shrub_trees) {
           shrub_tree.unpack();
         }
       }
+#endif
 
       fmt::print(
           "------------> Load from file: {:.3f}s, import {:.3f}s, decomp {:.3f}s unpack {:.3f}s\n",
@@ -305,6 +460,20 @@ void Loader::loader_thread() {
  * Load a "common" FR3 file that has non-level textures.
  * This should be called during initialization, before any threaded loading goes on.
  */
+#ifdef __vita__
+void Loader::free_common_texture_pixels() {
+  // They're on the GPU; Jak 2's texture animator copies the ones it animates at its setup, and
+  // keeps only the index textures (for its CLUT blends). 12 MB in Jak 2.
+  size_t freed = 0;
+  for (auto& tex : m_common_level.level->textures) {
+    freed += tex.data.capacity() * sizeof(tex.data[0]);
+    std::vector<u32>().swap(tex.data);
+  }
+  lg::info("[vita] loader: common level's textures uploaded, {:.1f} MB freed",
+           freed / (1024. * 1024.));
+}
+#endif
+
 const tfrag3::Level& Loader::load_common(TexturePool& tex_pool, const std::string& name) {
   auto data = file_util::read_binary_file(m_base_path / fmt::format("{}.fr3", name));
 
@@ -400,6 +569,28 @@ void Loader::update_blocking(TexturePool& tex_pool) {
     }
 
     if (missing_levels) {
+#ifdef __vita__
+      // (blackout, nothing drawn: the levels the game doesn't want go now, so the others fit)
+      std::vector<std::string> unwanted;
+      for (auto& [name, lev] : m_loaded_tfrag3_levels) {
+        if (std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
+            m_desired_levels.end()) {
+          unwanted.push_back(name);
+        }
+      }
+      for (auto& name : unwanted) {
+        unload_tfrag3_level(name, tex_pool);
+      }
+      for (auto buf : m_garbage_buffers) {
+        glDeleteBuffers(1, &buf);
+      }
+      m_garbage_buffers.clear();
+      for (auto tex : m_garbage_textures) {
+        glDeleteTextures(1, &tex);
+      }
+      m_garbage_textures.clear();
+      m_vita_hold_loads = false;
+#endif
       set_want_levels(m_desired_levels);
     }
   }
@@ -412,6 +603,19 @@ void Loader::update_blocking(TexturePool& tex_pool) {
 }
 
 const std::string* Loader::get_most_unloadable_level() {
+#ifdef __vita__
+  // (set_want_levels: on the Vita, a level the game no longer wants goes first, once it hasn't
+  // been drawn for a few frames, however many levels are loaded)
+  for (auto& [name, lev] : m_loaded_tfrag3_levels) {
+    if (lev->frames_since_last_used > 10 &&
+        std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
+            m_desired_levels.end()) {
+      return &name;
+    }
+  }
+  // (levels the game wants stay, or they would be loaded again)
+  return nullptr;
+#else
   for (auto& [name, lev] : m_loaded_tfrag3_levels) {
     if (lev->frames_since_last_used > 180 &&
         std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
@@ -426,6 +630,97 @@ const std::string* Loader::get_most_unloadable_level() {
     }
   }
   return nullptr;
+#endif
+}
+
+/*!
+ * Drop a loaded level: its textures leave the pool, and its GL buffers and textures are deleted a
+ * few at a time by update().
+ */
+void Loader::unload_tfrag3_level(std::string name, TexturePool& texture_pool) {
+  auto& lev = m_loaded_tfrag3_levels.at(name);
+  std::unique_lock<std::mutex> lk(texture_pool.mutex());
+  fmt::print("------------------------- PC unloading {}\n", name);
+#ifdef __vita__
+  lg::info("[vita] unloading level {}", name);
+#endif
+  for (size_t i = 0; i < lev->level->textures.size(); i++) {
+    auto& tex = lev->level->textures[i];
+    if (tex.load_to_pool) {
+      texture_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id), lev->textures.at(i));
+    }
+  }
+  lk.unlock();
+  for (auto tex : lev->textures) {
+    if (EXTRA_TEX_DEBUG) {
+      for (auto& slot : texture_pool.all_textures()) {
+        if (slot.source) {
+          ASSERT(slot.gpu_texture != tex);
+        } else {
+          ASSERT(slot.gpu_texture != tex);
+        }
+      }
+    }
+    m_garbage_textures.push_back(tex);
+  }
+
+  for (auto& tie_geo : lev->tie_data) {
+    for (auto& tie_tree : tie_geo) {
+      m_garbage_buffers.push_back(tie_tree.vertex_buffer);
+      if (tie_tree.has_wind) {
+        m_garbage_buffers.push_back(tie_tree.wind_indices);
+      }
+      m_garbage_buffers.push_back(tie_tree.index_buffer);
+#ifdef __vita__
+      for (auto buffer : tie_tree.chunk_buffers) {
+        m_garbage_buffers.push_back(buffer);
+      }
+#endif
+    }
+  }
+
+  for (auto& tfrag_geo : lev->tfrag_vertex_data) {
+    for (auto& tfrag_buff : tfrag_geo) {
+      m_garbage_buffers.push_back(tfrag_buff);
+    }
+  }
+#ifdef __vita__
+  for (auto& chunks : lev->shrub_chunks) {
+    for (auto buffer : chunks.buffers) {
+      m_garbage_buffers.push_back(buffer);
+    }
+  }
+  for (auto& geo : lev->tfrag_chunks) {
+    for (auto& chunks : geo) {
+      for (auto buffer : chunks.buffers) {
+        m_garbage_buffers.push_back(buffer);
+      }
+    }
+  }
+#endif
+
+  m_garbage_buffers.push_back(lev->hfrag_indices);
+  m_garbage_buffers.push_back(lev->hfrag_indices);
+#ifdef __vita__
+  for (auto& piece : lev->hfrag_pieces) {
+    m_garbage_buffers.push_back(piece.vertices);
+    m_garbage_buffers.push_back(piece.indices);
+  }
+#endif
+
+  m_garbage_buffers.push_back(lev->collide_vertices);
+  m_garbage_buffers.push_back(lev->merc_vertices);
+  m_garbage_buffers.push_back(lev->merc_indices);
+
+  for (auto& model : lev->level->merc_data.models) {
+    auto& mercs = m_all_merc_models.at(model.name);
+    MercRef ref{&model, lev->load_id};
+    auto it = std::find(mercs.begin(), mercs.end(), ref);
+    ASSERT_MSG(it != mercs.end(), fmt::format("missing merc: {}\n", model.name));
+    mercs.erase(it);
+  }
+
+  m_loaded_tfrag3_levels.erase(name);
 }
 
 void Loader::update(TexturePool& texture_pool) {
@@ -501,6 +796,13 @@ void Loader::update(TexturePool& texture_pool) {
       loader_input.lev_data = lev.get();
       loader_input.mercs = &m_all_merc_models;
       loader_input.tex_pool = &texture_pool;
+#ifdef __vita__
+      // What the stages make here lives as long as the level (a tie tree's index list and the
+      // index of its pieces, the shrub's pieces...): in the level heap, with the loader's data,
+      // not among newlib's long-lived blocks. vitaGL's buffers still come from its pools or
+      // newlib's heap (memalign stays there), which sce_gxm has mapped.
+      vita::LevelAllocations level_allocations;
+#endif
 
       for (auto& stage : m_loader_stages) {
         auto evt = scoped_prof(fmt::format("stage-{}", stage->name()).c_str());
@@ -516,6 +818,9 @@ void Loader::update(TexturePool& texture_pool) {
 
       if (done) {
         auto evt = scoped_prof("finish-stages");
+#ifdef __vita__
+        free_uploaded_vertices(*lev->level);
+#endif
         lk.lock();
         m_loaded_tfrag3_levels[name] = std::move(lev);
         m_initializing_tfrag3_levels.erase(it);
@@ -531,65 +836,14 @@ void Loader::update(TexturePool& texture_pool) {
     auto evt = scoped_prof("gpu-unload");
     // try to remove levels.
     Timer unload_timer;
+#ifdef __vita__
+    if (!m_loaded_tfrag3_levels.empty()) {
+#else
     if ((int)m_loaded_tfrag3_levels.size() >= m_max_levels) {
+#endif
       auto to_unload = get_most_unloadable_level();
       if (to_unload) {
-        auto& lev = m_loaded_tfrag3_levels.at(*to_unload);
-        std::unique_lock<std::mutex> lk(texture_pool.mutex());
-        fmt::print("------------------------- PC unloading {}\n", *to_unload);
-        for (size_t i = 0; i < lev->level->textures.size(); i++) {
-          auto& tex = lev->level->textures[i];
-          if (tex.load_to_pool) {
-            texture_pool.unload_texture(PcTextureId::from_combo_id(tex.combo_id),
-                                        lev->textures.at(i));
-          }
-        }
-        lk.unlock();
-        for (auto tex : lev->textures) {
-          if (EXTRA_TEX_DEBUG) {
-            for (auto& slot : texture_pool.all_textures()) {
-              if (slot.source) {
-                ASSERT(slot.gpu_texture != tex);
-              } else {
-                ASSERT(slot.gpu_texture != tex);
-              }
-            }
-          }
-          m_garbage_textures.push_back(tex);
-        }
-
-        for (auto& tie_geo : lev->tie_data) {
-          for (auto& tie_tree : tie_geo) {
-            m_garbage_buffers.push_back(tie_tree.vertex_buffer);
-            if (tie_tree.has_wind) {
-              m_garbage_buffers.push_back(tie_tree.wind_indices);
-            }
-            m_garbage_buffers.push_back(tie_tree.index_buffer);
-          }
-        }
-
-        for (auto& tfrag_geo : lev->tfrag_vertex_data) {
-          for (auto& tfrag_buff : tfrag_geo) {
-            m_garbage_buffers.push_back(tfrag_buff);
-          }
-        }
-
-        m_garbage_buffers.push_back(lev->hfrag_indices);
-        m_garbage_buffers.push_back(lev->hfrag_indices);
-
-        m_garbage_buffers.push_back(lev->collide_vertices);
-        m_garbage_buffers.push_back(lev->merc_vertices);
-        m_garbage_buffers.push_back(lev->merc_indices);
-
-        for (auto& model : lev->level->merc_data.models) {
-          auto& mercs = m_all_merc_models.at(model.name);
-          MercRef ref{&model, lev->load_id};
-          auto it = std::find(mercs.begin(), mercs.end(), ref);
-          ASSERT_MSG(it != mercs.end(), fmt::format("missing merc: {}\n", model.name));
-          mercs.erase(it);
-        }
-
-        m_loaded_tfrag3_levels.erase(*to_unload);
+        unload_tfrag3_level(*to_unload, texture_pool);
       }
     }
 
@@ -612,6 +866,22 @@ void Loader::update(TexturePool& texture_pool) {
       }
     }
   }
+
+#ifdef __vita__
+  {
+    // set_want_levels starts no load while a level the game doesn't want is loaded or a level's
+    // buffers and textures are still to delete
+    std::unique_lock<std::mutex> lk(m_loader_mutex);
+    bool hold = !m_garbage_buffers.empty() || !m_garbage_textures.empty();
+    for (auto& [name, lev] : m_loaded_tfrag3_levels) {
+      if (std::find(m_desired_levels.begin(), m_desired_levels.end(), name) ==
+          m_desired_levels.end()) {
+        hold = true;
+      }
+    }
+    m_vita_hold_loads = hold;
+  }
+#endif
 
   if (loader_timer.getMs() > 5) {
     fmt::print("Loader::update slow setup: {:.1f}ms\n", loader_timer.getMs());
@@ -650,6 +920,11 @@ void Loader::unload_level_data(const std::string& name, LevelData& lev, TextureP
         glDeleteBuffers(1, &tie_tree.wind_indices);
       }
       glDeleteBuffers(1, &tie_tree.index_buffer);
+#ifdef __vita__
+      for (auto& buffer : tie_tree.chunk_buffers) {
+        glDeleteBuffers(1, &buffer);
+      }
+#endif
     }
   }
   for (auto& tfrag_geo : lev.tfrag_vertex_data) {
@@ -660,8 +935,28 @@ void Loader::unload_level_data(const std::string& name, LevelData& lev, TextureP
   for (auto& buf : lev.shrub_vertex_data) {
     glDeleteBuffers(1, &buf);
   }
+#ifdef __vita__
+  for (auto& chunks : lev.shrub_chunks) {
+    for (auto& buffer : chunks.buffers) {
+      glDeleteBuffers(1, &buffer);
+    }
+  }
+  for (auto& geo : lev.tfrag_chunks) {
+    for (auto& chunks : geo) {
+      for (auto& buffer : chunks.buffers) {
+        glDeleteBuffers(1, &buffer);
+      }
+    }
+  }
+#endif
   glDeleteBuffers(1, &lev.hfrag_indices);
   glDeleteBuffers(1, &lev.hfrag_vertices);
+#ifdef __vita__
+  for (auto& piece : lev.hfrag_pieces) {
+    glDeleteBuffers(1, &piece.vertices);
+    glDeleteBuffers(1, &piece.indices);
+  }
+#endif
   glDeleteBuffers(1, &lev.collide_vertices);
   glDeleteBuffers(1, &lev.merc_vertices);
   glDeleteBuffers(1, &lev.merc_indices);

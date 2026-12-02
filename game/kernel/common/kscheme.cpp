@@ -1,5 +1,9 @@
 #include "kscheme.h"
 
+#ifdef __vita__
+#include "game/vita/vita_kernel.h"
+#endif
+
 #include "game/kernel/common/fileio.h"
 #include "game/kernel/common/kmalloc.h"
 #include "game/kernel/common/kprint.h"
@@ -144,6 +148,11 @@ uint64_t _call_goal_on_stack_asm_win32(u64 rsp, void* fptr, void* st_ptr, void* 
  * Calls from the parent stack.
  */
 u64 call_goal(Ptr<Function> f, u64 a, u64 b, u64 c, u64 st, void* offset) {
+#ifdef __vita__
+  // native code: pp is st, as the other platforms' trampolines set it
+  (void)offset;
+  return vita_kernel::call_goal(f.offset, a, b, c, st);
+#endif
   // auto st_ptr = (void*)((uint8_t*)(offset) + st); updated for the new compiler!
   void* st_ptr = (void*)st;
 
@@ -168,6 +177,10 @@ u64 call_goal(Ptr<Function> f, u64 a, u64 b, u64 c, u64 st, void* offset) {
  * Wrapper around _call_goal_asm_on_stack for switching stacks and calling a GOAL function there.
  */
 u64 call_goal_on_stack(Ptr<Function> f, u64 rsp, u64 st, void* offset) {
+#ifdef __vita__
+  (void)offset;
+  return vita_kernel::call_goal_on_stack(f.offset, (u8*)(uintptr_t)rsp, st);
+#endif
   void* st_ptr = (void*)st;
 
   [[maybe_unused]] void* fptr = f.c();

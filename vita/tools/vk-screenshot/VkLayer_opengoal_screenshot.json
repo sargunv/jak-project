@@ -1,0 +1,15 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_OPENGOAL_screenshot",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_opengoal_screenshot.dylib",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Saves presented frames, for unattended screenshots of Vita3K",
+    "functions": {
+      "vkGetInstanceProcAddr": "VkLayer_opengoal_screenshot_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "VkLayer_opengoal_screenshot_GetDeviceProcAddr"
+    }
+  }
+}

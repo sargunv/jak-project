@@ -1,0 +1,22 @@
+# Pad script: at misty-bike (with the zoomer's tasks closed, GOAL2C_PROGRESS=17,103,105 and 72
+# cells), Jak walks to the zoomer, gets on it with circle, and drives it (x held accelerates, the
+# stick steers, square hops): target-racing-get-on, target-racing, -falling and -smack, over about
+# 170 m. Found by trying stick values headless (deterministic, so it plays the same each run);
+# it rests until the level jump 600 frames in, as goal2c-route.txt. Format: goal2c-route.txt.
+750 - 128 128
+150 - 120 0
+40 - 128 128
+5 circle 128 128
+40 - 128 128
+5 circle 128 128
+40 - 128 128
+5 circle 128 128
+40 - 128 128
+5 circle 128 128
+40 - 128 128
+300 x 128 128
+120 x 170 128
+120 x 90 128
+20 x+square 128 128
+300 x 128 128
+3000 - 128 128

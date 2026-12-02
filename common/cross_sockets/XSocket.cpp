@@ -152,7 +152,9 @@ int set_socket_timeout(int socket, long microSeconds) {
 
 int write_to_socket(int socket, const char* buf, int len) {
   int bytes_wrote = 0;
-#ifdef OS_POSIX
+#ifdef __vita__
+  bytes_wrote = send(socket, buf, len, 0);  // no SIGPIPE on the Vita
+#elif defined(OS_POSIX)
   bytes_wrote = send(socket, buf, len, MSG_NOSIGNAL);
 #elif _WIN32
   bytes_wrote = send(socket, buf, len, 0);

@@ -1,5 +1,9 @@
 #include "Tie3.h"
 
+#include "game/graphics/opengl_renderer/FrameCapture.h"
+#ifdef __vita__
+#include "game/vita/vita_platform.h"
+#endif
 #include "common/global_profiler/GlobalProfiler.h"
 #include "common/log/log.h"
 #include "common/util/Assert.h"
@@ -52,6 +56,116 @@ void Tie3::init_shaders(ShaderLibrary& shaders) {
       glGetUniformLocation(shaders[ShaderId::ETIE_BASE].id(), "cam_no_persp");
 }
 
+namespace {
+//! The vertex attributes of a tie tree's vertex array, from the bound GL_ARRAY_BUFFER.
+void set_up_tie_attribs() {
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glEnableVertexAttribArray(2);
+  glEnableVertexAttribArray(3);
+  glEnableVertexAttribArray(4);
+
+  glVertexAttribPointer(0,                                           // location 0 in the shader
+                        3,                                           // 3 values per vert
+                        GL_FLOAT,                                    // floats
+                        GL_FALSE,                                    // normalized
+                        sizeof(tfrag3::PreloadedVertex),             // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, x)  // offset (0)
+  );
+
+  glVertexAttribPointer(1,                                           // location 1 in the shader
+                        3,                                           // 3 values per vert
+                        GL_FLOAT,                                    // floats
+                        GL_FALSE,                                    // normalized
+                        sizeof(tfrag3::PreloadedVertex),             // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, s)  // offset (0)
+  );
+
+  glVertexAttribIPointer(2,                                // location 2 in the shader
+                         2,                                // 1 values per vert
+                         GL_UNSIGNED_SHORT,                // u16
+                         sizeof(tfrag3::PreloadedVertex),  // stride
+                         (void*)offsetof(tfrag3::PreloadedVertex, color_index)  // offset (0)
+  );
+
+  glVertexAttribPointer(3,                                             // location 1 in the shader
+                        4,                                             // 3 values per vert
+                        GL_INT_2_10_10_10_REV,                         // floats
+                        GL_TRUE,                                       // normalized
+                        sizeof(tfrag3::PreloadedVertex),               // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, nor)  // offset (0)
+  );
+
+  glVertexAttribPointer(4,                                           // location 1 in the shader
+                        4,                                           // 3 values per vert
+                        GL_UNSIGNED_BYTE,                            // floats
+                        GL_TRUE,                                     // normalized
+                        sizeof(tfrag3::PreloadedVertex),             // stride
+                        (void*)offsetof(tfrag3::PreloadedVertex, r)  // offset (0)
+  );
+}
+#ifdef __vita__
+//! The vertex attributes of a piece of a tie tree (tfrag3::TieGpuVertex), from the bound
+//! GL_ARRAY_BUFFER. The shaders scale s and t back (tex_scale).
+void set_up_tie_gpu_attribs() {
+  using V = tfrag3::TieGpuVertex;
+  for (int i = 0; i < 4; i++) {
+    glEnableVertexAttribArray(i);
+  }
+  glDisableVertexAttribArray(4);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(V), (void*)offsetof(V, x));
+  // normalized, as the integer attributes (vitagl_compat.h): the shaders scale them back
+  glVertexAttribPointer(1, 2, GL_SHORT, GL_TRUE, sizeof(V), (void*)offsetof(V, s));
+  // the color index and the tint's (the shaders split them)
+  glVertexAttribIPointer(2, 1, GL_UNSIGNED_SHORT, sizeof(V), (void*)offsetof(V, color_and_tint));
+  glVertexAttribPointer(3, 2, GL_BYTE, GL_TRUE, sizeof(V), (void*)offsetof(V, oct_u));
+}
+
+//! etie's tints, the tree's (tfrag3::TieGpuVertex's tint index picks one)
+void set_tie_tints(SharedRenderState* render_state, const std::vector<u32>* tints) {
+  const auto id = render_state->shaders[ShaderId::ETIE].id();
+  for (int i = 0; i < tfrag3::kTieGpuTints; i++) {
+    const u32 tint = tints && i < (int)tints->size() ? (*tints)[i] : 0;
+    const GLint loc = glGetUniformLocation(id, fmt::format("tint{}", i).c_str());
+    if (loc >= 0) {
+      glUniform4f(loc, (tint & 0xff) / 255.f, ((tint >> 8) & 0xff) / 255.f,
+                  ((tint >> 16) & 0xff) / 255.f, (tint >> 24) / 255.f);
+    }
+  }
+}
+
+//! The scale of the bound tie shader's s and t (the piece's are 16-bit, tfrag3::TieGpuVertex,
+//! read normalized: over 32767)
+void set_tie_tex_scale(SharedRenderState* render_state, ShaderId shader) {
+  const GLint loc = glGetUniformLocation(render_state->shaders[shader].id(), "tex_scale");
+  if (loc >= 0) {
+    glUniform1f(loc, 32767.f * tfrag3::kTieGpuTexScale);
+  }
+}
+
+/*!
+ * Binds piece c's vertex array (unless bound is c already), with index_buffer, which the vertex
+ * array would replace. False when the piece has no buffer (vitaGL had no memory for it): its draws
+ * are left out.
+ */
+bool bind_tie_chunk(const std::vector<GLuint>& vaos,
+                    const std::vector<GLuint>& buffers,
+                    u32 c,
+                    int& bound,
+                    GLuint index_buffer) {
+  if (!buffers[c]) {
+    return false;
+  }
+  if ((int)c != bound) {
+    glBindVertexArray(vaos[c]);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer);
+    bound = c;
+  }
+  return true;
+}
+#endif
+}  // namespace
+
 /*!
  * Load a TIE tree from FR3 data.
  * This often causes stutters, so as much as possible, we move stuff to the loader,
@@ -59,6 +173,10 @@ void Tie3::init_shaders(ShaderLibrary& shaders) {
  */
 void Tie3::load_from_fr3_data(const LevelData* loader_data) {
   auto ul = scoped_prof("update-load");
+#ifdef __vita__
+  // the level's draws live as long as the level: in the level heap, not among newlib's blocks
+  vita::LevelAllocations level_allocations;
+#endif
   const tfrag3::Level* lev_data = loader_data->level.get();
   m_wind_vectors.clear();
 
@@ -119,50 +237,28 @@ void Tie3::load_from_fr3_data(const LevelData* loader_data) {
 
       // set up vertex attributes
       glBindBuffer(GL_ARRAY_BUFFER, lod_tree[l_tree].vertex_buffer);
-      glEnableVertexAttribArray(0);
-      glEnableVertexAttribArray(1);
-      glEnableVertexAttribArray(2);
-      glEnableVertexAttribArray(3);
-      glEnableVertexAttribArray(4);
-
-      glVertexAttribPointer(0,                                           // location 0 in the shader
-                            3,                                           // 3 values per vert
-                            GL_FLOAT,                                    // floats
-                            GL_FALSE,                                    // normalized
-                            sizeof(tfrag3::PreloadedVertex),             // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, x)  // offset (0)
-      );
-
-      glVertexAttribPointer(1,                                           // location 1 in the shader
-                            3,                                           // 3 values per vert
-                            GL_FLOAT,                                    // floats
-                            GL_FALSE,                                    // normalized
-                            sizeof(tfrag3::PreloadedVertex),             // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, s)  // offset (0)
-      );
-
-      glVertexAttribIPointer(2,                                // location 2 in the shader
-                             2,                                // 1 values per vert
-                             GL_UNSIGNED_SHORT,                // u16
-                             sizeof(tfrag3::PreloadedVertex),  // stride
-                             (void*)offsetof(tfrag3::PreloadedVertex, color_index)  // offset (0)
-      );
-
-      glVertexAttribPointer(3,                                // location 1 in the shader
-                            4,                                // 3 values per vert
-                            GL_INT_2_10_10_10_REV,            // floats
-                            GL_TRUE,                          // normalized
-                            sizeof(tfrag3::PreloadedVertex),  // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, nor)  // offset (0)
-      );
-
-      glVertexAttribPointer(4,                                           // location 1 in the shader
-                            4,                                           // 3 values per vert
-                            GL_UNSIGNED_BYTE,                            // floats
-                            GL_TRUE,                                     // normalized
-                            sizeof(tfrag3::PreloadedVertex),             // stride
-                            (void*)offsetof(tfrag3::PreloadedVertex, r)  // offset (0)
-      );
+      set_up_tie_attribs();
+#ifdef __vita__
+      // a vertex array per piece of the tree (LoaderStages.cpp's split_tie_tree)
+      {
+        const auto& tie_gl = loader_data->tie_data[l_geo][l_tree];
+        auto& out = lod_tree[l_tree];
+        out.chunk_buffers = tie_gl.chunk_buffers;
+        out.tints = &tie_gl.tints;
+        out.draw_chunk = &tie_gl.draw_chunk;
+        out.wind_chunk = &tie_gl.wind_chunk;
+        out.chunk_vaos.assign(out.chunk_buffers.size(), 0);
+        for (size_t c = 0; c < out.chunk_buffers.size(); c++) {
+          glGenVertexArrays(1, &out.chunk_vaos[c]);
+          glBindVertexArray(out.chunk_vaos[c]);
+          glBindBuffer(GL_ARRAY_BUFFER, out.chunk_buffers[c]);
+          if (out.chunk_buffers[c]) {
+            set_up_tie_gpu_attribs();
+          }
+        }
+        glBindVertexArray(out.vao);
+      }
+#endif
 
       // allocate dynamic index buffer for the fallback "not multidraw" mode.
       glGenBuffers(1, &lod_tree[l_tree].single_draw_index_buffer);
@@ -220,6 +316,9 @@ bool Tie3::try_loading_level(const std::string& level, SharedRenderState* render
   // make sure we have the level data.
   Timer tfrag3_setup_timer;
   auto lev_data = render_state->loader->get_tfrag3_level(level);
+  if (lev_data && render_state->capture) {
+    render_state->capture->note_level(level);
+  }
 
   if (!lev_data) {
     // not loaded
@@ -267,6 +366,11 @@ void Tie3::discard_tree_cache() {
       // glDeleteBuffers(1, &tree.index_buffer);
       glDeleteBuffers(1, &tree.single_draw_index_buffer);
       glDeleteVertexArrays(1, &tree.vao);
+#ifdef __vita__
+      for (auto& vao : tree.chunk_vaos) {
+        glDeleteVertexArrays(1, &vao);
+      }
+#endif
     }
 
     m_trees[geo].clear();
@@ -427,6 +531,12 @@ void Tie3::setup_tree(int idx,
   if (!m_has_level) {
     return;
   }
+#ifdef __vita__
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in
+             // load_from_fr3_data)
+  }
+#endif
 
   // update time of day
   if (m_color_result.size() < tree.colors->color_count) {
@@ -489,8 +599,14 @@ void Tie3::setup_tree(int idx,
     }
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.single_draw_index_buffer);
+#ifdef __vita__
+    // index_temp (sized at load, so it doesn't move) keeps this frame's list until the next
+    // setup: drawn from there, not from a copy (vitagl_compat.h)
+    og_vita_buffer_data_borrowed(idx_buffer_size * sizeof(u32), tree.index_temp.data());
+#else
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx_buffer_size * sizeof(u32), tree.index_temp.data(),
                  GL_STREAM_DRAW);
+#endif
   }
 
   prof.add_tri(num_tris);
@@ -540,11 +656,20 @@ void Tie3::draw_matching_draws_for_tree(int idx,
   if (!m_has_level) {
     return;
   }
+#ifdef __vita__
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in
+             // load_from_fr3_data)
+  }
+#endif
   bool use_envmap = tfrag3::is_envmap_first_draw_category(category);
   auto shader_id = use_envmap ? ShaderId::ETIE_BASE : ShaderId::TFRAG3;
 
   // setup OpenGL shader
   first_tfrag_draw_setup(settings.camera, render_state, shader_id);
+#ifdef __vita__
+  set_tie_tex_scale(render_state, shader_id);
+#endif
 
   if (use_envmap) {
     // if we use envmap, use the envmap-style math for the base draw to avoid rounding issue.
@@ -564,6 +689,9 @@ void Tie3::draw_matching_draws_for_tree(int idx,
   glPrimitiveRestartIndex(UINT32_MAX);
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
   for (size_t draw_idx = tree.category_draw_indices[(int)category];
        draw_idx < tree.category_draw_indices[(int)category + 1]; draw_idx++) {
     const auto& draw = tree.draws->operator[](draw_idx);
@@ -579,6 +707,12 @@ void Tie3::draw_matching_draws_for_tree(int idx,
         continue;
       }
     }
+#ifdef __vita__
+    if (!bind_tie_chunk(tree.chunk_vaos, tree.chunk_buffers, (*tree.draw_chunk)[draw_idx],
+                        bound_chunk, tree.single_draw_index_buffer)) {
+      continue;
+    }
+#endif
 
     if (draw.tree_tex_id != last_texture) {
       if (draw.tree_tex_id >= 0) {
@@ -651,6 +785,10 @@ void Tie3::envmap_second_pass_draw(const Tree& tree,
                                    ScopedProfilerNode& prof,
                                    tfrag3::TieCategory category) {
   first_tfrag_draw_setup(settings.camera, render_state, ShaderId::ETIE);
+#ifdef __vita__
+  set_tie_tex_scale(render_state, ShaderId::ETIE);
+  set_tie_tints(render_state, tree.tints);
+#endif
   glBindVertexArray(tree.vao);
   glBindBuffer(GL_ARRAY_BUFFER, tree.vertex_buffer);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,
@@ -660,6 +798,9 @@ void Tie3::envmap_second_pass_draw(const Tree& tree,
   set_uniform(m_etie_uniforms.envmap_tod_tint, m_common_data.envmap_color);
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
   for (size_t draw_idx = tree.category_draw_indices[(int)category];
        draw_idx < tree.category_draw_indices[(int)category + 1]; draw_idx++) {
     const auto& draw = tree.draws->operator[](draw_idx);
@@ -675,6 +816,12 @@ void Tie3::envmap_second_pass_draw(const Tree& tree,
         continue;
       }
     }
+#ifdef __vita__
+    if (!bind_tie_chunk(tree.chunk_vaos, tree.chunk_buffers, (*tree.draw_chunk)[draw_idx],
+                        bound_chunk, tree.single_draw_index_buffer)) {
+      continue;
+    }
+#endif
 
     if (draw.tree_tex_id != last_texture) {
       if (draw.tree_tex_id >= 0) {
@@ -889,6 +1036,13 @@ void Tie3::render_tree_wind(int idx,
   if (tree.wind_draws->empty()) {
     return;
   }
+#ifdef __vita__
+  if (tree.chunk_vaos.empty()) {
+    return;  // a tree without vertices (the Vita draws from its pieces, set up in
+             // load_from_fr3_data)
+  }
+#endif
+
 
   // note: this isn't the most efficient because we might compute wind matrices for invisible
   // instances. TODO: add vis ids to the instance info to avoid this
@@ -933,6 +1087,9 @@ void Tie3::render_tree_wind(int idx,
 
   auto shader_id = ShaderId::TIE_WIND;
   first_tfrag_draw_setup(settings.camera, render_state, shader_id);
+#ifdef __vita__
+  set_tie_tex_scale(render_state, shader_id);
+#endif
   glBindVertexArray(tree.vao);
   glBindBuffer(GL_ARRAY_BUFFER, tree.vertex_buffer);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,
@@ -946,10 +1103,19 @@ void Tie3::render_tree_wind(int idx,
   glPrimitiveRestartIndex(UINT32_MAX);
 
   int last_texture = -1;
+#ifdef __vita__
+  int bound_chunk = -1;
+#endif
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.wind_vertex_index_buffer);
 
   for (size_t draw_idx = 0; draw_idx < tree.wind_draws->size(); draw_idx++) {
     const auto& draw = tree.wind_draws->operator[](draw_idx);
+#ifdef __vita__
+    if (!bind_tie_chunk(tree.chunk_vaos, tree.chunk_buffers, (*tree.wind_chunk)[draw_idx],
+                        bound_chunk, tree.wind_vertex_index_buffer)) {
+      continue;
+    }
+#endif
 
     if (draw.tree_tex_id != last_texture) {
       if (draw.tree_tex_id >= 0) {

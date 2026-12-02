@@ -43,6 +43,30 @@ class Shrub : public BucketRenderer {
     const u32* index_data = nullptr;
     std::vector<bool> proto_vis_mask;
     std::unordered_map<std::string, std::vector<u32>> proto_name_to_idx;
+#ifdef __vita__
+    // The tree's vertices in pieces (LevelData::ShrubChunks), a vertex array each. The indices,
+    // made once at load into vita_indices (drawn as client memory, which vitagl_compat lowers at
+    // each draw), are each piece's own; a draw is one segment of them per piece it uses.
+    struct Segment {
+      u32 chunk, first, count;
+      u32 first_run, runs;  // its strips, in runs of one instance group each
+    };
+    // strips of one instance group (PackedShrubVertices::InstanceGroup), in vita_indices
+    struct Run {
+      u32 first, count, group;
+    };
+    std::vector<GLuint> chunk_buffers, chunk_vaos;
+    std::vector<Segment> segments;
+    std::vector<std::pair<u32, u32>> draw_segments;  // per draw: first segment, how many
+    std::vector<u32> vita_indices;
+    std::vector<Run> runs;
+    // Each instance group's bounding sphere, and whether it's in view this frame: the Vita draws
+    // only the strips of groups in view. The desktop draws every shrub of the level each frame;
+    // at Boggy Billy's or Klaww's that's 1.6 million vertices, which Vita3K copies (370 MB a
+    // frame) past its vertex ring, skipping draws, and a Vita's GPU would transform.
+    std::vector<math::Vector4f> group_spheres;
+    std::vector<u8> group_visible;
+#endif
 
     struct {
       u32 draws = 0;
@@ -55,6 +79,12 @@ class Shrub : public BucketRenderer {
       Filtered<float> tree_time;
     } perf;
   };
+
+#ifdef __vita__
+  void set_up_vita_chunks(Tree& out,
+                          const tfrag3::ShrubTree& tree,
+                          const LevelData::ShrubChunks& chunks);
+#endif
 
   struct {
     GLuint decal;
@@ -77,6 +107,9 @@ class Shrub : public BucketRenderer {
     std::vector<GLsizei> multidraw_count_buffer;
     std::vector<void*> multidraw_index_offset_buffer;
   } m_cache;
+#ifdef __vita__
+  std::vector<u32> m_vita_visible;  // a segment's indices of the groups in view
+#endif
   TfragPcPortData m_pc_port_data;
   const u8* m_proto_vis_data = nullptr;
   int m_proto_vis_data_size = 0;

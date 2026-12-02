@@ -167,7 +167,12 @@ FullScreenTexDraw::FullScreenTexDraw() {
   glBufferData(GL_ARRAY_BUFFER, sizeof(int32_t) * 4, vertices.data(), GL_STATIC_DRAW);
 
   glEnableVertexAttribArray(0);
+#ifdef __vita__
+  // no 32-bit integer attributes (vitagl_compat.h): the index's low byte (little-endian)
+  glVertexAttribIPointer(0, 1, GL_UNSIGNED_BYTE, sizeof(int32_t), nullptr);
+#else
   glVertexAttribIPointer(0, 1, GL_INT, sizeof(int32_t), nullptr);
+#endif
 
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindVertexArray(0);

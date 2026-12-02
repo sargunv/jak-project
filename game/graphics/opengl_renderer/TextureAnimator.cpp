@@ -526,12 +526,17 @@ TextureAnimator::TextureAnimator(ShaderLibrary& shaders,
 
   // single integer index parameter
   glEnableVertexAttribArray(0);
+#ifdef __vita__
+  // no 32-bit integer attributes (vitagl_compat.h): the index's low byte (little-endian)
+  glVertexAttribIPointer(0, 1, GL_UNSIGNED_BYTE, sizeof(Vertex), nullptr);
+#else
   glVertexAttribIPointer(0,               // location 0 in the shader
                          1,               // 1 per vertex
                          GL_INT,          //
                          sizeof(Vertex),  //
                          nullptr          //
   );
+#endif
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindVertexArray(0);
 
@@ -2765,8 +2770,16 @@ int update_opengl_noise_texture(GLuint texture,
                                 int random_index_in) {
   int ret = make_noise_texture(temp, random_table, dim, random_index_in);
   glBindTexture(GL_TEXTURE_2D, texture);
+#ifdef __vita__
+  // GL_INTENSITY (sce_gxm's U8_RRRR) rather than GL_R8 (U8_R): Vita3K translates a shader for the
+  // formats of the textures its first draw samples, and the texture animator's shader sampled
+  // every texture as one channel after these, so the skull gem's layers added nothing (a black
+  // disc at oracle-start). Same size, and the shader reads only red from these.
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_INTENSITY, dim, dim, 0, GL_RED, GL_UNSIGNED_BYTE, temp);
+#else
   // GL_R8 rather than GL_RED: OpenGL ES only takes sized formats for one channel.
   glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, dim, dim, 0, GL_RED, GL_UNSIGNED_BYTE, temp);
+#endif
   glGenerateMipmap(GL_TEXTURE_2D);
   return ret;
 }

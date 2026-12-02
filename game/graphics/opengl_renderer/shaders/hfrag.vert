@@ -1,8 +1,8 @@
 #version 410 core
 
 layout (location = 0) in float position_in;
-layout (location = 1) in int time_of_day_index;
-layout (location = 2) in ivec2 uv;
+layout (location = 1) in int time_of_day_index;  // u16: the Vita reads it normalized
+layout (location = 2) in ivec2 uv;  // u8: the Vita reads it normalized
 layout (location = 3) in int vi;
 
 uniform vec4 hvdf_offset;
@@ -20,8 +20,16 @@ out vec2 tex_coord;
 out float fogginess;
 
 void main() {
+#ifdef VITA
+  // vi is a float there (the Vita has no 32-bit integer attributes), and its shaders can't divide
+  // integers: the same with float math, exact below 2^24
+  float fvi = float(vi);
+  float vz = floor(fvi / 512.0);
+  float vx = fvi - vz * 512.0;
+#else
   int vx = vi % 512;
   int vz = vi / 512;
+#endif
 
   tex_coord.x = (uv.x == 1) ? 1.f : 0.f;
   tex_coord.y = (uv.y == 1) ? 1.f : 0.f;

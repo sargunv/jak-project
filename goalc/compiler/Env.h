@@ -254,6 +254,9 @@ class FunctionEnv : public DeclareEnv {
   bool is_asm_func = false;
   bool asm_func_saved_regs = false;
   TypeSpec asm_func_return_type;
+  //! The lambda's type, (function <args> <return>), once compiled: goal2c's LLVM IR uses it for
+  //! its typed calling convention (goalc/c_backend/LLVMBackend.h).
+  TypeSpec lambda_type;
   std::vector<UnresolvedGoto> unresolved_gotos;
   std::vector<UnresolvedConditionalGoto> unresolved_cond_gotos;
   std::unordered_map<goos::InternedSymbolPtr, RegVal*, goos::InternedSymbolPtr::hash> params;

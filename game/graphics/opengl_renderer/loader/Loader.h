@@ -23,9 +23,17 @@ class Loader {
   const LevelData* get_tfrag3_level(const std::string& level_name);
   std::optional<MercRef> get_merc_model(const char* model_name);
   const tfrag3::Level& load_common(TexturePool& tex_pool, const std::string& name);
+#ifdef __vita__
+  //! Drops the common level's RGBA texture pixels once the texture animator has read what it
+  //! needs of them (Loader.cpp).
+  void free_common_texture_pixels();
+#endif
   void set_want_levels(const std::vector<std::string>& levels);
   void set_active_levels(const std::vector<std::string>& levels);
   std::vector<LevelData*> get_in_use_levels();
+  // for frame captures
+  std::vector<std::string> loaded_level_names();
+  std::vector<std::string> active_level_names();
   void draw_debug_window();
   void debug_print_loaded_levels();
   void request_reload_all() { m_want_reload = true; }
@@ -37,6 +45,7 @@ class Loader {
   bool upload_textures(Timer& timer, LevelData& data, TexturePool& texture_pool);
 
   const std::string* get_most_unloadable_level();
+  void unload_tfrag3_level(std::string name, TexturePool& texture_pool);
   void unload_level_data(const std::string& name, LevelData& lev, TexturePool& tex_pool);
   void do_reload(TexturePool& tex_pool);
   void do_reload_common(TexturePool& tex_pool);
@@ -73,4 +82,8 @@ class Loader {
 
   fs::path m_base_path;
   int m_max_levels = 0;
+#ifdef __vita__
+  // no new level loads until the levels the game no longer wants are gone (Loader.cpp)
+  std::atomic<bool> m_vita_hold_loads{false};
+#endif
 };

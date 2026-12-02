@@ -2515,6 +2515,11 @@
     (set! (-> this last-seen-times) (new 'process 'boxed-array time-frame (+ (-> this desired-spawn-count) 2)))
     (dotimes (s5-2 (-> this spawner records length))
       (let ((s4-1 (new 'stack-no-clear 'traffic-object-spawn-params)))
+        ;; og:preserve-this the original leaves position and rotation uninitialized (stack-no-clear),
+        ;; and citizen-init-by-other copies them into the inactive flitter's root: what old stack
+        ;; held. Zero them, so the result doesn't depend on old stack.
+        (vector-reset! (-> s4-1 position))
+        (quaternion-identity! (-> s4-1 rotation))
         (set! (-> s4-1 velocity quad) (the-as uint128 0))
         (set! (-> s4-1 behavior) (the-as uint 1))
         (set! (-> s4-1 object-type) (traffic-type metalhead-flitter))

@@ -1,5 +1,7 @@
 #include "GlowRenderer.h"
 
+#include <cstdlib>
+
 #include "third-party/imgui/imgui.h"
 
 /*
@@ -57,8 +59,13 @@ GlowRenderer::GlowRenderer() {
     glGenVertexArrays(1, &m_ogl.vao);
     glBindVertexArray(m_ogl.vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+#ifdef __vita__
+    // setup_buffers_for_draws() hands the buffer its vertices with glBufferData every time
+    glBufferData(GL_ARRAY_BUFFER, 4 * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
+#else
     auto bytes = kMaxVertices * sizeof(Vertex);
     glBufferData(GL_ARRAY_BUFFER, bytes, nullptr, GL_STREAM_DRAW);
+#endif
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0,                          // location 0 in the shader
                           4,                          // 4 floats per vert
@@ -541,6 +548,11 @@ void GlowRenderer::blit_depth(SharedRenderState* render_state) {
     glBindTexture(GL_TEXTURE_2D, 0);
   }
 
+#ifdef __vita__
+  // vitaGL blits color only (GL_INVALID_OPERATION for a depth blit each frame), and the Vita has no
+  // depth textures (vitagl_compat.h): the probes aren't depth tested, so every glow shows.
+  return;
+#endif
   glBindFramebuffer(GL_READ_FRAMEBUFFER, render_state->render_fb);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_ogl.probe_fbo);
 
@@ -788,6 +800,37 @@ void GlowRenderer::flush(SharedRenderState* render_state, ScopedProfilerNode& pr
     return;
   }
 
+#ifdef __vita__
+  // The probes test the scene's depth, copied to a depth texture, which the Vita doesn't have
+  // (vitagl_compat.h), and vitaGL's glBlitFramebuffer copies color whatever the mask: the depth
+  // copy became a color blit from the render FBO mid-frame, after which, in Vita3K, what the frame
+  // had drawn so far went missing where nothing covered it later (the sky over Rock Village and
+  // the mountain pass came out lime green or orange; Sprite3_Distort.cpp). Glows are drawn
+  // unoccluded, as if every probe passed. OG_VITA_GLOW_PROBES=1 runs the probes anyway.
+  static const bool probes = std::getenv("OG_VITA_GLOW_PROBES") != nullptr;
+  if (!probes) {
+    // the sprites' own quads (what probe_and_copy_* make last): without them draw_sprites read
+    // records and vertices no frame had written (Jak 2's glows: textures at garbage addresses)
+    for (u32 sidx = 0; sidx < m_next_sprite; sidx++) {
+      add_sprite_pass_3(m_sprite_data_buffer[sidx], sidx);
+    }
+    glBindVertexArray(m_ogl.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+    glBufferData(GL_ARRAY_BUFFER, m_next_vertex * sizeof(Vertex), m_vertex_buffer.data(),
+                 GL_STREAM_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ogl.index_buffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, m_next_index * sizeof(u32), m_index_buffer.data(),
+                 GL_STREAM_DRAW);
+    GLint old_viewport[4];
+    glGetIntegerv(GL_VIEWPORT, old_viewport);
+    auto& last = m_ogl.downsample_fbos[kDownsampleIterations - 1];
+    glBindFramebuffer(GL_FRAMEBUFFER, last.fbo);
+    glViewport(0, 0, last.size, last.size);
+    glClearColor(1.0, 1.0, 1.0, 1.0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(old_viewport[0], old_viewport[1], old_viewport[2], old_viewport[3]);
+  } else {
+#endif
   // copy depth from framebuffer to a temporary buffer
   // (this is a bit wasteful)
   blit_depth(render_state);
@@ -800,6 +843,9 @@ void GlowRenderer::flush(SharedRenderState* render_state, ScopedProfilerNode& pr
 
   // downsample probes.
   downsample_chain(render_state, prof, m_next_sprite);
+#ifdef __vita__
+  }
+#endif
 
   draw_sprites(render_state, prof);
 

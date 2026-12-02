@@ -274,6 +274,23 @@ struct GoalTexturePage {
 };
 
 /*!
+ * Which texture each VRAM slot holds, for frame captures (FrameCapture.h).
+ */
+struct TexturePoolVramState {
+  struct Slot {
+    u32 slot;
+    u32 combo_id;  // page << 16 | tex
+  };
+  std::vector<Slot> slots;
+  std::vector<Slot> mt4hh_slots;
+
+  void serialize(Serializer& ser) {
+    ser.from_pod_vector(&slots);
+    ser.from_pod_vector(&mt4hh_slots);
+  }
+};
+
+/*!
  * The main texture pool.
  * Moving textures around should be done with locking. (the game EE thread and the loader run
  * simultaneously)
@@ -342,6 +359,11 @@ class TexturePool {
     return m_textures;
   }
   void move_existing_to_vram(GpuTexture* tex, u32 slot_addr);
+
+  // The VRAM slot map, for frame captures. Restoring it points each slot at the same texture, or
+  // at a placeholder until the loader has that texture.
+  TexturePoolVramState save_vram_state();
+  void restore_vram_state(const TexturePoolVramState& state);
 
   std::mutex& mutex() { return m_mutex; }
   PcTextureId allocate_pc_port_texture(GameVersion version);

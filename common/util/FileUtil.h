@@ -10,7 +10,12 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#ifdef __vita__
+// ghc::filesystem doesn't know the Vita; VitaSDK's libstdc++ has std::filesystem over newlib
+#include <filesystem>
+#else
 #include "third-party/filesystem.hpp"
+#endif
 
 #ifdef _WIN32
 #undef FALSE
@@ -24,7 +29,11 @@
 #include "common/common_types.h"
 #include "common/versions/versions.h"
 
+#ifdef __vita__
+namespace fs = std::filesystem;
+#else
 namespace fs = ghc::filesystem;
+#endif
 
 namespace file_util {
 fs::path get_user_home_dir();
@@ -46,7 +55,7 @@ std::optional<std::string> try_get_project_path_from_path(const std::string& pat
 bool setup_project_path(std::optional<fs::path> project_path_override, bool skip_logs = false);
 void override_user_config_dir(fs::path user_config_dir_override,
                               bool use_overridden_config_dir_for_saves);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
 void override_user_memcard_dir(fs::path memcard_dir);
 #endif
 std::string get_file_path(const std::vector<std::string>& path);

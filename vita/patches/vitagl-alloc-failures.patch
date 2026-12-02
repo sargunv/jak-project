@@ -1,0 +1,105 @@
+OpenGOAL: vitaGL copied into allocations that failed (glBufferData, glBufferSubData without
+LOG_ERRORS, a compressed texture's mip chain grown by hand), which faults on a null pointer. It
+skips those copies now, and tells the runtime about each failed allocation
+(og_vitagl_alloc_failed, game/vita/vita_display.cpp).
+
+--- a/source/buffers.c
++++ b/source/buffers.c
+@@ -443,7 +443,8 @@
+ 	gpu_buf->size = size;
+ 	gpu_buf->last_frame = OBJ_NOT_USED;
+ 
+-	if (data)
++	// OpenGOAL: not into a failed allocation (without SKIP_ERROR_HANDLING the check above returns)
++	if (data && gpu_buf->ptr)
+ 		vgl_fast_memcpy(gpu_buf->ptr, data, size);
+ }
+ 
+@@ -493,12 +494,11 @@
+ 		uint8_t *ptr = gpu_buf->alloc_func(gpu_buf->size);
+ #endif
+ 
+-#ifdef LOG_ERRORS
++		// OpenGOAL: without LOG_ERRORS too, not into a failed allocation
+ 		if (!ptr) {
+ 			vgl_log("%s:%d glBufferSubData failed to alloc a buffer of %ld bytes. Buffer content won't be updated.\n", __FILE__, __LINE__, gpu_buf->size);
+ 			return;
+ 		}
+-#endif
+ 
+ 		// Copying up previous data combined to modified data
+ 		if (offset > 0)
+--- a/source/utils/gpu_utils.c
++++ b/source/utils/gpu_utils.c
+@@ -44,6 +44,13 @@
+ 		return res; \
+ 	}
+ 
++// OpenGOAL: told about allocations that fail (game/vita/vita_display.cpp): stage 0 when the first
++// attempt fails (vitaGL then waits for the GPU and collects garbage), 1 when vitaGL gives up
++void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) __attribute__((weak));
++#define OG_ALLOC_FAILED(size, for_gpu, stage) \
++	if (og_vitagl_alloc_failed) \
++		og_vitagl_alloc_failed(size, for_gpu, stage);
++
+ // VRAM usage setting
+ uint8_t use_vram_for_usse = GL_FALSE;
+ 
+@@ -219,6 +226,7 @@
+ #endif
+ 
+ 	// Attempt to force garbage collector in order to try to free some mem in an unsafe way
++	OG_ALLOC_FAILED(size, 0, 0)
+ #ifdef LOG_ERRORS
+ 	vgl_log("%s:%d gpu_alloc_mapped_aligned_for_cpu failed with a requested size of %u bytes, attempting to forcefully free required memory.\n", __FILE__, __LINE__, size);
+ #endif
+@@ -232,6 +240,9 @@
+ 		vgl_log("%s:%d gpu_alloc_mapped_aligned_unsafe_for_cpu successfully allocated the requested memory after forcing %d garbage collection cycles.\n", __FILE__, __LINE__, unsafe_allocator_counter);
+ 	}
+ #endif
++	if (!res) {
++		OG_ALLOC_FAILED(size, 0, 1)
++	}
+ 
+ 	return res;
+ }
+@@ -249,6 +260,7 @@
+ #endif
+ 
+ 	// Attempt to force garbage collector in order to try to free some mem in an unsafe way
++	OG_ALLOC_FAILED(size, 1, 0)
+ #ifdef LOG_ERRORS
+ 	vgl_log("%s:%d gpu_alloc_mapped_aligned_for_gpu failed with a requested size of %u bytes, attempting to forcefully free required memory.\n", __FILE__, __LINE__, size);
+ #endif
+@@ -262,6 +274,9 @@
+ 		vgl_log("%s:%d gpu_alloc_mapped_aligned_unsafe_for_gpu successfully allocated the requested memory after forcing %d garbage collection cycles.\n", __FILE__, __LINE__, unsafe_allocator_counter);
+ 	}
+ #endif
++	if (!res) {
++		OG_ALLOC_FAILED(size, 1, 1)
++	}
+ 
+ 	return res;
+ }
+@@ -738,7 +753,9 @@
+ 				// Reallocation in the same mspace failed, try manually.
+ 				texture_data = gpu_alloc_mapped_for_gpu(tex_size);
+ 				const int old_data_size = gpu_get_compressed_mipchain_size(mip_count, aligned_max_width, aligned_max_height, format);
+-				vgl_memcpy(texture_data, tex->data, old_data_size);
++				// OpenGOAL: not into a failed allocation
++				if (texture_data)
++					vgl_memcpy(texture_data, tex->data, old_data_size);
+ 				gpu_free_texture_data(tex);
+ 			}
+ 
+@@ -890,7 +907,9 @@
+ 		if (count <= 0 && !texture_data) {
+ 			// Reallocation in the same mspace failed, try manually.
+ 			texture_data = gpu_alloc_mapped_for_gpu(size);
+-			vgl_memcpy(texture_data, tex->data, VGL_ALIGN(orig_w, 8) * orig_h * bpp);
++			// OpenGOAL: not into a failed allocation
++			if (texture_data)
++				vgl_memcpy(texture_data, tex->data, VGL_ALIGN(orig_w, 8) * orig_h * bpp);
+ 			gpu_free_texture_data(tex);
+ 		}
+ 

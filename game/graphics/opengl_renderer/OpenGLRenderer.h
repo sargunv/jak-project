@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "common/dma/dma_chain_read.h"
+#include "common/log/log.h"
 
 #include "game/graphics/opengl_renderer/BucketRenderer.h"
 #include "game/graphics/opengl_renderer/CollideMeshRenderer.h"
@@ -16,6 +17,9 @@
 #include "game/graphics/opengl_renderer/opengl_utils.h"
 #include "game/tools/filter_menu/filter_menu.h"
 #include "game/tools/subtitle_editor/subtitle_editor.h"
+
+class FrameCaptureRecorder;
+extern std::string g_current_renderer;
 
 struct RenderOptions {
   bool draw_render_debug_window = false;
@@ -54,6 +58,14 @@ struct RenderOptions {
   // when enabled, does a `glFinish()` after each major rendering pass. This blocks until the GPU
   // is done working, making it easier to profile GPU utilization.
   bool gpu_sync = false;
+
+  // EE memory and the symbol table's offset in it. The game passes its own, a frame replay passes
+  // the capture's memory.
+  void* ee_main_memory = nullptr;
+  u32 offset_of_s7 = 0;
+
+  // when set, collects the EE memory this frame reads, for a frame capture (FrameCapture.h)
+  FrameCaptureRecorder* capture = nullptr;
 };
 
 /*!
@@ -73,6 +85,13 @@ class OpenGLRenderer {
   // rendering interface: takes the dma chain from the game, and some size/debug settings from
   // the graphics system.
   void render(DmaFollower dma, const RenderOptions& settings);
+
+  // Leaves on only the bucket renderers in these categories (BUCKET_CATEGORY_NAMES) or with these
+  // names, to compare one kind of renderer at a time (render-replay --only, the Vita's replay app).
+  // Texture uploads stay on. Returns how many renderers are on.
+  int enable_only(const std::vector<std::string>& names);
+  // The background renderers' single-draw mode (the Vita's default), see SharedRenderState
+  void set_no_multidraw(bool on) { m_render_state.no_multidraw = on; }
 
  private:
   void setup_frame(const RenderOptions& settings);
@@ -101,7 +120,13 @@ class OpenGLRenderer {
                          bool quick_screenshot);
   template <typename T, typename U, class... Args>
   T* init_bucket_renderer(const std::string& name, BucketCategory cat, U id, Args&&... args) {
+    g_current_renderer = name;  // names what the constructor does, in logs
     auto renderer = std::make_unique<T>(name, (int)id, std::forward<Args>(args)...);
+#ifdef __vita__
+    if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+      lg::error("[vita] OpenGL error 0x{:x} setting up {}", (unsigned)error, name);
+    }
+#endif
     T* ret = renderer.get();
     m_bucket_renderers.at((int)id) = std::move(renderer);
     m_bucket_categories.at((int)id) = cat;

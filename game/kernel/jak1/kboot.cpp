@@ -16,7 +16,11 @@
 #include "common/log/log.h"
 #include "common/util/Timer.h"
 
+#ifdef __vita__
+#include "game/vita/vita_commands.h"
+#endif
 #include "game/common/game_common_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/klisten.h"
 #include "game/kernel/common/kprint.h"
 #include "game/kernel/common/kscheme.h"
@@ -115,6 +119,10 @@ void KernelCheckAndDispatch() {
       ProcessListenerMessage(new_message);
     }
 
+    goal2c_runtime::before_kernel_dispatch();  // GOAL2C_JUMP (off by default)
+#ifdef __vita__
+    vita_commands::poll();  // the command channel (game/vita/vita_commands.cpp)
+#endif
     // remember the old listener function
     auto old_listener = ListenerFunction->value;
     // dispatch the kernel

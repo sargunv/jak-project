@@ -13,6 +13,7 @@
 #include "game/common/game_common_types.h"
 #include "game/common/loader_rpc_types.h"
 #include "game/common/player_rpc_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/gfx.h"
 #include "game/overlord/common/iso.h"
 #include "game/overlord/common/sbank.h"
@@ -399,6 +400,12 @@ void* RPC_Loader(unsigned int /*fno*/, void* data, int size) {
             ;
           if (gMusic) {
             gMusicFadeDir = -1;
+            // goal2c deterministic mode: no fade out. VBlank_Handler fades the music, once each
+            // frame the graphics show, but there the EE waits in RpcBusy for this command, so no
+            // frame comes and the fade never ends (the game stopped at "Load music <name>").
+            if (goal2c_runtime::det_sound_on()) {
+              gMusicFade = 0;
+            }
             while (gMusicFade) {
               DelayThread(1000);
             }
@@ -417,6 +424,12 @@ void* RPC_Loader(unsigned int /*fno*/, void* data, int size) {
             ;
           if (gMusic) {
             gMusicFadeDir = -1;
+            // goal2c deterministic mode: no fade out. VBlank_Handler fades the music, once each
+            // frame the graphics show, but there the EE waits in RpcBusy for this command, so no
+            // frame comes and the fade never ends (the game stopped at "Load music <name>").
+            if (goal2c_runtime::det_sound_on()) {
+              gMusicFade = 0;
+            }
             while (gMusicFade) {
               DelayThread(1000);
             }
@@ -477,6 +490,12 @@ s32 VBlank_Handler(void*) {
   //  }
   //  dmaid = 0;
   //}
+
+  // goal2c deterministic mode: the EE computes this info (game/goal2c/det_sound_jak1.cpp), since
+  // here it depends on real time
+  if (goal2c_runtime::det_sound_on()) {
+    return 1;
+  }
 
   info.frame = gFrameNum;
   info.strpos = GetVAGStreamPos();

@@ -132,6 +132,15 @@ class Tie3 : public BucketRenderer {
     std::vector<GLsizei> multidraw_count_buffer;
     std::vector<void*> multidraw_index_offset_buffer;
     u64 draw_mode = 0;  // strip or not, GL enum
+#ifdef __vita__
+    // the tree's pieces (LevelData::TieOpenGL): a vertex array per piece, and each static and wind
+    // draw's piece
+    std::vector<GLuint> chunk_vaos;
+    std::vector<GLuint> chunk_buffers;
+    const std::vector<u16>* draw_chunk = nullptr;
+    const std::vector<u16>* wind_chunk = nullptr;
+    const std::vector<u32>* tints = nullptr;  // etie's (LevelData::TieOpenGL)
+#endif
   };
 
   void envmap_second_pass_draw(const Tree& tree,

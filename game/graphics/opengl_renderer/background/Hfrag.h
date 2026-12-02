@@ -30,6 +30,12 @@ class Hfrag : public BucketRenderer {
     GLuint index_buffer;
     GLuint time_of_day_texture;
     GLuint vao;
+#ifdef __vita__
+    // a vertex array per piece (LevelData::HfragPiece)
+    std::vector<GLuint> piece_vaos;
+    const std::vector<LevelData::HfragPiece>* pieces = nullptr;
+    const std::vector<u16>* corner_piece = nullptr;
+#endif
     tfrag3::Hfragment* hfrag = nullptr;
     u64 num_colors = 0;
     u64 last_used_frame = 0;

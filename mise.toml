@@ -19,6 +19,9 @@ lockfile_mode = "merge"
 "core:java" = "zulu-25.38.201.0"
 "core:python" = "3.14.10"
 "github:jdx/fnox" = "1.50.0"
+# The Vulkan loader and headers, for the screenshot layer that vita:run loads into Vita3K
+"conda:libvulkan-headers" = "1.4.357.0"
+"conda:libvulkan-loader" = "1.4.357.0"
 # The version upstream's CI checks C++ formatting with (.github/workflows/linting.yaml)
 "pipx:clang-format" = "18.1.8"
 
@@ -26,6 +29,10 @@ lockfile_mode = "merge"
 ANDROID_HOME = "{{ env.ANDROID_HOME | default(value=env.HOME ~ '/Android/Sdk') }}"
 ANDROID_NDK_VERSION = "30.0.16248370"
 ANDROID_NDK_HOME = "{{ env.ANDROID_HOME }}/ndk/{{ env.ANDROID_NDK_VERSION }}"
+# Where vita:setup installs the pinned VitaSDK and Vita3K (vita/tools/versions.sh)
+OG_VITA_HOME = "{{ env.OG_VITA_HOME | default(value=env.HOME ~ '/.local/share/opengoal-vita') }}"
+VITASDK = "{{ env.OG_VITA_HOME }}/vitasdk"
+VITA3K_HOME = "{{ env.OG_VITA_HOME }}/vita3k"
 
 [tasks.check]
 run = "hk check --all"
@@ -43,8 +50,13 @@ postinstall = ["hk install --mise"]
 [tasks."desktop:build"]
 description = "Build the desktop runtime, compiler, decompiler and extractor"
 run = """
-cmake --preset Release-linux-clang
-cmake --build build/Release/bin --target gk goalc decompiler extractor
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) preset=Release-macos-arm64-clang ;;
+  Darwin-x86_64) preset=Release-macos-x86_64-clang ;;
+  *) preset=Release-linux-clang ;;
+esac
+cmake --preset "$preset"
+cmake --build build/Release/bin --target gk goalc decompiler extractor goalc-test
 """
 
 [tasks."desktop:extract"]
@@ -52,9 +64,38 @@ description = "Extract, decompile and compile a game from its ISO into iso_data/
 usage = '''
 arg "<game>" help="jak1, jak2 or jak3"
 arg "<iso>" help="Path to the game's ISO"
-flag "--instruction-set <set>" default="x86" help="x86 or arm64 object code"
+flag "--instruction-set <set>" default="" help="x86 or arm64 object code (default: this machine's CPU)"
 '''
-run = 'build/Release/bin/decompiler/extractor -g "${usage_game}" -e -d -c --instruction-set "${usage_instruction_set}" --proj-path "$PWD" "${usage_iso}"'
+run = 'build/Release/bin/decompiler/extractor -g "${usage_game}" -e -d -c ${usage_instruction_set:+--instruction-set "$usage_instruction_set"} --proj-path "$PWD" "${usage_iso}"'
+
+[tasks."desktop:test"]
+description = "Run the compiler's tests (goalc-test), as upstream's CI does"
+run = 'build/Release/bin/goalc-test --gtest_brief=1 --gtest_filter="-*MANUAL_TEST*"'
+
+[tasks."desktop:smoke"]
+description = "Boot Jak 1 without a display and start play at continue points over the REPL"
+usage = 'arg "[place]..." default="training-start" help="Continue points, from level-info.gc"'
+run = 'python3 vita/scripts/desktop-smoke.py ${usage_place}'
+
+[tasks."desktop:goal2c"]
+description = "Translate Jak 1 files with goal2c (LLVM IR) and compare them with goalc's code in the game"
+usage = '''
+arg "[objs]..." default="engine/math" help="Folders or objects from goal_src/jak1/build/all_objs.json"
+flag "--jump <place>" default="beach-start" help="Continue point to compare at"
+flag "--seconds <seconds>" default="60" help="Game time to compare after the jump"
+flag "--c" help="Build goal2c's C instead of its LLVM IR"
+'''
+run = 'python3 vita/scripts/goal2c-mixed.py --objs ${usage_objs} --jump "${usage_jump}" --seconds "${usage_seconds}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
+
+[tasks."desktop:goal2c-suite"]
+description = "Translate all of a game with goal2c and compare it with goalc's code: a jump to every level and recorded play"
+usage = '''
+flag "--c" help="Build goal2c's C instead of its LLVM IR"
+flag "--seconds <seconds>" default="60" help="Game time to compare after each jump"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
+flag "--narrow <level>" default="0" help="GOAL registers in 32 bits where exact: 0 off, 1 on (LLVMNarrow.h)"
+'''
+run = 'python3 vita/scripts/goal2c-mixed.py --game "${usage_game}" --suite --objs kernel engine levels pc --seconds "${usage_seconds}" --narrow "${usage_narrow}" $([[ ${usage_c:-false} == true ]] && echo --backend c)'
 
 # ---- android -----------------------------------------------------------------
 
@@ -111,6 +152,188 @@ adb shell am start -n dev.sargunv.pocketgoal/.GameActivity --es game "${usage_ga
 [tasks."android:logcat"]
 description = "Follow the app's logs"
 run = "adb logcat -s OpenGOAL:V SDL:V DEBUG:V AndroidRuntime:E libc:F"
+
+# ---- vita ----------------------------------------------------------------------
+# The PS Vita port (docs/vita/README.md). The SDK and emulator live in $OG_VITA_HOME.
+
+[tasks."vita:setup"]
+description = "Install the pinned VitaSDK, its libraries and Vita3K"
+run = """
+vita/tools/setup-sdk.sh
+VULKAN_HEADERS_DIR="$(mise where conda:libvulkan-headers)" \
+VULKAN_LOADER_DIR="$(mise where conda:libvulkan-loader)" \
+  vita/tools/setup-vita3k.sh
+"""
+
+[tasks."vita:build"]
+description = "Build the Vita test apps (hello, spike) into out/build/vita/*.vpk"
+run = """
+cmake -S vita -B out/build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/vita -j6
+"""
+
+[tasks."vita:bench"]
+description = "Phase 0 bench: goal2c's C against its LLVM IR, checked on the desktop, then built into a VPK and run in Vita3K"
+# The clang that builds goal2c's LLVM IR for ARMv7 (only this task puts it on PATH)
+tools = { "conda:clang" = "23.1.6" }
+run = """
+python3 vita/scripts/llvm-spike.py
+cmake -S vita -B out/build/vita -G Ninja -DCMAKE_BUILD_TYPE=Release -DOG_VITA_CLANG="$(command -v clang)"
+cmake --build out/build/vita -j6
+vita/tools/vita3k-run.sh out/build/vita/bench.vpk --timeout 600 --log ux0:data/opengoal/bench.log
+grep -E "check:|RESULT" out/vita/run/OGVT00004/bench.log
+grep -q "RESULT: OK" out/vita/run/OGVT00004/bench.log
+"""
+
+[tasks."vita:shaders"]
+description = "Translate the renderer's shaders as the Vita build does (vitaGL's GLSL to Cg), and compile the Cg with NVIDIA's cgc when given --cgc"
+run = "python3 vita/scripts/check-vita-shaders.py"
+
+[tasks."vita:replay"]
+description = "Capture a Jak 1 frame on the desktop (or take any game's capture with --capture), draw it with the Vita's renderer in Vita3K, and compare the screenshots"
+run = "uv run --no-project --with pillow==12.1.0 python vita/scripts/replay.py"
+
+[tasks."vita:run"]
+description = "Run a Vita test app or a VPK in Vita3K, unattended, and collect its log and screenshots"
+usage = '''
+arg "[app]" default="hello" help="hello, spike, spike_ext, or the path to a .vpk"
+flag "--timeout <seconds>" default="60" help="Stop Vita3K after this long"
+flag "--screenshot-at <seconds>" default="4" help="Screenshot the window this long after Vita3K starts (0: none)"
+flag "--log <path>" help="A file on the emulated memory card to copy back, like ux0:data/opengoal/hello.log (default: the test app's)"
+'''
+run = """
+app="${usage_app}"
+if [[ $app == *.vpk ]]; then vpk=$app; log="${usage_log:-}"; else vpk="out/build/vita/$app.vpk"; log="${usage_log:-ux0:data/opengoal/$app.log}"; fi
+args=(--timeout "${usage_timeout}")
+[[ -n $log ]] && args+=(--log "$log")
+[[ ${usage_screenshot_at} != 0 ]] && args+=(--screenshot-at "${usage_screenshot_at}")
+vita/tools/vita3k-run.sh "$vpk" "${args[@]}"
+"""
+
+[tasks."vita:hw"]
+description = "Drive a real Vita over Wi-Fi through vitacompanion: upload, install, launch, fetch logs (needs VITA_IP)"
+run = 'vita/tools/vita-hw.py "$@"'
+
+[tasks."vita:goal2c"]
+description = "Translate all of Jak 1's GOAL code to LLVM IR (or C) for the Vita runtime (out/goal2c/vita/jak1)"
+usage = 'flag "--c" help="goal2c C instead of its LLVM IR"'
+run = 'python3 vita/scripts/vita-goal2c.py $([[ ${usage_c:-false} == true ]] && echo --backend c)'
+
+[tasks."vita:runtime"]
+description = "Build the Vita game runtime with the game's code from goal2c's LLVM IR: out/build/Release-vita[-jak2|-jak3]/game/opengoal.vpk"
+usage = """
+flag "--no-goal2c" help="Keep the code from the last vita:goal2c"
+flag "--c" help="Build the game's code from goal2c's C instead of its LLVM IR"
+flag "--game <game>" default="jak1" help="jak1 (Release-vita, OGVT00010), jak2 (Release-vita-jak2, OGVT00020) or jak3 (Release-vita-jak3, OGVT00030)"
+flag "--narrow <level>" default="1" help="32-bit GOAL registers: 0 off, 1 where exact, 2 also structure types (inexact: replays differ), see goalc/c_backend/LLVMNarrow.h"
+flag "--typed <on>" default="1" help="The typed calling convention: 1 on, 0 off (goalc/c_backend/LLVMBackend.h)"
+"""
+# The clang that builds goal2c's LLVM IR for ARMv7, as vita:bench
+tools = { "conda:clang" = "23.1.6" }
+run = """
+export GOAL2C_NARROW="${usage_narrow}" GOAL2C_TYPED_CALLS="${usage_typed}"
+preset=Release-vita; [[ ${usage_game} == jak1 ]] || preset=Release-vita-${usage_game}
+[[ ${usage_no_goal2c:-false} == true ]] || python3 vita/scripts/vita-goal2c.py --game "${usage_game}" $([[ ${usage_c:-false} == true ]] && echo --backend c)
+cmake --preset "$preset" -DOG_VITA_CLANG="$(command -v clang)"
+cmake --build "out/build/$preset" --target opengoal.vpk-vpk -j6
+ls -l "out/build/$preset/game/opengoal.vpk"
+"""
+
+[tasks."vita:data"]
+description = "Build the Vita data bundle for a game and copy it onto the memory card of the runtime's Vita3K runs"
+usage = '''
+flag "--dest <dir>" help="A folder for the bundle instead (to copy to ux0:data/opengoal on a Vita)"
+flag "--args <args>" help="The runtime's command line (args.txt); default: boot without a display"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-data.py --game "${usage_game}" ${usage_dest:+--dest "$usage_dest"} ${usage_args:+--args "$usage_args"}'
+
+[tasks."vita:boot"]
+description = "Boot Jak 1, 2 or 3 on the Vita runtime in Vita3K (with the display unless args.txt says otherwise) and check that it reaches a level"
+usage = '''
+flag "--timeout <seconds>" default="300" help="How long to let it run"
+flag "--place <point>" help="Also start play at this continue point through the command channel"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
+flag "--audio" help="Dump the sound mixer's output and fail if it's silent at the place"
+flag "--walk" help="With --place: hold the Vita's left stick up and fail unless the player moved"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-boot.py --game "${usage_game}" --timeout "${usage_timeout}" ${usage_place:+--place "$usage_place"} $([[ ${usage_audio:-false} == true ]] && echo --audio) $([[ ${usage_walk:-false} == true ]] && echo --walk)'
+
+[tasks."vita:frame"]
+description = "Draw a frame of Jak 1 (2 or 3) at a continue point in the Vita runtime with the display, and compare it with the desktop's"
+usage = '''
+flag "--place <point>" default="training-start" help="Continue point to jump to"
+flag "--frame <frame>" default="1400" help="Game frame to draw and compare"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-frame.py --game "${usage_game}" --place "${usage_place}" --frame "${usage_frame}"'
+
+[tasks."vita:mechanics"]
+description = "Ride the flut flut and start the boss fights (Klaww, the dark eco plant, Gol and Maia's robot) on the Vita runtime in Vita3K"
+usage = '''
+arg "[check]" var=#true help="flutflut, klaww, dark-eco-plant, gol-and-maia (default: all)"
+flag "--display" help="With the display"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-mechanics.py $([[ ${usage_display:-false} == true ]] && echo --display) ${usage_check:-}'
+
+[tasks."vita:walk"]
+description = "Draw a frame of every Jak 1 (2 or 3) level in the Vita runtime with the display and put it next to the desktop's (out/vita/walk[-jak2|-jak3]/sheet.png)"
+usage = '''
+flag "--places <points>" default="" help="Comma-separated continue points (default: one per level)"
+flag "--frame <frame>" default="1600" help="Game frame to draw and compare"
+flag "--game <game>" default="jak1" help="jak1, jak2 or jak3"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'uv run --no-project --with pillow==12.1.0 python vita/scripts/vita-walk.py --game "${usage_game}" --frame "${usage_frame}" ${usage_places:+--places "$usage_places"}'
+
+[tasks."vita:platform"]
+description = "Check the Vita runtime's audio (against the desktop's), input and saves in Vita3K"
+usage = 'arg "<check>" default="all" help="audio, input, save or all"'
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-platform.py "${usage_check}"'
+
+[tasks."vita:play"]
+description = "Play Jak 1 in Vita3K from boot through the intro and Geyser Rock (its cells given) into Sandover (Jak 2: New Game, the intro, the prison; Jak 3: New Game, the intro, the arena) with the display and sound, pad input through the command channel, then load the save"
+usage = '''
+flag "--start <point>" help="Start this continue point instead of a new game and the intro (Jak 1)"
+flag "--no-restore" help="Don't boot again to load the save"
+flag "--full-intro" help="Watch the whole intro instead of skipping its scenes after 20 s (Jak 1)"
+flag "--game <game>" default="jak1" help="jak1 (vita-play.py), jak2 (vita-play-jak2.py) or jak3 (vita-play-jak3.py)"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = '''
+if [[ ${usage_game} == jak2 || ${usage_game} == jak3 ]]; then
+  python3 vita/scripts/vita-play-${usage_game}.py $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore)
+else
+  python3 vita/scripts/vita-play.py ${usage_start:+--start "$usage_start"} $([[ ${usage_no_restore:-false} == true ]] && echo --no-restore) $([[ ${usage_full_intro:-false} == true ]] && echo --full-intro)
+fi
+'''
+
+[tasks."vita:suite"]
+description = "Start play at every continue point of Jak 1 (or Jak 2's and 3's suite places) on the Vita runtime in Vita3K and check each level loads"
+usage = '''
+flag "--settle <seconds>" default="10" help="How long each place runs once its level is active"
+flag "--game <game>" default="jak1" help="jak1 (every continue point), jak2 or jak3 (the desktop suite's places)"
+flag "--display" help="With the display (default: without)"
+flag "--tasks" help="Jak 3: the story's tasks with their progress (play-task), not continue points"
+arg "[place]" var=#true help="Continue points, or with --tasks task names (default: all)"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-suite.py --game "${usage_game}" --settle "${usage_settle}" $([[ ${usage_display:-false} == true ]] && echo --display) $([[ ${usage_tasks:-false} == true ]] && echo --tasks) ${usage_place:-}'
+
+[tasks."vita:replay-check"]
+description = "Play a desktop pad script on the Vita runtime in Vita3K and compare every frame's game state and DMA chain with the desktop's"
+usage = '''
+flag "--place <point>" default="training-start" help="Continue point to jump to"
+flag "--replay <script>" help="Pad script (default: vita/scripts/goal2c-route.txt)"
+flag "--seconds <seconds>" default="60" help="Game time compared after the jump"
+'''
+env = { OG_VITA3K_STATE = "{{ env.OG_VITA3K_STATE | default(value=env.VITA3K_HOME ~ '/home-runtime') }}" }
+run = 'python3 vita/scripts/vita-replay.py --place "${usage_place}" --seconds "${usage_seconds}" ${usage_replay:+--replay "$usage_replay"}'
 
 [tasks."secrets:push"]
 description = "Set the repository's Actions secrets (signing keys) from fnox.toml"

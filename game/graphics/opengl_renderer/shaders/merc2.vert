@@ -6,7 +6,7 @@ layout (location = 1) in vec3 normal_in;
 layout (location = 2) in vec3 weights_in;
 layout (location = 3) in vec2 st_in;
 layout (location = 4) in vec4 rgba;
-layout (location = 5) in uvec3 mats;
+layout (location = 5) in uvec3 mats;  // u8: the Vita reads it normalized
 
 // light control
 uniform vec4 light_dir0_fade;
@@ -29,6 +29,15 @@ out vec2 vtx_st;
 
 out float fog;
 
+#ifdef VITA
+// vitaGL's uniform blocks can't hold structs, so on the Vita the block is MercMatrixData's std140
+// layout as vec4s: 8 per bone, X in 0-3 and R in 4-6. Sony's Cg wants the block named.
+layout (std140) uniform ub_bones {
+  vec4 data[128 * 8];
+} bones;
+#define BONE_X(i) mat4(bones.data[(i) * 8], bones.data[(i) * 8 + 1], bones.data[(i) * 8 + 2], bones.data[(i) * 8 + 3])
+#define BONE_R(i) mat3(bones.data[(i) * 8 + 4].xyz, bones.data[(i) * 8 + 5].xyz, bones.data[(i) * 8 + 6].xyz)
+#else
 struct MercMatrixData {
   mat4 X;
   mat3 R;
@@ -38,6 +47,9 @@ struct MercMatrixData {
 layout (std140) uniform ub_bones {
   MercMatrixData bones[128];
 };
+#define BONE_X(i) bones[i].X
+#define BONE_R(i) bones[i].R
+#endif
 
 
 /*
@@ -57,17 +69,17 @@ maddz.xyzw vf26, vf28, vf25
 */
 void main() {
   vec4 p = vec4(position_in, 1);
-  vec4 vtx_pos = -bones[mats[0]].X * p * weights_in[0];
-  vec3 rotated_nrm = bones[mats[0]].R * normal_in * weights_in[0];
+  vec4 vtx_pos = -BONE_X(mats[0]) * p * weights_in[0];
+  vec3 rotated_nrm = BONE_R(mats[0]) * normal_in * weights_in[0];
 
   // game may send garbage bones if the weight is 0, don't let NaNs sneak in.
   if (weights_in[1] > 0.) {
-    vtx_pos += -bones[mats[1]].X * p * weights_in[1];
-    rotated_nrm += bones[mats[1]].R * normal_in * weights_in[1];
+    vtx_pos += -BONE_X(mats[1]) * p * weights_in[1];
+    rotated_nrm += BONE_R(mats[1]) * normal_in * weights_in[1];
   }
   if (weights_in[2] > 0.) {
-    vtx_pos += -bones[mats[2]].X * p * weights_in[2];
-    rotated_nrm += bones[mats[2]].R * normal_in * weights_in[2];
+    vtx_pos += -BONE_X(mats[2]) * p * weights_in[2];
+    rotated_nrm += BONE_R(mats[2]) * normal_in * weights_in[2];
   }
 
   vec4 transformed = perspective_matrix * vtx_pos;

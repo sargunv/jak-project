@@ -3,8 +3,8 @@
 layout (location = 0) in vec4 xyz_sx;
 layout (location = 1) in vec4 quat_sy;
 layout (location = 2) in vec4 rgba;
-layout (location = 3) in uvec2 flags_matrix;
-layout (location = 4) in uvec4 tex_info_in;
+layout (location = 3) in uvec2 flags_matrix;  // u16: the Vita reads it normalized
+layout (location = 4) in uvec4 tex_info_in;  // u16: the Vita reads it normalized
 
 uniform vec4 hvdf_offset;
 uniform mat4 camera;

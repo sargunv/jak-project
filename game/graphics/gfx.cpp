@@ -5,8 +5,10 @@
 
 #include "gfx.h"
 
+#include <chrono>
 #include <cstdio>
 #include <functional>
+#include <thread>
 #include <utility>
 
 #include "display.h"
@@ -21,7 +23,13 @@
 #include "game/kernel/common/kmachine.h"
 #include "game/kernel/common/kscheme.h"
 #include "game/runtime.h"
+#ifndef OG_VITA_NO_RENDERER
 #include "pipelines/opengl.h"
+
+#ifdef __vita__
+#include "game/vita/vita_perf.h"
+#endif
+#endif
 
 namespace Gfx {
 
@@ -36,7 +44,12 @@ const GfxRendererModule* GetRenderer(GfxPipeline pipeline) {
       lg::error("Requested invalid renderer", fmt::underlying(pipeline));
       return NULL;
     case GfxPipeline::OpenGL:
+#ifdef OG_VITA_NO_RENDERER
+      lg::error("This build has no renderer yet");
+      return NULL;
+#else
       return &gRendererOpenGL;
+#endif
     default:
       lg::error("Requested unknown renderer {}", fmt::underlying(pipeline));
       return NULL;
@@ -116,17 +129,64 @@ void clear_vsync_callback() {
   vsync_callback = nullptr;
 }
 
+namespace {
+int g_headless_fps = 0;
+}
+
+void set_headless_fps(int fps) {
+  g_headless_fps = fps;
+}
+
 u32 vsync() {
+#ifdef __vita__
+  // the game thread's frame ends here: its time up to now, then its wait (vita_perf.h)
+  vita_perf::wait_begin();
+  vita_perf::game_frame();
+  struct WaitEnd {
+    ~WaitEnd() { vita_perf::wait_end(); }
+  } wait_end;
+#endif
   if (GetCurrentRenderer()) {
     // Inform the IOP kernel that we're vsyncing so it can run the vblank handler
     if (vsync_callback != nullptr)
       vsync_callback();
     return GetCurrentRenderer()->vsync();
   }
+  if (g_headless_fps > 0) {
+    // --headless-fps: without a display nothing else paces the game, so wait for the next frame
+    // as a display's vsync would, and run the IOP's vblank handler
+    using clock = std::chrono::steady_clock;
+    static clock::time_point next = clock::now();
+    const auto frame = std::chrono::nanoseconds(1000000000 / g_headless_fps);
+    auto now = clock::now();
+    if (now < next) {
+      std::this_thread::sleep_until(next);
+      next += frame;
+    } else {
+      next = now + frame;  // late: start counting again from now
+    }
+    if (vsync_callback != nullptr)
+      vsync_callback();
+  }
+#ifdef __vita__
+  else if (vsync_callback != nullptr) {
+    // Unpaced, the IOP still gets its vblank each frame. Jak 3's overlord feeds its VAG streams
+    // from the vblank thread (CheckVagStreamsProgress): without it a music stream's first page is
+    // never taken, and the ISO queue picks that stream (priority 5, read rate not known yet)
+    // over every DGO and sound bank load, forever.
+    vsync_callback();
+  }
+#endif
   return 0;
 }
 
 u32 sync_path() {
+#ifdef __vita__
+  vita_perf::wait_begin();
+  struct WaitEnd {
+    ~WaitEnd() { vita_perf::wait_end(); }
+  } wait_end;
+#endif
   if (GetCurrentRenderer()) {
     return GetCurrentRenderer()->sync_path();
   }

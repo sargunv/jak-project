@@ -3,6 +3,7 @@
 #include "common/log/log.h"
 #include "common/symbols.h"
 
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/fileio.h"
 #include "game/kernel/common/klink.h"
 #include "game/kernel/common/kmachine.h"
@@ -11,6 +12,9 @@
 #include "game/kernel/common/memory_layout.h"
 #include "game/kernel/jak1/kscheme.h"
 #include "game/mips2c/mips2c_table.h"
+#ifdef __vita__
+#include "game/vita/vita_kernel.h"
+#endif
 
 #include "fmt/format.h"
 
@@ -551,6 +555,11 @@ void link_control::jak1_finish(bool jump_from_c_to_goal) {
     // flush the executable view after relocation
     flush_icache_for_linked_object(ofh);
 
+#ifdef __vita__
+    // native code: put each function's C in its function object, top level included
+    vita_kernel::link_object(m_object_name, ofh, m_entry.offset);
+#endif
+
     // setup mips2c functions
     const auto& it = Mips2C::gMips2CLinkCallbacks[GameVersion::Jak1].find(m_object_name);
     if (it != Mips2C::gMips2CLinkCallbacks[GameVersion::Jak1].end()) {
@@ -568,6 +577,9 @@ void link_control::jak1_finish(bool jump_from_c_to_goal) {
         call_goal(m_entry.cast<Function>(), 0, 0, 0, s7.offset, g_ee_main_mem);
       }
     }
+
+    // goal2c mixed mode (off unless GOAL2C_LIB is set): replace goalc code with C
+    goal2c_runtime::after_link_jak1(m_object_name, ofh);
 
     // inform compiler that we loaded.
     if (m_flags & LINK_FLAG_OUTPUT_LOAD) {

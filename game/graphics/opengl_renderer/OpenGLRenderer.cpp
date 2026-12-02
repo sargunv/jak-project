@@ -1,5 +1,7 @@
 #include "OpenGLRenderer.h"
 
+#include <set>
+
 #include "common/goal_constants.h"
 #include "common/log/log.h"
 #include "common/util/FileUtil.h"
@@ -26,6 +28,9 @@
 #include "game/graphics/opengl_renderer/ocean/OceanNear.h"
 #include "game/graphics/opengl_renderer/sprite/Sprite3.h"
 #include "game/graphics/pipelines/opengl.h"
+#ifdef __vita__
+#include "game/vita/vita_display.h"
+#endif
 
 #include "third-party/imgui/imgui.h"
 #include "third-party/imgui/imgui_stdlib.h"
@@ -40,9 +45,8 @@
 #endif
 #include "common/util/string_util.h"
 
-namespace {
+// what the renderer is doing, for logs (OpenGLRenderer.h)
 std::string g_current_renderer;
-}
 
 /*!
  * OpenGL Error callback. If we do something invalid, this will be called.
@@ -137,6 +141,12 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
     auto p = scoped_prof("load-common");
     common_level = &m_render_state.loader->load_common(*m_render_state.texture_pool, "GAME");
   }
+#ifdef __vita__
+  vita::log_gl_memory("common level loaded");
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    lg::error("[vita] OpenGL error 0x{:x} before: common level loaded", (unsigned)error);
+  }
+#endif
 
   // initialize all renderers
   switch (m_version) {
@@ -152,8 +162,30 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
       ASSERT(false);
   }
 
+#ifdef __vita__
+  if (m_texture_animator) {
+    // (Jak 1 keeps them: its CPU sky blend reads the sky's)
+    m_render_state.loader->free_common_texture_pixels();
+  }
+  vita::log_gl_memory("texture animator created");
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    lg::error("[vita] OpenGL error 0x{:x} before: texture animator created", (unsigned)error);
+  }
+#endif
   m_merc2 = std::make_shared<Merc2>(m_render_state.shaders, anim_slot_array());
+#ifdef __vita__
+  // 150,000 vertices a bucket instead of 500,000: the desktop's size is 21 MB of main memory and
+  // as much in vitaGL's buffers
+  m_generic2 = std::make_shared<Generic2>(m_render_state.shaders, 150000);
+#else
   m_generic2 = std::make_shared<Generic2>(m_render_state.shaders);
+#endif
+#ifdef __vita__
+  vita::log_gl_memory("merc and generic created");
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    lg::error("[vita] OpenGL error 0x{:x} before: merc and generic created", (unsigned)error);
+  }
+#endif
 
   // initialize all renderers
   auto p = scoped_prof("init-bucket-renderers");
@@ -174,6 +206,13 @@ OpenGLRenderer::OpenGLRenderer(std::shared_ptr<TexturePool> texture_pool,
 }
 
 void OpenGLRenderer::init_bucket_renderers_jak3() {
+#ifdef __vita__
+  // As Jak 2's on the Vita: these batches cost 6 MB each at the desktop's sizes (as much again in
+  // vitaGL's buffers), 45 MB in all; a full batch just draws sooner.
+  constexpr int big_batch = 0x1000, debug_batch = 0x1000, hack_batch = 0x800;
+#else
+  constexpr int big_batch = 0x8000, debug_batch = 0x8000, hack_batch = 0x8000;
+#endif
   using namespace jak3;
   m_bucket_renderers.resize((int)BucketId::MAX_BUCKETS);
   m_bucket_categories.resize((int)BucketId::MAX_BUCKETS, BucketCategory::OTHER);
@@ -193,7 +232,7 @@ void OpenGLRenderer::init_bucket_renderers_jak3() {
                                          BucketId::OCEAN_MID_FAR);
     // 7 (hack for progress menu box)
     init_bucket_renderer<DirectRenderer>("progress-hack", BucketCategory::OTHER,
-                                         BucketId::PROGRESS_HACK, 0x8000);
+                                         BucketId::PROGRESS_HACK, hack_batch);
 
     // 8 (in tfrag category for now, just for stat reporting.)
     init_bucket_renderer<Hfrag>("hfrag", BucketCategory::TFRAG, BucketId::HFRAG);
@@ -415,21 +454,22 @@ void OpenGLRenderer::init_bucket_renderers_jak3() {
                                                BucketId::TEX_HUD_HUD_ALPHA, m_texture_animator,
                                                true);
     init_bucket_renderer<ProgressRenderer>("hud-draw-hud-alpha", BucketCategory::OTHER,
-                                           BucketId::HUD_DRAW_HUD_ALPHA, 0x8000);
+                                           BucketId::HUD_DRAW_HUD_ALPHA, big_batch);
     init_bucket_renderer<TextureUploadHandler>("tex-hud-pris2", BucketCategory::TEX,
                                                BucketId::TEX_HUD_PRIS2, m_texture_animator, true);
     init_bucket_renderer<ProgressRenderer>("hud-draw-pris2", BucketCategory::OTHER,
-                                           BucketId::HUD_DRAW_PRIS2, 0x8000);
+                                           BucketId::HUD_DRAW_PRIS2, big_batch);
     init_bucket_renderer<ProgressRenderer>("progress", BucketCategory::OTHER, BucketId::BUCKET582,
-                                           0x8000);
+                                           big_batch);
 
     // 583
-    init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG, 0x8000);
+    init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG,
+                                         debug_batch);
     // 584
     init_bucket_renderer<DirectRenderer>("debug-no-zbuf2", BucketCategory::OTHER,
-                                         BucketId::DEBUG_NO_ZBUF2, 0x8000);
+                                         BucketId::DEBUG_NO_ZBUF2, debug_batch);
     init_bucket_renderer<DirectRenderer>("debug-menu", BucketCategory::OTHER, BucketId::DEBUG_MENU,
-                                         0x8000);
+                                         hack_batch);
 
     auto eye_renderer = std::make_unique<EyeRenderer>("eyes", 0);
     m_render_state.eye_renderer = eye_renderer.get();
@@ -629,10 +669,19 @@ void OpenGLRenderer::init_bucket_renderers_jak2() {
                                        BucketId::SCREEN_FILTER, 256);
   init_bucket_renderer<TextureUploadHandler>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE,
                                              m_texture_animator, true);
-  init_bucket_renderer<DirectRenderer>("debug2", BucketCategory::OTHER, BucketId::DEBUG2, 0x8000);
+#ifdef __vita__
+  // Debug drawing is rare, and these batches cost 27 MB of vitaGL's buffers at the desktop's
+  // sizes (as much again on the CPU). A full batch just draws sooner.
+  constexpr int debug_batch = 0x1000, debug3_batch = 0x800;
+#else
+  constexpr int debug_batch = 0x8000, debug3_batch = 0x2000;
+#endif
+  init_bucket_renderer<DirectRenderer>("debug2", BucketCategory::OTHER, BucketId::DEBUG2,
+                                       debug_batch);
   init_bucket_renderer<DirectRenderer>("debug-no-zbuf2", BucketCategory::OTHER,
-                                       BucketId::DEBUG_NO_ZBUF2, 0x8000);
-  init_bucket_renderer<DirectRenderer>("debug3", BucketCategory::OTHER, BucketId::DEBUG3, 0x2000);
+                                       BucketId::DEBUG_NO_ZBUF2, debug_batch);
+  init_bucket_renderer<DirectRenderer>("debug3", BucketCategory::OTHER, BucketId::DEBUG3,
+                                       debug3_batch);
 
   auto eye_renderer = std::make_unique<EyeRenderer>("eyes", 0);
   m_render_state.eye_renderer = eye_renderer.get();
@@ -872,11 +921,20 @@ void OpenGLRenderer::init_bucket_renderers_jak1() {
 
   init_bucket_renderer<Sprite3>("sprite", BucketCategory::SPRITE, BucketId::SPRITE);  // 66
 
-  init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG, 0x20000);
+#ifdef __vita__
+  // Debug drawing is rare, and these batches cost 30 MB at the desktop's sizes. A full batch just
+  // draws sooner. Subtitles are a few lines of text.
+  constexpr int debug_batch = 0x800, debug_no_zbuf_batch = 0x400, subtitle_batch = 2000;
+#else
+  constexpr int debug_batch = 0x20000, debug_no_zbuf_batch = 0x8000, subtitle_batch = 6000;
+#endif
+  init_bucket_renderer<DirectRenderer>("debug", BucketCategory::OTHER, BucketId::DEBUG,
+                                       debug_batch);
   init_bucket_renderer<DirectRenderer>("debug-no-zbuf", BucketCategory::OTHER,
-                                       BucketId::DEBUG_NO_ZBUF, 0x8000);
+                                       BucketId::DEBUG_NO_ZBUF, debug_no_zbuf_batch);
   // an extra custom bucket!
-  init_bucket_renderer<DirectRenderer>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE, 6000);
+  init_bucket_renderer<DirectRenderer>("subtitle", BucketCategory::OTHER, BucketId::SUBTITLE,
+                                       subtitle_batch);
 
   // for now, for any unset renderers, just set them to an EmptyBucketRenderer.
   for (size_t i = 0; i < m_bucket_renderers.size(); i++) {
@@ -989,13 +1047,33 @@ void OpenGLRenderer::blit_display(ScopedProfilerNode& prof) {
 /*!
  * Main render function. This is called from the gfx loop with the chain passed from the game.
  */
+int OpenGLRenderer::enable_only(const std::vector<std::string>& names) {
+  int count = 0;
+  for (size_t i = 0; i < m_bucket_renderers.size(); i++) {
+    auto& renderer = m_bucket_renderers[i];
+    if (!renderer) {
+      continue;
+    }
+    const std::string category = BUCKET_CATEGORY_NAMES[(int)m_bucket_categories[i]];
+    // texture uploads feed every kind of renderer
+    bool on = m_bucket_categories[i] == BucketCategory::TEX;
+    for (auto& name : names) {
+      on = on || name == category || name == renderer->name();
+    }
+    renderer->enabled() = on;
+    count += on;
+  }
+  return count;
+}
+
 void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
   m_profiler.clear();
   m_render_state.reset();
   // count only this frame's shader activations, for the screenshot's shader list
   m_render_state.shaders.take_activation_counts();
-  m_render_state.ee_main_memory = g_ee_main_mem;
-  m_render_state.offset_of_s7 = offset_of_s7();
+  m_render_state.ee_main_memory = settings.ee_main_memory;
+  m_render_state.offset_of_s7 = settings.offset_of_s7;
+  m_render_state.capture = settings.capture;
 
   {
     g_current_renderer = "frame-setup";
@@ -1035,6 +1113,15 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     auto prof = m_profiler.root()->make_scoped_child("blit-display");
     blit_display(prof);
   }
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} in blit-display", (unsigned)error);
+    }
+  }
+#endif
 
   // apply effects done with PCRTC registers, as well as blit the framebuffer to the window and
   // apply brightness/contrast
@@ -1047,6 +1134,15 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
       glFinish();
     }
   }
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} in pcrtc", (unsigned)error);
+    }
+  }
+#endif
 
   m_last_pmode_alp = settings.pmode_alp_register;
 
@@ -1129,6 +1225,7 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     m_small_profiler.draw(m_render_state.load_status_debug, stats);
   }
 
+#ifndef __vita__  // the subtitle editor needs the REPL
   if (settings.draw_subtitle_editor_window) {
     g_current_renderer = "subtitle-editor-window";
     if (m_subtitle_editor == nullptr) {
@@ -1136,6 +1233,7 @@ void OpenGLRenderer::render(DmaFollower dma, const RenderOptions& settings) {
     }
     m_subtitle_editor->draw_window();
   }
+#endif
 
   if (settings.draw_filters_window) {
     g_current_renderer = "filters-window";
@@ -1220,8 +1318,14 @@ void OpenGLRenderer::setup_frame(const RenderOptions& settings) {
   window_fb.multisample_count = 1;
   window_fb.multisampled = false;
 
-  // see if the render FBO is still applicable
-  if (settings.save_screenshot || window_resized || !m_fbo_state.render_fbo ||
+  // see if the render FBO is still applicable (the Vita keeps it for a screenshot, made at the
+  // settings it draws every frame at: see pipelines/opengl.cpp)
+#ifdef __vita__
+  const bool new_fbo_for_screenshot = false;
+#else
+  const bool new_fbo_for_screenshot = settings.save_screenshot;
+#endif
+  if (new_fbo_for_screenshot || window_resized || !m_fbo_state.render_fbo ||
       !m_fbo_state.render_fbo->matches(settings.game_res_w, settings.game_res_h,
                                        settings.msaa_samples)) {
     // doesn't match, set up a new one for these settings
@@ -1341,6 +1445,15 @@ void OpenGLRenderer::dispatch_buckets_jak1(DmaFollower dma,
   ASSERT(dma.current_tag_offset() == m_render_state.next_bucket);
   m_render_state.next_bucket += 16;
 
+#ifdef __vita__
+  if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      lg::error("[vita] OpenGL error 0x{:x} before the buckets", (unsigned)error);
+    }
+  }
+#endif
   // loop over the buckets!
   for (size_t bucket_id = 0; bucket_id < m_bucket_renderers.size(); bucket_id++) {
     auto& renderer = m_bucket_renderers[bucket_id];
@@ -1352,6 +1465,15 @@ void OpenGLRenderer::dispatch_buckets_jak1(DmaFollower dma,
       auto pp = scoped_prof("finish");
       glFinish();
     }
+#ifdef __vita__
+    // which renderer made an OpenGL error (vitaGL keeps the first until it's read), once each
+    if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+      static std::set<std::string> reported;
+      if (reported.insert(g_current_renderer).second) {
+        lg::error("[vita] OpenGL error 0x{:x} in {}", (unsigned)error, g_current_renderer);
+      }
+    }
+#endif
 
     // lg::info("Render: {} end", g_current_renderer);
     //  should have ended at the start of the next chain
@@ -1393,6 +1515,15 @@ void OpenGLRenderer::dispatch_buckets_jak2(DmaFollower dma,
       glFinish();
     }
 
+#ifdef __vita__
+    // which renderer made an OpenGL error (vitaGL keeps the first until it's read), once each
+    if (GLenum error = glGetError(); error != GL_NO_ERROR) {
+      static std::set<std::string> reported;
+      if (reported.insert(g_current_renderer).second) {
+        lg::error("[vita] OpenGL error 0x{:x} in {}", (unsigned)error, g_current_renderer);
+      }
+    }
+#endif
     // lg::info("Render: {} end", g_current_renderer);
     //  should have ended at the start of the next chain
     ASSERT(dma.current_tag_offset() == m_render_state.next_bucket);
@@ -1597,6 +1728,16 @@ void OpenGLRenderer::finish_screenshot(const std::string& output_name,
                                        int read_buffer,
                                        bool quick_screenshot) {
   std::vector<u32> buffer(width * height);
+#ifdef __vita__
+  // vitaGL reads the display's back buffer (fbo 0) or a framebuffer's texture, from memory, so
+  // the GPU must be done with the frame first (vitaGL waits only when the read framebuffer is the
+  // one being drawn to). It has no read buffer state to query or restore.
+  (void)read_buffer;
+  glFinish();
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer.data());
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+#else
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   GLint oldbuf, oldreadbuf;
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldbuf);
@@ -1604,6 +1745,7 @@ void OpenGLRenderer::finish_screenshot(const std::string& output_name,
   glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
   glReadBuffer(read_buffer);
   glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer.data());
+#endif
 
   // set alpha. our renderers mess this up in a way that isn't relevant to the final framebuffer.
   for (auto& px : buffer) {
@@ -1628,8 +1770,10 @@ void OpenGLRenderer::finish_screenshot(const std::string& output_name,
   }
 
   file_util::write_rgba_png(output_name, buffer.data(), width, height);
+#ifndef __vita__
   glReadBuffer(oldreadbuf);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, oldbuf);
+#endif
 }
 
 void OpenGLRenderer::do_pcrtc_effects(float alp,

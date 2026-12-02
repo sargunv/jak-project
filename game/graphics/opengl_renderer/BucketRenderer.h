@@ -23,6 +23,8 @@ class EyeRenderer;
  * The main renderer will contain a single SharedRenderState that's passed to all bucket renderers.
  * This allows bucket renders to share textures and shaders.
  */
+class FrameCaptureRecorder;
+
 struct SharedRenderState {
   explicit SharedRenderState(std::shared_ptr<TexturePool> _texture_pool,
                              std::shared_ptr<Loader> _loader,
@@ -38,12 +40,19 @@ struct SharedRenderState {
 
   void* ee_main_memory = nullptr;
   u32 offset_of_s7;
+  // set while a frame capture records the memory this frame reads
+  FrameCaptureRecorder* capture = nullptr;
 
   bool use_sky_cpu = true;
   bool use_occlusion_culling = true;
   math::Vector<u8, 4> fog_color = math::Vector<u8, 4>{0, 0, 0, 0};
   float fog_intensity = 1.f;
+#ifdef __vita__
+  // vitaGL has no multi-draw: one draw per tfrag/tie/shrub draw, from an index list made each frame
+  bool no_multidraw = true;
+#else
   bool no_multidraw = false;
+#endif
 
   void reset();
   bool has_pc_data = false;

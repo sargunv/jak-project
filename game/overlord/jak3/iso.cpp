@@ -1,9 +1,11 @@
 #include "iso.h"
 
+#include <atomic>
 #include <cstring>
 
 #include "common/util/Assert.h"
 
+#include "game/kernel/common/kdgo.h"
 #include "game/overlord/jak3/dma.h"
 #include "game/overlord/jak3/iso_api.h"
 #include "game/overlord/jak3/iso_cd.h"
@@ -88,11 +90,22 @@ void InitDriver() {
 /*!
  * Check if there is anything in the sync mbox of the iso thread.
  */
+// goal2c deterministic mode (game/kernel/common/kdgo.cpp, RpcBusy): g_dgo_waits_for_ee is true
+// while the DGO state machine waits for the EE's sync message and hasn't got one, and
+// g_iso_progress counts the ISO thread's copies and finished messages, so the EE can tell when
+// the IOP stands still waiting for it.
+std::atomic<bool> g_dgo_waits_for_ee{false};
+std::atomic<u64> g_iso_progress{0};
+u64 IopStuckToken() {
+  return g_dgo_waits_for_ee.load() ? g_iso_progress.load() + 1 : 0;
+}
+
 u32 LookSyncMbx() {
   MsgPacket* msg_packet;
   auto poll_result = PollMbx(&msg_packet, g_nSyncMbx);
   if (poll_result != KE_MBOX_NOMSG) {
     sLoadDGO.sync_mbox_wait_count++;
+    g_dgo_waits_for_ee = false;
   }
   return poll_result != KE_MBOX_NOMSG;
 }
@@ -113,6 +126,8 @@ u32 DGOThread();
  * Initialize the Filesystem and ISO Thread.
  */
 void InitISOFS() {
+  g_dgo_waits_for_ee = false;
+  g_iop_stuck_token = IopStuckToken;
   // memset(&sLoadDGO,0,0x110);
   sLoadDGO = {};
   sLoadDGO.last_id = -1;
@@ -1026,6 +1041,7 @@ u32 ISOThread() {
     // get the top priority message
     bool buffer_ok = false;
     auto* cmd = GetMessage();
+    TraceQueue(cmd);  // OG_ISO_TRACE
     CBaseFile* file = nullptr;
     bool known_read_rate = false;
 
@@ -1284,8 +1300,10 @@ EIsoStatus RunDGOStateMachine(ISO_Hdr* m) {
           // through all the buffers, then we load the final object, then we notify it. If the EE
           // wouldn't tell us it was done until it got the next object, we'd be unable to do this.
           if (cmd->finished_first_object != 0 && cmd->buffer1 != cmd->buffer2) {
-            if (LookSyncMbx() == 0)
+            if (LookSyncMbx() == 0) {
+              g_dgo_waits_for_ee = true;
               goto exit_no_sync;
+            }
 
             ovrld_log(LogCategory::DGO,
                       "DGO: finished object (2buffer), and got sync message from EE or cancel");
@@ -1311,8 +1329,10 @@ EIsoStatus RunDGOStateMachine(ISO_Hdr* m) {
           // note that we've already returned the message for the single buffer case
           if ((cmd->buffer1 == cmd->buffer2) &&
               (cmd->objects_loaded + 1 < (s32)cmd->dgo_header.object_count)) {
-            if (LookSyncMbx() == 0)
+            if (LookSyncMbx() == 0) {
+              g_dgo_waits_for_ee = true;
               goto exit_no_sync;
+            }
             ovrld_log(LogCategory::DGO,
                       "DGO: finished object (1buffer), and got sync message from EE or cancel");
             if (cmd->want_abort != 0) {
@@ -1342,8 +1362,10 @@ EIsoStatus RunDGOStateMachine(ISO_Hdr* m) {
           // do an extra sync here to wait for the EE to finish processing both temporary buffers.
           // the next load will be to the heap top, which may overlap the temp buffers.
           // lg::warn("in read last obj!");
-          if (LookSyncMbx() == 0)
+          if (LookSyncMbx() == 0) {
+            g_dgo_waits_for_ee = true;
             goto exit_no_sync;
+          }
           ovrld_log(LogCategory::DGO,
                     "DGO: got final object sync message - can start running that now");
           if (cmd->want_abort != 0) {
@@ -1435,6 +1457,7 @@ EIsoStatus RunDGOStateMachine(ISO_Hdr* m) {
           }
         } break;
         case ISO_DGOCommand::State::FINISH_DGO:
+          g_dgo_waits_for_ee = false;
           ret_status = EIsoStatus::NONE_0;
           file->m_Buffer.m_pCurrentData = nullptr;
           file->m_Buffer.m_pCurrentPageStart = nullptr;
@@ -1664,6 +1687,7 @@ void CopyDataDmaCallback(void* in) {
 
 EIsoStatus CopyData(ISO_LoadCommon* cmd, CopyKind kind) {
   ASSERT(cmd);
+  g_iso_progress++;
   auto* file = cmd->m_pBaseFile;
   if (file == (CISOCDFile*)0x0) {
     return EIsoStatus::ERROR_NO_FILE;

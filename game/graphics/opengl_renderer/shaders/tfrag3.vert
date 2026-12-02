@@ -2,7 +2,7 @@
 
 layout (location = 0) in vec3 position_in;
 layout (location = 1) in vec3 tex_coord_in;
-layout (location = 2) in int time_of_day_index;
+layout (location = 2) in int time_of_day_index;  // u16: the Vita reads it normalized
 
 uniform vec4 hvdf_offset;
 uniform vec4 cam_trans;
@@ -16,6 +16,10 @@ uniform int decal;
 
 out vec4 fragment_color;
 out vec3 tex_coord;
+#ifdef VITA
+// s and t's scale: the Vita's tie vertices keep them in 16 bits (Tie3.cpp), its tfrag ones in floats
+uniform float tex_scale;
+#endif
 out float fogginess;
 
 void main() {
@@ -50,7 +54,12 @@ void main() {
   gl_Position = transformed;
 
   // time of day lookup
+#ifdef VITA
+  // the tie vertices' tint index is in the top 2 bits (tfrag3::TieGpuVertex)
+  fragment_color = TEXEL_FETCH_1D(tex_T10, mod(float(time_of_day_index), 16384.0), 0);
+#else
   fragment_color = TEXEL_FETCH_1D(tex_T10, time_of_day_index, 0);
+#endif
   // color adjustment
   fragment_color *= 2.0;
   fragment_color.a *= 2.0;
@@ -60,5 +69,9 @@ void main() {
     fragment_color.xyz = vec3(1.0, 1.0, 1.0);
   }
   
+#ifdef VITA
+  tex_coord = vec3(tex_coord_in.xy * tex_scale, tex_coord_in.z);
+#else
   tex_coord = tex_coord_in;
+#endif
 }

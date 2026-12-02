@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -52,6 +53,17 @@ class Serializer {
     memcpy(m_data, data, size);
   }
 
+#ifdef __vita__
+  //! Where a streamed load gets its bytes, in order (the Vita's loader decompresses a level's
+  //! file as it reads it, so neither the file nor its decompressed data is ever all in memory).
+  struct Source {
+    virtual ~Source() = default;
+    virtual void read(void* out, size_t size) = 0;
+  };
+  explicit Serializer(Source* source)
+      : m_size(SIZE_MAX), m_writing(false), m_source(source) {}
+#endif
+
   // don't allow copying, assigning, or move constructing.
   Serializer(const Serializer& other) = delete;
   Serializer& operator=(const Serializer& other) = delete;
@@ -67,6 +79,9 @@ class Serializer {
     m_size = other.m_size;
     m_offset = other.m_offset;
     m_writing = other.m_writing;
+#ifdef __vita__
+    m_source = other.m_source;
+#endif
 
     other.m_data = nullptr;
     other.m_size = 0;
@@ -116,9 +131,9 @@ class Serializer {
   void from_str(std::string* str) {
     // size, then data.
     if (is_loading()) {
-      str->resize(load<size_t>());
+      str->resize((size_t)load<u64>());
     } else {
-      save<size_t>(str->size());
+      save<u64>(str->size());
     }
     from_raw_data(str->data(), str->size());
   }
@@ -148,19 +163,36 @@ class Serializer {
    */
   template <typename T>
   void from_pod_vector(std::vector<T>* vec) {
+#ifdef __vita__
+    if (m_skipping) {  // read past it, the vector stays empty
+      skip_raw_data(sizeof(T) * (size_t)load<u64>());
+      return;
+    }
+#endif
     if (is_saving()) {
-      save<size_t>(vec->size());
+      save<u64>(vec->size());
     } else {
-      vec->resize(load<size_t>());
+      vec->resize((size_t)load<u64>());
     }
     from_raw_data(vec->data(), sizeof(T) * vec->size());
   }
 
+#ifdef __vita__
+  //! While skipping, a load reads past each vector of POD instead of filling it: what a load
+  //! drops (the Vita's other levels of detail, the collision mesh) never needs memory of its size.
+  //! The other fields still load.
+  void set_skipping(bool skipping) {
+    ASSERT(is_loading());
+    m_skipping = skipping;
+  }
+  bool skipping() const { return m_skipping; }
+#endif
+
   void from_string_vector(std::vector<std::string>* vec) {
     if (is_saving()) {
-      save<size_t>(vec->size());
+      save<u64>(vec->size());
     } else {
-      vec->resize(load<size_t>());
+      vec->resize((size_t)load<u64>());
     }
     for (auto& str : *vec) {
       from_str(&str);
@@ -219,6 +251,13 @@ class Serializer {
       }
       memcpy(m_data + m_offset, data, size);
     } else {
+#ifdef __vita__
+      if (m_source) {
+        m_source->read(data, size);
+        m_offset += size;
+        return;
+      }
+#endif
       // if we would overflow, it's an error.
       ASSERT(m_offset + size <= m_size);
       memcpy(data, m_data + m_offset, size);
@@ -226,8 +265,28 @@ class Serializer {
     m_offset += size;
   }
 
+#ifdef __vita__
+  void skip_raw_data(size_t size) {
+    if (!m_source) {
+      ASSERT(m_offset + size <= m_size);
+      m_offset += size;
+      return;
+    }
+    u8 scratch[4096];
+    while (size) {
+      size_t n = std::min(size, sizeof(scratch));
+      read_or_write(scratch, n);
+      size -= n;
+    }
+  }
+#endif
+
   u8* m_data = nullptr;
   size_t m_size = 0;
   size_t m_offset = 0;
   bool m_writing = false;
+#ifdef __vita__
+  Source* m_source = nullptr;
+  bool m_skipping = false;
+#endif
 };

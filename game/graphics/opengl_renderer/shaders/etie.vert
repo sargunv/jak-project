@@ -2,9 +2,19 @@
 
 layout (location = 0) in vec3 position_in;
 layout (location = 1) in vec3 tex_coord_in;
-layout (location = 2) in int time_of_day_index;
+layout (location = 2) in int time_of_day_index;  // u16: the Vita reads it normalized
+#ifdef VITA
+// The Vita's tie vertices (tfrag3::TieGpuVertex): the normal's direction, octahedral, and the
+// tint's index in the tree's tints in the top 2 bits of time_of_day_index
+layout (location = 3) in vec2 normal_oct;
+uniform vec4 tint0;
+uniform vec4 tint1;
+uniform vec4 tint2;
+uniform vec4 tint3;
+#else
 layout (location = 3) in vec3 normal;
 layout (location = 4) in vec4 proto_tint;
+#endif
 
 uniform vec4 hvdf_offset;
 uniform mat4 camera;
@@ -26,6 +36,16 @@ uniform mat4 cam_no_persp;
 
 void main() {
   fogginess = 0.0;
+#ifdef VITA
+  vec3 normal = vec3(normal_oct, 1.0 - abs(normal_oct.x) - abs(normal_oct.y));
+  float fold = max(-normal.z, 0.0);
+  normal.x += normal.x >= 0.0 ? -fold : fold;
+  normal.y += normal.y >= 0.0 ? -fold : fold;
+  // the desktop's normals are 0.98 to 0.99 long
+  normal = normalize(normal) * 0.988;
+  float tint_index = floor(float(time_of_day_index) / 16384.0);
+  vec4 proto_tint = tint_index < 0.5 ? tint0 : (tint_index < 1.5 ? tint1 : (tint_index < 2.5 ? tint2 : tint3));
+#endif
 
   // rotate the normal
   vec3 nrm_vf23 = cam_no_persp[0].xyz * normal.x

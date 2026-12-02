@@ -24,6 +24,9 @@
 // because nobody will care if png compression is 10% slower.
 #define FPNG_NO_SSE 1
 #include "fmt/format.h"
+#if defined(__vita__) && !defined(__BYTE_ORDER)
+#define __BYTE_ORDER 1234  // newlib's sys/param.h doesn't say; the Vita is little endian
+#endif
 #include "third-party/fpng/fpng.cpp"
 #include "third-party/fpng/fpng.h"
 #include "third-party/lzokay/lzokay.hpp"
@@ -64,7 +67,7 @@ struct {
   fs::path user_config_dir_override = "";
   // by default - if the config dir is overridden, we don't use the default save location
   bool use_overridden_config_dir_for_saves = true;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   // Every game's saves, as folders on one PS2 folder memory card, which frontends sync
   fs::path memcard_dir_override = "";
 #endif
@@ -87,6 +90,8 @@ fs::path get_user_config_dir() {
 #elif __APPLE__
   auto config_base_dir = get_env("HOME");
   config_base_path = fs::path(config_base_dir) / "Library" / "Application Support";
+#elif defined(__vita__)
+  config_base_path = fs::path("ux0:data/opengoal/user");
 #endif
   return config_base_path / "OpenGOAL";
 }
@@ -101,7 +106,7 @@ fs::path get_user_settings_dir(GameVersion game_version) {
 }
 
 fs::path get_user_memcard_dir(GameVersion game_version) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   if (!g_file_path_info.memcard_dir_override.empty()) {
     return g_file_path_info.memcard_dir_override;
   }
@@ -192,6 +197,19 @@ std::optional<std::string> try_get_project_path_from_path(const std::string& pat
  * See if the current executable is somewhere in jak-project/. If so, return the path to jak-project
  */
 std::optional<std::string> try_get_jak_project_path() {
+  // The nearest folder above the executable that holds the source, so that a checkout with
+  // another name (a git worktree) or inside a folder named jak-project is found too.
+  std::error_code ec;
+  fs::path dir = fs::path(get_current_executable_path()).parent_path();
+  while (!dir.empty()) {
+    if (fs::is_directory(dir / "goal_src", ec) && fs::is_directory(dir / "goalc", ec)) {
+      return dir.string();
+    }
+    if (dir == dir.parent_path()) {
+      break;
+    }
+    dir = dir.parent_path();
+  }
   return try_get_project_path_from_path(get_current_executable_path());
 }
 
@@ -214,7 +232,13 @@ bool setup_project_path(std::optional<fs::path> project_path_override, bool skip
   }
 
   if (project_path_override) {
+#ifdef __vita__
+    // "ux0:data/..." is already absolute on the Vita, but not to std::filesystem, which would
+    // put the working directory in front
+    g_file_path_info.path_to_data_folder = project_path_override.value();
+#else
     g_file_path_info.path_to_data_folder = fs::absolute(project_path_override.value());
+#endif
     g_file_path_info.initialized = true;
     if (!skip_logs) {
       lg::debug("Using explicitly set project path: {}",
@@ -253,7 +277,7 @@ void override_user_config_dir(fs::path user_config_dir_override,
   g_file_path_info.use_overridden_config_dir_for_saves = use_overridden_config_dir_for_saves;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
 void override_user_memcard_dir(fs::path memcard_dir) {
   g_file_path_info.memcard_dir_override = memcard_dir;
 }
@@ -294,6 +318,17 @@ std::string get_file_path(const std::vector<std::string>& input) {
   if (input.size() == 1 && fs::path(input.at(0)).is_absolute()) {
     return input.at(0);
   }
+#ifdef __vita__
+  // Vita paths start with a device ("ux0:data/...", "app0:..."), which VitaSDK's std::filesystem
+  // doesn't count as a root, so they'd get the project folder put in front of them.
+  if (input.size() == 1) {
+    const auto& p = input.at(0);
+    const auto colon = p.find(':');
+    if (colon != std::string::npos && colon > 0 && p.find('/') > colon) {
+      return p;
+    }
+  }
+#endif
 
   auto current_path = file_util::get_jak_project_dir();
   for (auto& str : input) {
@@ -402,17 +437,39 @@ std::vector<uint8_t> read_binary_file(const fs::path& path) {
   std::vector<uint8_t> data;
   data.resize(len);
 
+#ifdef __vita__
+  // In pieces through a small buffer: Vita3K crashed (host side) reading a whole level file
+  // straight into the heap
+  {
+    std::vector<uint8_t> chunk(256 * 1024);
+    size_t done = 0;
+    while (done < (size_t)len) {
+      const size_t n = std::min(chunk.size(), (size_t)len - done);
+      if (fread(chunk.data(), n, 1, fp) != 1) {
+        fclose(fp);
+        throw std::runtime_error("File " + path.string() + " cannot be read");
+      }
+      memcpy(data.data() + done, chunk.data(), n);
+      done += n;
+    }
+  }
+#else
   if (fread(data.data(), len, 1, fp) != 1) {
     fclose(fp);
     throw std::runtime_error("File " + path.string() + " cannot be read");
   }
+#endif
   fclose(fp);
 
   return data;
 }
 
 std::string read_text_file(const fs::path& path) {
+#ifdef __vita__
+  std::ifstream file(path);
+#else
   fs::ifstream file(path);
+#endif
   if (!file.good()) {
     throw std::runtime_error("couldn't open " + path.string());
   }

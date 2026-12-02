@@ -10,6 +10,7 @@
 #include "common/util/Timer.h"
 
 #include "game/common/game_common_types.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/kernel/common/Ptr.h"
 #include "game/kernel/common/Symbol4.h"
 #include "game/kernel/common/klisten.h"
@@ -19,6 +20,9 @@
 #include "game/kernel/jak2/klisten.h"
 #include "game/kernel/jak2/kmachine.h"
 #include "game/sce/libscf.h"
+#ifdef __vita__
+#include "game/vita/vita_commands.h"
+#endif
 
 namespace jak2 {
 
@@ -97,6 +101,11 @@ void KernelDispatch(u32 dispatcher_func) {
   if (new_message.offset) {
     ProcessListenerMessage(new_message);
   }
+
+  goal2c_runtime::before_kernel_dispatch();  // GOAL2C_JUMP (off by default)
+#ifdef __vita__
+  vita_commands::poll();  // the command channel (game/vita/vita_commands.cpp)
+#endif
 
   // remember the old listener
   auto old_listener_function = ListenerFunction->value();

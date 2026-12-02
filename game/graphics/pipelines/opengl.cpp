@@ -24,11 +24,13 @@
 
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/opengl_renderer/OpenGLRenderer.h"
 #include "game/graphics/opengl_renderer/Shader.h"
 #include "game/graphics/opengl_renderer/debug_gui.h"
 #include "game/graphics/screenshot.h"
 #include "game/graphics/texture/TexturePool.h"
+#include "game/kernel/common/kmachine.h"
 #include "game/runtime.h"
 #include "game/sce/libscf.h"
 #include "game/sound/sndshim.h"
@@ -40,9 +42,11 @@
 #include "third-party/SDL/include/SDL3/SDL_hints.h"
 #include "third-party/SDL/include/SDL3/SDL_version.h"
 #include "third-party/imgui/imgui.h"
+#ifndef __vita__
 #include "third-party/imgui/imgui_freetype.h"
 #include "third-party/imgui/imgui_impl_opengl3.h"
 #include "third-party/imgui/imgui_impl_sdl3.h"
+#endif
 #include "third-party/imgui/imgui_style.h"
 #define STBI_WINDOWS_UTF8
 #include "common/util/dialogs.h"
@@ -53,9 +57,15 @@
 #ifdef __ANDROID__
 #include "game/android/activity.h"
 #endif
+#ifdef __vita__
+#include "game/vita/vita_display.h"
+#include "game/vita/vita_perf.h"
+#endif
 
 // The OpenGL version the renderer needs, for error messages
-#ifdef OG_GLES
+#if defined(__vita__)
+#define REQUIRED_GL "vitaGL"
+#elif defined(OG_GLES)
 #define REQUIRED_GL "OpenGL ES 3.2"
 #else
 #define REQUIRED_GL "OpenGL 4.3"
@@ -176,6 +186,7 @@ static void gl_exit() {
   gl_inited = false;
 }
 
+#ifndef __vita__
 static void init_imgui(SDL_Window* window,
                        SDL_GLContext gl_context,
                        const std::string& glsl_version) {
@@ -210,6 +221,7 @@ static void init_imgui(SDL_Window* window,
   // set up the renderer
   ImGui_ImplOpenGL3_Init(glsl_version.c_str());
 }
+#endif
 
 static std::shared_ptr<GfxDisplay> gl_make_display(int width,
                                                    int height,
@@ -217,6 +229,46 @@ static std::shared_ptr<GfxDisplay> gl_make_display(int width,
                                                    GfxGlobalSettings& /*settings*/,
                                                    GameVersion game_version,
                                                    bool is_main) {
+#ifdef __vita__
+  // vitaGL draws to the screen itself. The SDL window, without OpenGL, is for the display and input
+  // managers (SDL's Vita video driver has no OpenGL).
+  SDL_Window* window =
+      SDL_CreateWindow(title, vita::kScreenWidth, vita::kScreenHeight, SDL_WINDOW_FULLSCREEN);
+  if (!window) {
+    sdl_util::log_error("gl_make_display failed - Could not create display window");
+    return NULL;
+  }
+  if (!gl_inited) {
+    if (!vita::init_gl()) {
+      return NULL;
+    }
+    {
+      auto p = scoped_prof("startup::sdl::gfx_data_init");
+      g_gfx_data = std::make_unique<GraphicsData>(game_version);
+    }
+    gl_inited = true;
+    vita::log_gl_memory("renderer created");
+    // OG_RENDER_ONLY=tfrag,tie,...: draw only these kinds of bucket renderers (render-replay's
+    // --only), to find which one a problem comes from
+    if (const char* only = std::getenv("OG_RENDER_ONLY")) {
+      std::vector<std::string> names;
+      std::stringstream ss(only);
+      std::string name;
+      while (std::getline(ss, name, ',')) {
+        names.push_back(name);
+      }
+      lg::info("[vita] {} bucket renderers on (OG_RENDER_ONLY={})",
+               g_gfx_data->ogl_renderer.enable_only(names), only);
+    }
+  }
+  auto display = std::make_shared<GLDisplay>(window, nullptr, is_main);
+  display->set_imgui_visible(false);
+  // stray ImGui calls find a context, though the Vita draws no debug windows
+  ImGui::CreateContext();
+  ImGui::GetIO().IniFilename = nullptr;
+  ImGui::GetIO().LogFilename = nullptr;
+  return std::static_pointer_cast<GfxDisplay>(display);
+#else
   // Setup the window
   prof().instant_event("ROOT");
   prof().begin_event("startup::sdl::create_window");
@@ -348,6 +400,7 @@ static std::shared_ptr<GfxDisplay> gl_make_display(int width,
   }
 
   return std::static_pointer_cast<GfxDisplay>(display);
+#endif
 }
 
 #ifdef __ANDROID__
@@ -408,6 +461,10 @@ GLDisplay::GLDisplay(SDL_Window* window, SDL_GLContext gl_context, bool is_main)
 }
 
 void GLDisplay::init_splash() {
+#ifdef __vita__
+  // no splash screen: its shaders aren't written for vitaGL
+  return;
+#endif
   if (m_splash_program)
     return;
   if (!Gfx::g_splash.ready.load())
@@ -513,11 +570,15 @@ GLDisplay::~GLDisplay() {
   ImGuiIO& io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.LogFilename = nullptr;
+#ifndef __vita__
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
+#endif
   ImGui::DestroyContext();
   // Cleanup SDL
+#ifndef __vita__
   SDL_GL_DestroyContext(m_gl_context);
+#endif
   SDL_DestroyWindow(m_window);
   // cleanup SDL related sub-systems before we quit SDL
   if (m_display_manager) {
@@ -541,9 +602,9 @@ namespace {
  * shaders that drew it, in OG_SCREENSHOT_DIR or else the screenshots folder.
  * android/scripts/render-compare.py drives this.
  */
-std::vector<u64> screenshot_frames_from_env() {
+std::vector<u64> frames_from_env(const char* name) {
   std::vector<u64> frames;
-  const char* env = std::getenv("OG_SCREENSHOT_FRAMES");
+  const char* env = std::getenv(name);
   if (!env) {
     return frames;
   }
@@ -561,8 +622,27 @@ std::vector<u64> screenshot_frames_from_env() {
 // The next frame to screenshot is at the back. Read on first use: on Android, the app sets the
 // environment after loading the library.
 std::vector<u64>& screenshot_frames() {
-  static std::vector<u64> frames = screenshot_frames_from_env();
+  static std::vector<u64> frames = frames_from_env("OG_SCREENSHOT_FRAMES");
   return frames;
+}
+
+// OG_FRAME_CAPTURE_FRAMES=600,1200 saves frame captures of those frames (FrameCapture.h), in
+// OG_SCREENSHOT_DIR or the screenshot folder, for render-replay. The next one is at the back.
+std::vector<u64>& capture_frames() {
+  static std::vector<u64> frames = frames_from_env("OG_FRAME_CAPTURE_FRAMES");
+  return frames;
+}
+
+std::string capture_path(u64 frame) {
+  const auto name = fmt::format("frame-{:05}", frame);
+  const char* dir = std::getenv("OG_SCREENSHOT_DIR");
+  if (dir) {
+    file_util::create_dir_if_needed(dir);
+    return (fs::path(dir) / (name + ".fcap")).string();
+  }
+  return fs::path(file_util::make_screenshot_filepath(g_game_version, name))
+      .replace_extension(".fcap")
+      .string();
 }
 }  // namespace
 
@@ -614,17 +694,34 @@ void render_game_frame(int game_width,
       options.screenshot_path = file_util::make_screenshot_filepath(g_game_version);
     }
     auto& shot_frames = screenshot_frames();
+#ifdef __vita__
+    // A run that screenshots frames (vita:frame) draws every frame at the screenshot's settings,
+    // the screen's: a render FBO made for the screenshot frame (from the 640x480 such a run had
+    // until then), drawn to and shown in the same frame, came out all black in about one Vita3K
+    // screenshot of ten.
+    if (!shot_frames.empty()) {
+      options.game_res_w = options.window_framebuffer_width = options.draw_region_width = 960;
+      options.game_res_h = options.window_framebuffer_height = options.draw_region_height = 544;
+      options.msaa_samples = 1;
+    }
+#endif
     if (!shot_frames.empty() && g_gfx_data->frame_idx_of_input_data >= shot_frames.back()) {
-      // A fixed internal resolution, so every build's screenshot has the same size
+      // A fixed internal resolution, so every build's screenshot has the same size. The Vita's is
+      // its screen's, without MSAA (vita/scripts/vita-frame.py compares it with render-replay's).
+#ifdef __vita__
+      constexpr int shot_w = 960, shot_h = 544, shot_msaa = 1;
+#else
+      constexpr int shot_w = 1280, shot_h = 720, shot_msaa = 4;
+#endif
       options.save_screenshot = true;
       options.internal_res_screenshot = true;
-      options.game_res_w = 1280;
-      options.game_res_h = 720;
+      options.game_res_w = shot_w;
+      options.game_res_h = shot_h;
       options.window_framebuffer_width = options.game_res_w;
       options.window_framebuffer_height = options.game_res_h;
       options.draw_region_width = options.game_res_w;
       options.draw_region_height = options.game_res_h;
-      options.msaa_samples = 4;
+      options.msaa_samples = shot_msaa;
       const auto name = fmt::format("frame-{:05}", shot_frames.back());
       // OG_SCREENSHOT_DIR puts them somewhere a test harness can reach, such as Android's
       // external app storage
@@ -635,6 +732,11 @@ void render_game_frame(int game_width,
       } else {
         options.screenshot_path = file_util::make_screenshot_filepath(g_game_version, name);
       }
+#ifdef __vita__
+      // and the frame stays on the screen a while (OG_VITA_FRAME_HOLD), for Vita3K's screenshot
+      vita::hold_next_frame(
+          fs::path(options.screenshot_path).replace_extension(".shown").string().c_str());
+#endif
       shot_frames.pop_back();
     }
     // note : it's important we call get_screenshot_flag first because it modifies state
@@ -658,9 +760,48 @@ void render_game_frame(int game_width,
     options.pmode_alp_register = g_gfx_data->pmode_alp;
 
     GLint msaa_max;
+#ifdef __vita__
+    msaa_max = 1;  // vitaGL's framebuffers have no MSAA (vitagl_compat.h)
+#else
     glGetIntegerv(GL_MAX_SAMPLES, &msaa_max);
+#endif
     if (options.msaa_samples > msaa_max) {
       options.msaa_samples = msaa_max;
+    }
+
+    options.ee_main_memory = g_ee_main_mem;
+    options.offset_of_s7 = offset_of_s7();
+#ifdef __vita__
+    {
+      // the sizes the game asks for, when they change
+      static int last[4] = {-1, -1, -1, -1};
+      int now[4] = {options.game_res_w, options.game_res_h, options.draw_region_width,
+                    options.draw_region_height};
+      if (!std::equal(now, now + 4, last)) {
+        std::copy(now, now + 4, last);
+        lg::info("[vita] frame {}: game resolution {}x{}, draw region {}x{}, screen {}x{}",
+                 g_gfx_data->frame_idx_of_input_data, now[0], now[1], now[2], now[3],
+                 options.window_framebuffer_width, options.window_framebuffer_height);
+      }
+    }
+#endif
+
+    std::unique_ptr<FrameCaptureRecorder> recorder;
+    FrameCapture capture;
+    auto& cap_frames = capture_frames();
+    const u8* chain_memory = (const u8*)g_gfx_data->dma_copier.get_last_input_data();
+    const u32 chain_offset = g_gfx_data->dma_copier.get_last_input_offset();
+    if (!run_dma_copy && !cap_frames.empty() &&
+        g_gfx_data->frame_idx_of_input_data >= cap_frames.back()) {
+      recorder = std::make_unique<FrameCaptureRecorder>();
+      recorder->add_dma_chain(chain_memory, chain_offset);
+      capture.game = g_gfx_data->version;
+      capture.frame = g_gfx_data->frame_idx_of_input_data;
+      capture.dma_offset = chain_offset;
+      capture.offset_of_s7 = options.offset_of_s7;
+      capture.pmode_alp = options.pmode_alp_register;
+      capture.vram = g_gfx_data->texture_pool->save_vram_state();
+      options.capture = recorder.get();
     }
 
     if constexpr (run_dma_copy) {
@@ -671,6 +812,19 @@ void render_game_frame(int game_width,
       g_gfx_data->ogl_renderer.render(DmaFollower(g_gfx_data->dma_copier.get_last_input_data(),
                                                   g_gfx_data->dma_copier.get_last_input_offset()),
                                       options);
+    }
+
+    if (recorder) {
+      // levels that finish loading in this frame's loader update are drawn by it, so ask after
+      capture.loaded_levels = g_gfx_data->loader->loaded_level_names();
+      capture.active_levels = g_gfx_data->loader->active_level_names();
+      capture.used_levels = recorder->used_levels();
+      capture.memory = recorder->copy_ranges(chain_memory);
+      const auto path = capture_path(cap_frames.back());
+      write_frame_capture(path, capture);
+      lg::info("frame capture: {} ({} levels, {} memory ranges, {} bytes)", path,
+               capture.loaded_levels.size(), capture.memory.size(), capture.memory_size());
+      cap_frames.pop_back();
     }
   }
 
@@ -695,12 +849,14 @@ void GLDisplay::process_sdl_events() {
       auto p = scoped_prof("sdl-display-manager");
       m_display_manager->process_sdl_event(evt);
     }
+#ifndef __vita__
     if (!m_should_quit) {
       {
         auto p = scoped_prof("imgui-sdl-process");
         ImGui_ImplSDL3_ProcessEvent(&evt);
       }
     }
+#endif
     {
       auto p = scoped_prof("sdl-input-monitor-process-event");
       m_input_manager->process_sdl_event(evt);
@@ -719,6 +875,10 @@ void GLDisplay::render() {
   // approach). Binding handling is still taken care of by the event code though.
   {
     auto p = scoped_prof("sdl-input-monitor-poll-for-kb-mouse");
+#ifdef __vita__
+    m_input_manager->poll_keyboard_data();
+    m_input_manager->poll_mouse_data();
+#else
     ImGuiIO& io = ImGui::GetIO();
     if (io.WantCaptureKeyboard) {
       m_input_manager->clear_keyboard_actions();
@@ -730,6 +890,7 @@ void GLDisplay::render() {
     } else {
       m_input_manager->poll_mouse_data();
     }
+#endif
     m_input_manager->finish_polling();
   }
   // Now process SDL Events
@@ -745,6 +906,10 @@ void GLDisplay::render() {
     m_input_manager->process_ee_events();
   }
 
+#ifdef __vita__
+  // the screen vitaGL draws to
+  int fbuf_w = vita::kScreenWidth, fbuf_h = vita::kScreenHeight;
+#else
   // imgui start of frame
   {
     auto p = scoped_prof("imgui-new-frame");
@@ -756,6 +921,7 @@ void GLDisplay::render() {
   // framebuffer size
   int fbuf_w, fbuf_h;
   SDL_GetWindowSizeInPixels(m_window, &fbuf_w, &fbuf_h);
+#endif
 
   // render game!
   g_gfx_data->debug_gui.master_enable = is_imgui_visible();
@@ -782,6 +948,9 @@ void GLDisplay::render() {
       draw_splash(fbuf_w, fbuf_h);
     }
 
+#ifdef __vita__
+    vita_perf::Scope perf_render(vita_perf::RENDER);
+#endif
     render_game_frame(
         game_res_w, game_res_h, fbuf_w, fbuf_h, Gfx::g_global_settings.lbox_w,
         Gfx::g_global_settings.lbox_h, Gfx::g_global_settings.msaa_samples,
@@ -794,6 +963,7 @@ void GLDisplay::render() {
     }
   }
 
+#ifndef __vita__
   // render debug
   if (is_imgui_visible()) {
     auto p = scoped_prof("debug-gui");
@@ -804,22 +974,37 @@ void GLDisplay::render() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
   }
+#endif
 
   // actual vsync
   g_gfx_data->debug_gui.finish_frame();
 #ifdef __ANDROID__
   android_set_frame_rate(Gfx::g_global_settings.target_fps);
 #endif
+#ifdef __vita__
+  // The display paces frames, waiting for vertical blanks, instead of a CPU timer, whatever the
+  // vsync setting: the Vita's screen is always 60 Hz and "fullscreen", but the game sees a
+  // borderless window and turns vsync off for a frame rate other than the refresh rate
+  // (set-frame-rate! 30), which would leave tearing and the frame limiter.
+  vita::set_frame_pacing(true, Gfx::g_global_settings.target_fps);
+#else
   if (Gfx::g_global_settings.framelimiter) {
     auto p = scoped_prof("frame-limiter");
     g_gfx_data->frame_limiter.run(
         Gfx::g_global_settings.target_fps, Gfx::g_global_settings.experimental_accurate_lag,
         Gfx::g_global_settings.sleep_in_frame_limiter, g_gfx_data->last_engine_time);
   }
+#endif
 
   {
     auto p = scoped_prof("swap-buffers");
+#ifdef __vita__
+    vita_perf::Scope perf_swap(vita_perf::SWAP);
+    vita::swap_buffers();
+    vita_perf::drawn_frame();
+#else
     SDL_GL_SwapWindow(m_window);
+#endif
   }
 
   // actually wait for vsync
@@ -832,7 +1017,9 @@ void GLDisplay::render() {
     Gfx::g_global_settings.old_vsync = Gfx::g_global_settings.vsync;
     // NOTE - -1 can be used for adaptive vsync, maybe useful for Jak 2+?
     // https://wiki.libsdl.org/SDL3/SDL_GL_SetSwapInterval
+#ifndef __vita__
     SDL_GL_SetSwapInterval(Gfx::g_global_settings.vsync);
+#endif
   }
 
   // Start timing for the next frame.

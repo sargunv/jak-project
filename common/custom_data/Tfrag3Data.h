@@ -2,6 +2,7 @@
 
 // Data format for the tfrag3 renderer.
 #include <array>
+#include <cstddef>
 
 #include "common/common_types.h"
 #include "common/dma/gs.h"
@@ -109,6 +110,31 @@ struct PreloadedVertex {
   }
 };
 static_assert(sizeof(PreloadedVertex) == 32, "PreloadedVertex size");
+
+#ifdef __vita__
+/*!
+ * The PS Vita's GPU copy of a tie vertex (LoaderStages.cpp, Tie3.cpp): 20 bytes, not 32. Jak 3's
+ * rail levels have 1.3 to 1.8 million of them per tree, each instance's apart, three such levels
+ * load together, and their vertices were most of what didn't fit in vitaGL's pools.
+ * - s and t are 16 bits: a tie's are integers over 4096 on the PS2 (the VU's itof12), in [-8, 8),
+ *   so s * 4096 and t * 4096 are exact (checked over every level of the three games).
+ * - color_and_tint is the time of day color's index (below 8192), and in its top 2 bits the
+ *   envmap tint's index in the tree's tints (LevelData::TieOpenGL): a level has at most 4 tints
+ *   (one is 0, for the vertices etie doesn't draw), checked over the three games.
+ * - The normal (etie's) is a direction, octahedral, 8 bits a component. PreloadedVertex's is 10
+ *   bits a component, its length 0.98 to 0.99 (etie.vert uses 0.988).
+ */
+struct TieGpuVertex {
+  float x, y, z;
+  s16 s, t;  // over kTieGpuTexScale
+  u16 color_and_tint;
+  s8 oct_u, oct_v;
+};
+static_assert(sizeof(TieGpuVertex) == 20, "TieGpuVertex size");
+constexpr float kTieGpuTexScale = 1.f / 4096.f;
+constexpr int kTieGpuColorBits = 14;
+constexpr int kTieGpuTints = 4;
+#endif
 
 struct PackedTieVertices {
   struct Vertex {
@@ -440,6 +466,11 @@ struct TieTree {
   void serialize(Serializer& ser);
   void memory_usage(MemoryUsageTracker* tracker) const;
   void unpack();
+  // the PS Vita unpacks a tree's vertices a range at a time (into a small buffer, uploaded as it
+  // goes) instead of all at once: unpack_indices() is unpack()'s indices alone, and
+  // unpack_range() its vertices [first, end) into out.
+  void unpack_indices();
+  void unpack_range(u32 first, u32 end, PreloadedVertex* out) const;
 };
 
 struct ShrubTree {
@@ -461,6 +492,9 @@ struct ShrubTree {
   void serialize(Serializer& ser);
   void memory_usage(MemoryUsageTracker* tracker) const;
   void unpack();
+  // unpacked vertices [first, end) of the tree, as unpack() makes them, into out (the PS Vita
+  // unpacks a big tree a piece at a time instead of all of it)
+  void unpack_range(u32 first, u32 end, ShrubGpuVertex* out) const;
 };
 
 struct HfragmentVertex {
@@ -470,6 +504,11 @@ struct HfragmentVertex {
   u8 u = 0, v = 0;
   u32 pad = 0;
 };
+#ifdef __vita__
+// The Vita's GPU copy of a vertex leaves the pad out: 12 bytes, not 16 (Jak 3's desert has 1M of
+// them, in one buffer that found no 16 MB piece once a few levels had come and gone).
+constexpr u32 kHfragGpuVertexBytes = offsetof(HfragmentVertex, pad);
+#endif
 
 struct HfragmentCorner {
   math::Vector<float, 4> bsphere;
@@ -487,6 +526,14 @@ struct HfragmentBucket {
 
 struct Hfragment {
   std::vector<HfragmentVertex> vertices;
+#ifdef __vita__
+  // The Vita loads the vertices as its GPU takes them (kHfragGpuVertexBytes each, vi as a float),
+  // in pieces of kHfragVitaPieceVertices, into vita_vertex_pieces instead of vertices: the
+  // desert's 1M vertices wanted 16 MB in one block, which a long session's heaps didn't have.
+  static constexpr u32 kHfragVitaPieceVertices = 65536;
+  std::vector<std::vector<u8>> vita_vertex_pieces;
+  u32 vita_vertex_count = 0;
+#endif
   std::vector<u32> indices;
   std::vector<HfragmentCorner> corners;
   std::vector<HfragmentBucket> buckets;
@@ -642,6 +689,13 @@ struct Level {
   std::vector<ShrubTree> shrub_trees;
   Hfragment hfrag;
   CollisionMesh collision;
+#ifdef __vita__
+  // Loading only: the tie and tfrag level of detail to keep (-1: all), and whether to keep the
+  // collision mesh. The others are read and dropped one tree at a time, so a big level's peak
+  // isn't every level of detail at once (game/graphics/opengl_renderer/loader/Loader.cpp).
+  int load_tie_geo = -1, load_tfrag_geo = -1;
+  bool load_collision = true;
+#endif
   MercModelGroup merc_data;
   u16 version2 = TFRAG3_VERSION;
   void serialize(Serializer& ser);

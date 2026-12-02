@@ -34,7 +34,14 @@ u32 process_sprite_chunk_header(DmaFollower& dma) {
   return header[0];
 }
 
+#ifdef __vita__
+// Jak 1's sprite arrays hold 1920 2D and 256 3D sprites (sprite.gc), so a frame of them fits; a
+// full batch only draws sooner. At the desktop's size the batch is 5.6 MB of main memory and as
+// much in vitaGL's video memory.
+constexpr int SPRITE_RENDERER_MAX_SPRITES = 1920 + 256;
+#else
 constexpr int SPRITE_RENDERER_MAX_SPRITES = 1920 * 12;
+#endif
 }  // namespace
 
 Sprite3::Sprite3(const std::string& name, int my_id)
@@ -57,7 +64,13 @@ void Sprite3::opengl_setup_normal() {
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
   auto verts = SPRITE_RENDERER_MAX_SPRITES * 4;
   auto bytes = verts * sizeof(SpriteVertex3D);
+#ifdef __vita__
+  // flush_sprites() hands the buffer its vertices with glBufferData every time
+  (void)bytes;
+  glBufferData(GL_ARRAY_BUFFER, sizeof(SpriteVertex3D) * 4, nullptr, GL_STREAM_DRAW);
+#else
   glBufferData(GL_ARRAY_BUFFER, bytes, nullptr, GL_STREAM_DRAW);
+#endif
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(
       0,                                       // location 0 in the shader
@@ -589,8 +602,24 @@ void Sprite3::flush_sprites(SharedRenderState* render_state,
 
   // upload vertex buffer
   glBindBuffer(GL_ARRAY_BUFFER, m_ogl.vertex_buffer);
+#ifdef __vita__
+  // New storage each time, then the vertices into it (new storage isn't in use, so vitaGL writes
+  // it in place). vitaGL frees the old storage 4 frames later, so about 5 of them are alive: of
+  // the batch's full size (3.2 MB in Jak 3) that was 16 MB of its pools. A power of two at least
+  // the flush's size instead: storage of each flush's own size, 270 to 430 KB in newlib's heap,
+  // came back in sizes the next flush's didn't fit, and the heap grew.
+  const size_t bytes = m_sprite_idx * sizeof(SpriteVertex3D) * 4;
+  size_t storage = 64 * 1024;
+  while (storage < bytes) {
+    storage *= 2;
+  }
+  storage = std::min(storage, m_vertices_3d.size() * sizeof(SpriteVertex3D));
+  glBufferData(GL_ARRAY_BUFFER, storage, nullptr, GL_STREAM_DRAW);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, m_vertices_3d.data());
+#else
   glBufferData(GL_ARRAY_BUFFER, m_sprite_idx * sizeof(SpriteVertex3D) * 4, m_vertices_3d.data(),
                GL_STREAM_DRAW);
+#endif
 
   // two passes through the buckets. first to build the index buffer
   u32 idx_offset = 0;

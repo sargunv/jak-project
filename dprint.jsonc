@@ -8,6 +8,7 @@
   "includes": [
     "android/**",
     "docs/android/**",
+    "docs/vita/**",
     "third-party/glad-gles/README.md",
     "mise.toml",
     "dprint.jsonc",

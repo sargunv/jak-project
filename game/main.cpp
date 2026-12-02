@@ -19,7 +19,14 @@
 #include "common/versions/versions.h"
 
 #include "game/common/game_common_types.h"
+#include "game/graphics/gfx.h"
+#include "game/sound/989snd/output_dump.h"
+#ifndef __vita__
 #include "graphics/gfx_test.h"
+#endif
+#ifdef __vita__
+#include "game/vita/vita_platform.h"
+#endif
 
 #include "third-party/CLI11.hpp"
 
@@ -35,7 +42,12 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
  * @param verbose : should we print debug-level messages to stdout?
  */
 void setup_logging(const std::string& game_name, bool verbose, bool disable_ansi_colors) {
+#ifdef __vita__
+  // one file, replaced each run, that a test can fetch: ux0:data/opengoal/log/jak1.log
+  lg::set_file(game_name + ".log", false);
+#else
   lg::set_file(game_name);
+#endif
   if (verbose) {
     lg::set_file_level(lg::level::debug);
     lg::set_stdout_level(lg::level::debug);
@@ -48,6 +60,13 @@ void setup_logging(const std::string& game_name, bool verbose, bool disable_ansi
   if (disable_ansi_colors) {
     lg::disable_ansi_colors();
   }
+#ifdef __vita__
+  // the log file is how a Vita run is followed (Vita3K doesn't show stdout), and a crash loses
+  // what's buffered
+  if (!verbose) {
+    lg::set_flush_level(lg::level::info);
+  }
+#endif
   lg::initialize();
 }
 
@@ -86,6 +105,15 @@ std::string game_arg_documentation() {
  * Entry point for the game.
  */
 int main(int argc, char** argv) {
+#ifdef __vita__
+  vita::init_console();
+  vita::start_watchdog();
+  // A Vita app gets no command line: the runtime's arguments come from the data folder
+  // (vita/README: ux0:data/opengoal/args.txt), or boot Jak 1 without a display.
+  auto vita_args = vita::runtime_args(argc, argv);
+  argc = (int)vita_args.size();
+  argv = vita_args.data();
+#endif
   ArgumentGuard u8_guard(argc, argv);
 
   // CLI flags
@@ -103,9 +131,12 @@ int main(int argc, char** argv) {
   int port_number = -1;
   fs::path project_path_override;
   fs::path user_config_dir_override;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   fs::path memcard_dir_override;
 #endif
+  std::string audio_dump_path;
+  int audio_dump_seconds = 0;
+  int headless_fps = 0;
   std::vector<std::string> game_args;
   CLI::App app{"OpenGOAL Game Runtime"};
   app.add_flag("--version", show_version, "Display the built revision");
@@ -134,11 +165,19 @@ int main(int argc, char** argv) {
                  "Specify the location of the 'data/' folder");
   app.add_option("--config-path", user_config_dir_override,
                  "Override the location where all user configuration and saves are saved");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   app.add_option("--memcard-path", memcard_dir_override,
                  "Keep every game's saves in this PS2 folder memory card, as a PS2 game's "
                  "folder, over --config-path");
 #endif
+  app.add_option("--audio-dump", audio_dump_path,
+                 "Also write what the sound mixer outputs to this WAV file, and the sounds it "
+                 "starts to a .events.txt file next to it (to compare audio between platforms)");
+  app.add_option("--headless-fps", headless_fps,
+                 "With --no-display, pace the game at this many frames a second (default: as fast "
+                 "as it runs)");
+  app.add_option("--audio-dump-seconds", audio_dump_seconds,
+                 "Stop the --audio-dump after this many seconds of audio (default: no limit)");
   app.footer(game_arg_documentation());
   app.add_option("Game Args", game_args,
                  "Remaining arguments (after '--') that are passed-through to the game itself");
@@ -159,18 +198,23 @@ int main(int argc, char** argv) {
     lg::info("Overriding config directory with: {}", user_config_dir_override.string());
     file_util::override_user_config_dir(user_config_dir_override, !disable_save_location_override);
   }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__vita__)
   if (!memcard_dir_override.empty()) {
     lg::info("Keeping saves in memory card: {}", memcard_dir_override.string());
     file_util::override_user_memcard_dir(memcard_dir_override);
   }
 #endif
+  if (!audio_dump_path.empty()) {
+    snd::set_output_dump(audio_dump_path, audio_dump_seconds);
+  }
+  Gfx::set_headless_fps(headless_fps);
 
   if (show_version) {
     lg::print("{}", build_revision());
     return 0;
   }
 
+#ifndef __vita__
   if (!gpu_test.empty() && !gpu_test_out_path.empty()) {
     const auto output = tests::run_gpu_test(gpu_test);
     json data = output;
@@ -181,6 +225,7 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+#endif
 
   prof().set_enable(enable_profiling);
   prof().set_waiting_for_event(profile_until_event);
@@ -190,12 +235,12 @@ int main(int argc, char** argv) {
   game_options.disable_display = disable_display;
   game_options.game_version = game_name_to_version(game_name);
   game_options.server_port =
-      port_number <= 0 ? DECI2_PORT - 1 + (int)game_options.game_version : port_number;
+      port_number <= 0 ? deci2_base_port() - 1 + (int)game_options.game_version : port_number;
 
   // Figure out if the CPU has AVX2 to enable higher performance AVX2 versions of functions.
   setup_cpu_info();
-#if defined(__aarch64__)
-  // ARM64 GOAL code needs NEON instead of AVX.
+#if defined(__aarch64__) || defined(__vita__)
+  // ARM64 GOAL code needs NEON instead of AVX (and the Vita runs no GOAL code from memory).
   if (!get_cpu_info().has_neon) {
     lg::info("Your CPU does not support NEON, which is required for OpenGOAL.");
     dialogs::create_error_message_dialog(

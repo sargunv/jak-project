@@ -1118,7 +1118,14 @@
 (defun pc-draw-bones ((dc draw-control) (dma-buf pointer) (matrix-buf pointer))
   "Add a dma packet to tell the PC renderer which model we are renderering."
   (let* ((use-flags (new 'stack-no-clear 'array 'uint8 7))
-         (blerc-weights (new 'stack-no-clear 'array 'float 40))
+         ;; Vita port (as Jak 1's bones.gc, from jak-vita, ISC): zero the blerc weights. Only the
+         ;; model's own are filled in, but pc-merc-draw-request copies all 40 into the DMA chain,
+         ;; so the rest was stack garbage that differs between goalc's code and goal2c's. The
+         ;; renderer doesn't read them; zeroing keeps frames deterministic.
+         (blerc-weights (let ((weights (new 'stack-no-clear 'array 'float 40)))
+                          (dotimes (bw-i 40)
+                            (set! (-> weights bw-i) 0.0))
+                          weights))
          (mctrl (-> dc mgeo))
          (buckets (-> (scratchpad-object foreground-work) grid level-buckets (-> (scratchpad-object foreground-work) draw-index-map (-> dc level-index))))
          (has-ripple-or-texscroll #f)

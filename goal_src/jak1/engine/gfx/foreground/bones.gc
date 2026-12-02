@@ -1219,6 +1219,12 @@
                   ;; if pc rendering code needs to update merc vertices
                   (pc-merc-vtx-update #f)
                   (blerc-weights (new 'stack-no-clear 'array 'float 40)))
+              ;; Vita port (from jak-vita, github.com/Diegoio68/jak-vita, ISC): zero the blerc weights.
+              ;; Only the model's own are filled in below, but pc-merc-draw-request copies all 40 into
+              ;; the DMA chain, so the rest was stack garbage that differs between goalc's code and
+              ;; goal2c's. The renderer doesn't read them; zeroing keeps frames deterministic.
+              (dotimes (bw-i 40)
+                (set! (-> blerc-weights bw-i) 0.0))
               ;; loop over effects, and set them up/pick renderers.
               (dotimes (effect-idx (the-as int (-> geom header effect-count)))
                 ;; check if this "effect" uses texture scrolling

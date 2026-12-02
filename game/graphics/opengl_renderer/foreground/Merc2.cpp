@@ -5,6 +5,7 @@
 #include "common/util/simd_util.h"
 
 #include "game/graphics/opengl_renderer/EyeRenderer.h"
+#include "game/graphics/opengl_renderer/FrameCapture.h"
 #include "game/graphics/opengl_renderer/background/background_common.h"
 
 #include "third-party/imgui/imgui.h"
@@ -63,9 +64,21 @@ Merc2::Merc2(ShaderLibrary& shaders, const std::vector<GLuint>* anim_slot_array)
 
   // zero initialize the bone buffer.
   std::vector<u8> temp(MAX_SHADER_BONE_VECTORS * sizeof(math::Vector4f));
+#ifndef __vita__
   glBufferData(GL_UNIFORM_BUFFER, MAX_SHADER_BONE_VECTORS * sizeof(math::Vector4f), temp.data(),
                GL_DYNAMIC_DRAW);
+#endif
   glBindBuffer(GL_UNIFORM_BUFFER, 0);
+#ifdef __vita__
+  // the ring takes the bone buffer's place for the draws (bones_for_draws)
+  glGenBuffers(VITA_BONE_BUFFERS, m_vita_bones);
+  for (GLuint b : m_vita_bones) {
+    glBindBuffer(GL_UNIFORM_BUFFER, b);
+    glBufferData(GL_UNIFORM_BUFFER, MAX_SHADER_BONE_VECTORS * sizeof(math::Vector4f), temp.data(),
+                 GL_DYNAMIC_DRAW);
+  }
+  glBindBuffer(GL_UNIFORM_BUFFER, 0);
+#endif
 
   // annoyingly, glBindBufferRange can have alignment restrictions that vary per platform.
   // the GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT gives us the minimum alignment for views into the bone
@@ -109,6 +122,9 @@ Merc2::~Merc2() {
   }
 
   glDeleteBuffers(1, &m_bones_buffer);
+#ifdef __vita__
+  glDeleteBuffers(VITA_BONE_BUFFERS, m_vita_bones);
+#endif
   glDeleteVertexArrays(1, &m_vao);
 }
 
@@ -269,6 +285,8 @@ void Merc2::model_mod_draws(int num_effects,
     memcpy(&frag_ctrl_goal, merc_effect + 4, 4);
     const u8* frag = ee0 + frag_goal;
     const u8* frag_ctrl = ee0 + frag_ctrl_goal;
+    const u8* frag_start = frag;
+    const u8* frag_ctrl_start = frag_ctrl;
 
     // loop over frags
     u32 vidx = 0;
@@ -356,6 +374,13 @@ void Merc2::model_mod_draws(int num_effects,
         frag += mm_qwc_count * 16;
       }
 
+      if (m_capture) {
+        // the effect's header and the fragments this read, for a frame capture
+        m_capture->add_range(goal_addr, 32);
+        m_capture->add_range(frag_goal, u32(frag - frag_start));
+        m_capture->add_range(frag_ctrl_goal, u32(frag_ctrl - frag_ctrl_start));
+      }
+
       // sanity check
       if (effect.mod.expect_vidx_end != vidx) {
         fmt::print("---------- BAD {}/{}\n", effect.mod.expect_vidx_end, vidx);
@@ -416,7 +441,11 @@ void Merc2::handle_pc_model(const DmaTransfer& setup,
   // Look up the model by name in the loader.
   // This will return a reference to this model's data, plus a reference to the level's data
   // for stuff shared between models of the same level
+  m_capture = render_state->capture;
   auto model_ref = render_state->loader->get_merc_model(name);
+  if (model_ref && m_capture) {
+    m_capture->note_level(model_ref->level->level->level_name);
+  }
   if (!model_ref) {
     // it can fail, if the game is faster than the loader. In this case, we just don't draw.
     stats->num_missing_models++;
@@ -518,6 +547,9 @@ void Merc2::handle_pc_model(const DmaTransfer& setup,
     memcpy(&addr, &matrix_array[i * 4], 4);
     const u8* real_addr = setup.data - setup.data_offset + addr;
     ASSERT(input_data[i] < MAX_SKEL_BONES);
+    if (render_state->capture) {
+      render_state->capture->add_range(addr, sizeof(MercMat));
+    }
     // get the matrix data
     memcpy(&skel_matrix_buffer[input_data[i]], real_addr, sizeof(MercMat));
   }
@@ -1179,10 +1211,48 @@ void Merc2::setup_merc_vao() {
   );
 }
 
+#ifdef __vita__
+//! This flush's bones into this frame's buffer of the ring, after the frame's earlier flushes'
+//! (m_vita_bone_base is where they start); the buffer the draws bind.
+GLuint Merc2::vita_upload_bones(u64 frame) {
+  if (frame != m_vita_bone_frame) {
+    m_vita_bone_frame = frame;
+    m_vita_bone_ring = (m_vita_bone_ring + 1) % VITA_BONE_BUFFERS;
+    m_vita_bone_used = 0;
+  }
+  const u32 align = std::max<size_t>(m_opengl_buffer_alignment, 1);
+  u32 base = (m_vita_bone_used + align - 1) / align * align;
+  if (base + m_next_free_bone_vector > MAX_SHADER_BONE_VECTORS) {
+    // the frame's buffer is full: the next one (a frame less of the ring is left for the GPU)
+    m_vita_bone_ring = (m_vita_bone_ring + 1) % VITA_BONE_BUFFERS;
+    base = 0;
+  }
+  m_vita_bone_base = base;
+  m_vita_bone_used = base + m_next_free_bone_vector;
+  const GLuint buffer = m_vita_bones[m_vita_bone_ring];
+  if (m_next_free_bone_vector) {
+    glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+    void* dst = glMapBufferRange(GL_UNIFORM_BUFFER, base * sizeof(math::Vector4f),
+                                 m_next_free_bone_vector * sizeof(math::Vector4f),
+                                 GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    if (dst) {
+      memcpy(dst, m_shader_bone_vector_buffer, m_next_free_bone_vector * sizeof(math::Vector4f));
+    }
+    glUnmapBuffer(GL_UNIFORM_BUFFER);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+  }
+  return buffer;
+}
+#endif
+
 void Merc2::flush_draw_buckets(SharedRenderState* render_state,
                                ScopedProfilerNode& prof,
                                MercDebugStats* stats) {
   stats->num_draw_flush++;
+#ifdef __vita__
+  // once for the flush: every level's draws index the same bones
+  m_vita_bone_bound = vita_upload_bones(render_state->frame_idx);
+#endif
   for (u32 li = 0; li < m_next_free_level_bucket; li++) {
     const auto& lev_bucket = m_level_draw_buckets[li];
     const auto* lev = lev_bucket.level;
@@ -1192,10 +1262,12 @@ void Merc2::flush_draw_buckets(SharedRenderState* render_state,
     setup_merc_vao();
     stats->num_bones_uploaded += m_next_free_bone_vector;
 
+#ifndef __vita__
     glBindBuffer(GL_UNIFORM_BUFFER, m_bones_buffer);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, m_next_free_bone_vector * sizeof(math::Vector4f),
                     m_shader_bone_vector_buffer);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
+#endif
 
     switch_to_merc2(render_state);
     do_draws(lev_bucket.draws.data(), lev, lev_bucket.next_free_draw, m_merc_uniforms, prof, false,
@@ -1323,8 +1395,9 @@ void Merc2::do_draws(const Draw* draw_array,
 
       prof.add_draw_call(2);
       prof.add_tri(draw.num_triangles * 2);
-      glBindBufferRange(GL_UNIFORM_BUFFER, 1, m_bones_buffer,
-                        sizeof(math::Vector4f) * draw.first_bone, 128 * sizeof(ShaderMercMat));
+      glBindBufferRange(GL_UNIFORM_BUFFER, 1, bones_for_draws(),
+                        sizeof(math::Vector4f) * (draw.first_bone + vita_bone_base()),
+                        128 * sizeof(ShaderMercMat));
       // draw rgb
       const auto& l1_dir = m_lights_buffer[draw.light_idx].direction1;
       math::Vector4f l1_dir_f(l1_dir.x(), l1_dir.y(), l1_dir.z(), 1);
@@ -1345,8 +1418,9 @@ void Merc2::do_draws(const Draw* draw_array,
       setup_opengl_from_draw_mode(draw.mode, GL_TEXTURE0, use_mipmaps_for_filtering);
       prof.add_draw_call();
       prof.add_tri(draw.num_triangles);
-      glBindBufferRange(GL_UNIFORM_BUFFER, 1, m_bones_buffer,
-                        sizeof(math::Vector4f) * draw.first_bone, 128 * sizeof(ShaderMercMat));
+      glBindBufferRange(GL_UNIFORM_BUFFER, 1, bones_for_draws(),
+                        sizeof(math::Vector4f) * (draw.first_bone + vita_bone_base()),
+                        128 * sizeof(ShaderMercMat));
       glDrawElements(draw.no_strip ? GL_TRIANGLES : GL_TRIANGLE_STRIP, draw.index_count,
                      GL_UNSIGNED_INT, (void*)(sizeof(u32) * draw.first_index));
     }

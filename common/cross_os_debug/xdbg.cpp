@@ -740,8 +740,8 @@ bool set_regs_now(const ThreadID& tid, const Regs& out) {
   // todo, set fprs.
   return true;
 }
-#elif __APPLE__
-// macOS debugger backend is not implemented
+#elif defined(__APPLE__) || defined(__vita__)
+// macOS (and Vita) debugger backend is not implemented
 ThreadID::ThreadID(const std::string& str) {}
 
 std::string ThreadID::to_string() const {

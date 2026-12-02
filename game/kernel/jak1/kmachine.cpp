@@ -12,14 +12,17 @@
 
 #include "common/log/log.h"
 #include "common/symbols.h"
+#include "common/util/Assert.h"
 #include "common/util/FileUtil.h"
 #include "common/util/string_util.h"
 
 #include "game/external/discord_jak1.h"
+#include "game/goal2c/goal2c_jak1.h"
 #include "game/graphics/display.h"
 #include "game/graphics/gfx.h"
 #include "game/graphics/sceGraphicsInterface.h"
 #include "game/kernel/common/fileio.h"
+#include "game/kernel/common/goal_c_fn.h"
 #include "game/kernel/common/kboot.h"
 #include "game/kernel/common/kdgo.h"
 #include "game/kernel/common/kdsnetm.h"
@@ -307,6 +310,10 @@ int InitMachine() {
   kinitheap(kglobalheap, Ptr<u8>(HEAP_START), global_heap_size);
 
   // initialize the debug heap, if appropriate
+#ifdef __vita__
+  ASSERT_MSG(!MasterDebug || DEBUG_HEAP_START < (u32)EE_MAIN_MEM_SIZE,
+             "the Vita's GOAL memory has no room for the debug heap: boot without -debug");
+#endif
   if (MasterDebug) {
     u32 debug_heap_size = debug_heap_end - DEBUG_HEAP_START;
     kinitheap(kdebugheap, Ptr<u8>(DEBUG_HEAP_START), debug_heap_size);
@@ -543,19 +550,32 @@ void InitMachine_PCPort() {
   // Game specific functions
   // Called from the game thread at each frame to tell the PC rendering code which levels to start
   // loading. The loader internally handles locking.
-  make_function_symbol_from_c("__pc-set-levels", (void*)pc_set_levels);
+  make_function_symbol_from_c("__pc-set-levels", GOAL_C_FN(pc_set_levels));
 
-  make_function_symbol_from_c("pc-discord-rpc-update", (void*)update_discord_rpc);
+  make_function_symbol_from_c("pc-discord-rpc-update", GOAL_C_FN(update_discord_rpc));
 
   // setup string constants
   // TODO - these may be able to be moved into `init_common_pc_port_functions` but it's trickier
   // since they are accessing the Ptr's value
+  // goal2c deterministic mode: each string takes 256 bytes of the global heap whatever its length
+  // (paths differ between machines), so the heap's layout, and the game-state hashes, compare
+  // between machines (a desktop and the Vita: vita/scripts/vita-replay.py)
+  auto pc_string = [](const std::string& s) -> u64 {
+    if (!goal2c_runtime::deterministic_mode()) {
+      return make_string_from_c(s.c_str());
+    }
+    u64 mem = make_string(255);
+    u32 n = (u32)std::min<size_t>(s.size(), 255);
+    *Ptr<u32>(mem).c() = n;
+    memcpy(Ptr<u8>(mem + 4).c(), s.data(), n);
+    *Ptr<u8>(mem + 4 + n).c() = 0;
+    return mem;
+  };
   auto user_dir_path = file_util::get_user_config_dir();
-  intern_from_c("*pc-user-dir-base-path*")->value =
-      make_string_from_c(user_dir_path.string().c_str());
+  intern_from_c("*pc-user-dir-base-path*")->value = pc_string(user_dir_path.string());
   auto settings_path = file_util::get_user_settings_dir(g_game_version);
-  intern_from_c("*pc-settings-folder*")->value = make_string_from_c(settings_path.string().c_str());
-  intern_from_c("*pc-settings-built-sha*")->value = make_string_from_c(build_revision().c_str());
+  intern_from_c("*pc-settings-folder*")->value = pc_string(settings_path.string());
+  intern_from_c("*pc-settings-built-sha*")->value = pc_string(build_revision());
 }
 
 /*!
@@ -566,36 +586,38 @@ void InitMachine_PCPort() {
  * which should prepare the game engine.
  */
 void InitMachineScheme() {
-  make_function_symbol_from_c("put-display-env", (void*)PutDisplayEnv);       // used in drawable
-  make_function_symbol_from_c("syncv", (void*)sceGsSyncV);                    // used in drawable
-  make_function_symbol_from_c("sync-path", (void*)sceGsSyncPath);             // used
-  make_function_symbol_from_c("reset-path", (void*)sceGsResetPath);           // used in dma
-  make_function_symbol_from_c("reset-graph", (void*)sceGsResetGraph);         // used
-  make_function_symbol_from_c("dma-sync", (void*)sceDmaSync);                 // used
-  make_function_symbol_from_c("gs-put-imr", (void*)sceGsPutIMR);              // unused
-  make_function_symbol_from_c("gs-get-imr", (void*)sceGsGetIMR);              // unused
-  make_function_symbol_from_c("gs-store-image", (void*)sceGsExecStoreImage);  // used
-  make_function_symbol_from_c("flush-cache", (void*)FlushCache);              // used
-  make_function_symbol_from_c("cpad-open", (void*)CPadOpen);                  // used
-  make_function_symbol_from_c("cpad-get-data", (void*)CPadGetData);           // used
-  make_function_symbol_from_c("install-handler", (void*)InstallHandler);      // used
-  make_function_symbol_from_c("install-debug-handler", (void*)InstallDebugHandler);       // used
-  make_function_symbol_from_c("file-stream-open", (void*)kopen);                          // used
-  make_function_symbol_from_c("file-stream-close", (void*)kclose);                        // used
-  make_function_symbol_from_c("file-stream-length", (void*)klength);                      // used
-  make_function_symbol_from_c("file-stream-seek", (void*)kseek);                          // unused
-  make_function_symbol_from_c("file-stream-read", (void*)kread);                          // used
-  make_function_symbol_from_c("file-stream-write", (void*)kwrite);                        // used
-  make_function_symbol_from_c("scf-get-language", (void*)DecodeLanguage);                 // used
-  make_function_symbol_from_c("scf-get-time", (void*)DecodeTime);                         // used
-  make_function_symbol_from_c("scf-get-aspect", (void*)DecodeAspect);                     // used
-  make_function_symbol_from_c("scf-get-volume", (void*)DecodeVolume);                     // used
-  make_function_symbol_from_c("scf-get-territory", (void*)DecodeTerritory);               // used
-  make_function_symbol_from_c("scf-get-timeout", (void*)DecodeTimeout);                   // used
-  make_function_symbol_from_c("scf-get-inactive-timeout", (void*)DecodeInactiveTimeout);  // used
-  make_function_symbol_from_c("dma-to-iop", (void*)dma_to_iop);                           // unused
-  make_function_symbol_from_c("kernel-shutdown", (void*)jak1::KernelShutdown);  // used TODO jak1
-  make_function_symbol_from_c("aybabtu", (void*)sceCdMmode);                    // used
+  make_function_symbol_from_c("put-display-env", GOAL_C_FN(PutDisplayEnv));  // used in drawable
+  make_function_symbol_from_c("syncv", GOAL_C_FN(sceGsSyncV));               // used in drawable
+  make_function_symbol_from_c("sync-path", GOAL_C_FN(sceGsSyncPath));        // used
+  make_function_symbol_from_c("reset-path", GOAL_C_FN(sceGsResetPath));      // used in dma
+  make_function_symbol_from_c("reset-graph", GOAL_C_FN(sceGsResetGraph));    // used
+  make_function_symbol_from_c("dma-sync", GOAL_C_FN(sceDmaSync));            // used
+  make_function_symbol_from_c("gs-put-imr", GOAL_C_FN(sceGsPutIMR));         // unused
+  make_function_symbol_from_c("gs-get-imr", GOAL_C_FN(sceGsGetIMR));         // unused
+  make_function_symbol_from_c("gs-store-image", GOAL_C_FN(sceGsExecStoreImage));         // used
+  make_function_symbol_from_c("flush-cache", GOAL_C_FN(FlushCache));                     // used
+  make_function_symbol_from_c("cpad-open", GOAL_C_FN(CPadOpen));                         // used
+  make_function_symbol_from_c("cpad-get-data", GOAL_C_FN(CPadGetData));                  // used
+  make_function_symbol_from_c("install-handler", GOAL_C_FN(InstallHandler));             // used
+  make_function_symbol_from_c("install-debug-handler", GOAL_C_FN(InstallDebugHandler));  // used
+  make_function_symbol_from_c("file-stream-open", GOAL_C_FN(kopen));                     // used
+  make_function_symbol_from_c("file-stream-close", GOAL_C_FN(kclose));                   // used
+  make_function_symbol_from_c("file-stream-length", GOAL_C_FN(klength));                 // used
+  make_function_symbol_from_c("file-stream-seek", GOAL_C_FN(kseek));                     // unused
+  make_function_symbol_from_c("file-stream-read", GOAL_C_FN(kread));                     // used
+  make_function_symbol_from_c("file-stream-write", GOAL_C_FN(kwrite));                   // used
+  make_function_symbol_from_c("scf-get-language", GOAL_C_FN(DecodeLanguage));            // used
+  make_function_symbol_from_c("scf-get-time", GOAL_C_FN(DecodeTime));                    // used
+  make_function_symbol_from_c("scf-get-aspect", GOAL_C_FN(DecodeAspect));                // used
+  make_function_symbol_from_c("scf-get-volume", GOAL_C_FN(DecodeVolume));                // used
+  make_function_symbol_from_c("scf-get-territory", GOAL_C_FN(DecodeTerritory));          // used
+  make_function_symbol_from_c("scf-get-timeout", GOAL_C_FN(DecodeTimeout));              // used
+  make_function_symbol_from_c("scf-get-inactive-timeout",
+                              GOAL_C_FN(DecodeInactiveTimeout));     // used
+  make_function_symbol_from_c("dma-to-iop", GOAL_C_FN(dma_to_iop));  // unused
+  make_function_symbol_from_c("kernel-shutdown",
+                              GOAL_C_FN(jak1::KernelShutdown));   // used TODO jak1
+  make_function_symbol_from_c("aybabtu", GOAL_C_FN(sceCdMmode));  // used
 
   InitMachine_PCPort();
   InitSoundScheme();
