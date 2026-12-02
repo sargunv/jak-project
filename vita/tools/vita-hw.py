@@ -146,7 +146,19 @@ def main():
                 if size(f, rp) == os.path.getsize(lp):
                     skipped += 1
                     continue
-                put(f, lp, rp)
+                # Wi-Fi drops connections now and then: reconnect and send the file again
+                for attempt in range(6):
+                    try:
+                        put(f, lp, rp)
+                        break
+                    except (OSError, EOFError, ftplib.Error) as e:
+                        if attempt == 5:
+                            raise
+                        print(f"({rp}: {e}; retrying)", flush=True)
+                        with contextlib.suppress(OSError, EOFError, ftplib.Error):
+                            f.close()
+                        time.sleep(5 * (attempt + 1))
+                        f = ftp()
                 n += 1
                 print(f"{rp} ({os.path.getsize(lp) >> 10} KB)", flush=True)
         print(f"uploaded {n}, already there {skipped}")
