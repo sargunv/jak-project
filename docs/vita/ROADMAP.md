@@ -170,6 +170,22 @@ First, the user's reports from the screenshots (all games):
    compare with the desktop at the same continue point), then fix under
    `__vita__`, and check Jak 2's ocean too.
 
+Shaders compiled ahead of time:
+
+1. Ship compiled shaders in the VPK, as retail games do. Now the first start
+   compiles every shader on the Vita with libshacccg (several minutes on a Vita
+   Slim, a vitaGL logo spinning; about 60 s in Vita3K), and every user must
+   first extract `libshacccg.suprx` with ShaRKF00D. vitaGL's shader cache
+   (`vglSetShaderCachePath`, `ux0:data/opengoal/shader-cache`) keeps what it
+   compiled, so: generate the cache at build time (in Vita3K, which runs the
+   same libshacccg; or taken from a Vita), pack it into the VPK or the bundle,
+   and have vitaGL find it on a user's first start. A check must show every
+   shader the game draws is a cache hit (the key is the shader text the runtime
+   sends, so any change to a shader or its translation regenerates the cache).
+   Then find out whether vitaGL can start without libshacccg when every shader
+   is cached (it loads the module at init), which would drop the ShaRKF00D step;
+   Sony's compiler itself can't be shipped. Do it for all three games.
+
 Jak 3:
 
 1. Jak 3's memory margin with the display. `vita:suite --game jak3 --display`
