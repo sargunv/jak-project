@@ -7,6 +7,7 @@ under *main and its kernel plugin under *KERNEL in ur0:tai/config.txt). Set VITA
   vita-hw.py ping
   vita-hw.py put <local> <ux0:remote>        upload a file (folders are created)
   vita-hw.py put-dir <local-dir> <ux0:dir>   upload a folder, skipping same-size files already there
+  vita-hw.py progress <local-dir> <ux0:dir>  how much of a folder is on the Vita already
   vita-hw.py get <ux0:remote> <local>        download a file
   vita-hw.py ls <ux0:dir>
   vita-hw.py rm <ux0:remote>
@@ -147,9 +148,22 @@ def main():
                     continue
                 put(f, lp, rp)
                 n += 1
-                print(f"{rp} ({os.path.getsize(lp) >> 10} KB)")
+                print(f"{rp} ({os.path.getsize(lp) >> 10} KB)", flush=True)
         print(f"uploaded {n}, already there {skipped}")
         f.quit()
+    elif op == "progress":
+        f = ftp()
+        base = remote(args[1]).rstrip("/")
+        tot = done = n = nd = 0
+        for root, _, files in os.walk(args[0]):
+            for name in files:
+                lp = os.path.join(root, name)
+                sz = os.path.getsize(lp)
+                tot, n = tot + sz, n + 1
+                if size(f, base + "/" + os.path.relpath(lp, args[0]).replace(os.sep, "/")) == sz:
+                    done, nd = done + sz, nd + 1
+        f.quit()
+        print(f"{nd} of {n} files, {done >> 20} of {tot >> 20} MB ({100 * done // max(tot, 1)}%)")
     elif op == "get":
         f = ftp()
         get(f, remote(args[0]), args[1])
