@@ -267,6 +267,11 @@ void DisplayManager::set_display_mode(game_settings::DisplaySettings::DisplayMod
   m_display_settings.save_settings();
   return;
 #endif
+  // OG_FORCE_WINDOWED: automated checks that need the display keep the game in a window, whatever
+  // mode the settings or the game ask for, so it never covers the screen of someone at the machine.
+  if (std::getenv("OG_FORCE_WINDOWED")) {
+    mode = game_settings::DisplaySettings::DisplayMode::Windowed;
+  }
   // https://wiki.libsdl.org/SDL3/SDL_SetWindowFullscreen
   int result = 0;
   switch (mode) {

@@ -58,6 +58,7 @@ def capture(place: str, frame: int, out: pathlib.Path, game: str = "jak1") -> No
         OG_SCREENSHOT_FRAMES=str(frame),
         OG_FRAME_CAPTURE_FRAMES=str(frame),
         OG_SCREENSHOT_DIR=str(out),
+        OG_FORCE_WINDOWED="1",  # never fullscreen: someone may be using this machine
     )
     # a free port: other runs of the game may be up at the same time
     with socket.socket() as s:
