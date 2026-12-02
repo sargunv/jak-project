@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vitaGL.h>
 
 // The Vita's textures are at most 4096 texels wide, and the renderer's 1D textures are up to 8192
@@ -302,6 +303,15 @@ void og_vita_gl_memory(size_t* static_buffers, size_t* stream_buffers, size_t* t
 // pools
 void og_vita_gl_buffer_places(size_t* video, size_t* heap, size_t* pools);
 void og_vita_count_texture(size_t bytes);
+// The renderers' per-frame buffer uploads (vitagl_compat.cpp): at each frame's end, and the most
+// in a frame since the last take, with that frame's biggest renderer in top
+void og_vita_upload_frame_end();
+// the stream buffers' bytes by the renderer that made them, biggest first
+std::string og_vita_stream_buffers_by_renderer();
+uint64_t og_vita_take_upload_peak(std::string* top);
+// and where vitaGL put the bound 2D texture (after each of its glTexImage2D)
+void og_vita_place_texture();
+void og_vita_gl_texture_places(size_t* video, size_t* heap, size_t* pools);
 // Deletes only names that were made and not deleted yet (vitagl_compat.cpp).
 void og_vita_gen_buffers(GLsizei n, GLuint* buffers);
 void og_vita_gen_textures(GLsizei n, GLuint* textures);
@@ -340,6 +350,9 @@ inline void og_glTexImage2D(GLenum target,
                               : texels * og_vita_bytes_per_texel(format, type));
   }
   glTexImage2D(target, level, internal_format, width, height, border, format, type, pixels);
+  if (target == GL_TEXTURE_2D) {
+    og_vita_place_texture();  // again for each mipmap: vitaGL may move the texture to add it
+  }
 }
 #define glTexImage2D og_glTexImage2D
 

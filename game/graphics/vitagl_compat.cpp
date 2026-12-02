@@ -406,13 +406,16 @@ struct Allocation {
   size_t bytes = 0;
   bool stream = false;
   int where = 0;  // kWhere*
+  std::string renderer;  // the bucket renderer that made it
 };
 std::unordered_map<GLuint, Allocation> g_buffer_bytes;
 std::unordered_map<GLuint, size_t> g_texture_bytes;
+std::unordered_map<GLuint, int> g_texture_where;  // kWhere* of each counted texture
 size_t g_static_total = 0, g_stream_total = 0, g_texture_total = 0;
 // where vitaGL put a buffer: video memory, newlib's heap (its fallback), or its main memory pools
 enum { kWhereVideo, kWhereHeap, kWherePool, kWhereCount };
 size_t g_where_total[kWhereCount] = {};
+size_t g_texture_where_total[kWhereCount] = {};
 
 int where_is(const void* ptr) {
   static SceUID heap = -1;
@@ -445,6 +448,32 @@ void og_vita_gl_memory(size_t* static_buffers, size_t* stream_buffers, size_t* t
   *static_buffers = g_static_total;
   *stream_buffers = g_stream_total;
   *textures = g_texture_total;
+}
+
+void og_vita_gl_texture_places(size_t* video, size_t* heap, size_t* pools) {
+  *video = g_texture_where_total[kWhereVideo];
+  *heap = g_texture_where_total[kWhereHeap];
+  *pools = g_texture_where_total[kWherePool];
+}
+
+std::string og_vita_stream_buffers_by_renderer() {
+  std::unordered_map<std::string, size_t> by;
+  for (auto& [name, a] : g_buffer_bytes) {
+    if (a.stream) {
+      by[a.renderer.empty() ? "-" : a.renderer] += a.bytes;
+    }
+  }
+  std::vector<std::pair<size_t, std::string>> sorted;
+  for (auto& [r, b] : by) {
+    sorted.emplace_back(b, r);
+  }
+  std::sort(sorted.rbegin(), sorted.rend());
+  std::string out;
+  for (size_t i = 0; i < sorted.size() && i < 10; i++) {
+    out += fmt::format("{}{} {:.1f} MB", i ? ", " : "", sorted[i].second,
+                       sorted[i].first / 1048576.0);
+  }
+  return out;
 }
 
 void og_vita_gl_buffer_places(size_t* video, size_t* heap, size_t* pools) {
@@ -510,6 +539,11 @@ void og_vita_delete_textures(GLsizei n, const GLuint* textures) {
     auto it = g_texture_bytes.find(textures[i]);
     if (it != g_texture_bytes.end()) {
       g_texture_total -= it->second;
+      auto w = g_texture_where.find(textures[i]);
+      if (w != g_texture_where.end()) {
+        g_texture_where_total[w->second] -= it->second;
+        g_texture_where.erase(w);
+      }
       g_texture_bytes.erase(it);
     }
   }
@@ -527,6 +561,22 @@ void report_remade(const char* what, size_t bytes) {
 }
 }  // namespace
 
+void og_vita_place_texture() {
+  const GLuint name = bound(GL_TEXTURE_BINDING_2D);
+  auto bytes = g_texture_bytes.find(name);
+  const void* data = vglGetTexDataPointer(GL_TEXTURE_2D);
+  if (bytes == g_texture_bytes.end() || !data) {
+    return;
+  }
+  auto w = g_texture_where.find(name);
+  if (w != g_texture_where.end()) {
+    g_texture_where_total[w->second] -= bytes->second;
+  }
+  const int where = where_is(data);
+  g_texture_where[name] = where;
+  g_texture_where_total[where] += bytes->second;
+}
+
 void og_vita_count_texture(size_t bytes) {
   const GLuint name = bound(GL_TEXTURE_BINDING_2D);
   auto& entry = g_texture_bytes[name];
@@ -538,6 +588,40 @@ void og_vita_count_texture(size_t bytes) {
   }
   g_texture_total += bytes - entry;
   entry = bytes;
+}
+
+namespace {
+// What vitaGL allocated this frame for the renderers' buffer uploads, by renderer: each
+// glBufferData of a buffer drawn in the last frames gets new memory (the old is freed 4 frames
+// later), and so does each glBufferSubData, for the whole buffer
+std::unordered_map<std::string, uint64_t> g_frame_uploads;
+uint64_t g_upload_peak = 0;     // the most in one frame since og_vita_take_upload_peak
+std::string g_upload_peak_top;  // that frame's biggest, by renderer
+}  // namespace
+
+void og_vita_upload_frame_end() {
+  uint64_t total = 0, top = 0;
+  const std::string* top_name = nullptr;
+  for (auto& [name, bytes] : g_frame_uploads) {
+    total += bytes;
+    if (bytes > top) {
+      top = bytes;
+      top_name = &name;
+    }
+  }
+  if (total > g_upload_peak) {
+    g_upload_peak = total;
+    g_upload_peak_top = top_name ? fmt::format("{} {:.1f} MB", *top_name, top / 1048576.0) : "";
+  }
+  g_frame_uploads.clear();
+}
+
+uint64_t og_vita_take_upload_peak(std::string* top) {
+  const uint64_t peak = g_upload_peak;
+  *top = g_upload_peak_top;
+  g_upload_peak = 0;
+  g_upload_peak_top.clear();
+  return peak;
 }
 
 void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
@@ -560,6 +644,9 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
   // vitaGL hands empty buffers to sce_gxm as they are
   if (size > 0) {
     glBufferData(target, size, data, usage);
+    if (usage != GL_STATIC_DRAW) {
+      g_frame_uploads[g_current_renderer] += (uint64_t)size;
+    }
   }
   // the memory log's accounting
   const GLenum binding = target == GL_ELEMENT_ARRAY_BUFFER ? GL_ELEMENT_ARRAY_BUFFER_BINDING
@@ -572,6 +659,7 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
     g_where_total[a.where] -= a.bytes;
     a.bytes = size > 0 ? (size_t)size : 0;
     a.stream = usage != GL_STATIC_DRAW;
+    a.renderer = g_current_renderer;
     a.where = size > 0 ? where_is(reinterpret_cast<const og_vitagl_vbo_head*>(name)->ptr) : 0;
     if (size >= 128 * 1024 && copy_stats()) {
       auto& u = g_uploads[g_current_renderer];
@@ -628,6 +716,9 @@ void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, co
     auto it = g_buffer_bytes.find(bound(GL_ARRAY_BUFFER_BINDING));
     if (it != g_buffer_bytes.end() && !it->second.stream) {
       report_remade("static vertex buffer", it->second.bytes);
+    }
+    if (it != g_buffer_bytes.end() && it->second.stream) {
+      g_frame_uploads[g_current_renderer] += it->second.bytes;
     }
   }
   glBufferSubData(target, offset, size, data);

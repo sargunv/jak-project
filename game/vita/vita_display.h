@@ -29,7 +29,8 @@ void hold_next_frame(const char* marker);
 //! vsync, swaps don't wait.
 void set_frame_pacing(bool vsync, int target_fps);
 
-//! Logs what vitaGL's memory pools and the newlib heap have left.
-void log_gl_memory(const char* when);
+//! Logs what vitaGL's memory pools and the newlib heap have left. With probe (on the render
+//! thread, outside vitaGL), it also tries how much each of vitaGL's pools can still give.
+void log_gl_memory(const char* when, bool probe = true);
 
 }  // namespace vita

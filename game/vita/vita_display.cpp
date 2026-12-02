@@ -5,6 +5,7 @@
 
 #include "vita_display.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -96,7 +97,33 @@ void hold_next_frame(const char* marker) {
   g_hold_marker = marker;
 }
 
+}  // namespace vita
+
+// vitaGL's ring for each frame's temporary data (client indices, draws' uniforms), one per display
+// buffer: what spills past it is allocated from its pools and freed frames later
+extern "C" uint8_t* circular_data_pool[];
+extern "C" uint8_t* circular_data_pool_ptr[];
+extern "C" uint8_t* circular_data_pool_limit[];
+extern "C" int vgl_circular_idx;
+
+namespace vita {
+namespace {
+size_t g_ring_peak = 0;     // the most a frame put in it since the last memory line
+u32 g_ring_overruns = 0;    // frames that spilled past it since then
+size_t g_ring_spilled = 0;  // and the most one spilled
+}  // namespace
+
 void swap_buffers() {
+  {
+    const int i = vgl_circular_idx;
+    const size_t used = circular_data_pool_ptr[i] - circular_data_pool[i];
+    const size_t cap = circular_data_pool_limit[i] - circular_data_pool[i];
+    g_ring_peak = std::max(g_ring_peak, used);
+    if (used > cap) {
+      g_ring_overruns++;
+      g_ring_spilled = std::max(g_ring_spilled, used - cap);
+    }
+  }
   // OpenGL errors of the frame (vitaGL keeps the first one until it's read)
   static u64 frame = 0;
   static int logged = 0;
@@ -108,6 +135,7 @@ void swap_buffers() {
   }
   vglSwapBuffers(GL_FALSE);
   og_vita_gl_copy_stats_frame(frame);
+  og_vita_upload_frame_end();
   if (!g_hold_marker.empty()) {
     const char* env = std::getenv("OG_VITA_FRAME_HOLD");
     const int seconds = env ? std::atoi(env) : 0;
@@ -143,20 +171,78 @@ void set_frame_pacing(bool vsync, int target_fps) {
   }
 }
 
-void log_gl_memory(const char* when) {
+namespace {
+/*!
+ * What each of vitaGL's pools can still give: in 1 MB pieces, and its largest piece (to 64 KB),
+ * each allocated and freed again. vglMemFree's statistics are garbage in Vita3K.
+ */
+std::string probe_pools() {
+  static void* pieces[256];
+  std::string out;
+  const std::pair<vglMemType, const char*> pools[] = {
+      {VGL_MEM_VRAM, "video memory"}, {VGL_MEM_RAM, "main memory"}, {VGL_MEM_PHYCONT, "phycont"}};
+  for (auto& [type, name] : pools) {
+    size_t lo = 0, hi = 128 * MB;
+    while (hi - lo > 64 * 1024) {
+      const size_t mid = ((lo + hi) / 2) & ~(size_t)(64 * 1024 - 1);
+      if (void* a = vglAlloc(mid, type)) {
+        vglFree(a);
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    int n = 0;
+    while (n < 256 && (pieces[n] = vglAlloc(MB, type))) {
+      n++;
+    }
+    for (int i = 0; i < n; i++) {
+      vglFree(pieces[i]);
+    }
+    out += fmt::format("{}{} {} MB (largest {:.1f})", out.empty() ? "" : ", ", name, n,
+                       lo / (double)MB);
+  }
+  return out;
+}
+}  // namespace
+
+void log_gl_memory(const char* when, bool probe) {
   struct mallinfo mi = mallinfo();
   // vglMemFree isn't here: its pools' statistics are garbage in Vita3K. These are what the
   // renderer handed vitaGL.
-  size_t static_buffers, stream_buffers, textures, video, heap, pools;
+  size_t static_buffers, stream_buffers, textures, video, heap, pools, tex_video, tex_heap,
+      tex_pools;
   og_vita_gl_memory(&static_buffers, &stream_buffers, &textures);
   og_vita_gl_buffer_places(&video, &heap, &pools);
+  og_vita_gl_texture_places(&tex_video, &tex_heap, &tex_pools);
   lg::info(
       "[vita] memory ({}): heap used {} MB of {} MB (largest free block {} MB); main memory free "
       "{} MB; vitaGL holds {} MB static buffers, {} MB stream buffers ({} MB in video memory, {} "
-      "MB in the heap, {} MB in its pools), {} MB textures (first levels)",
+      "MB in the heap, {} MB in its pools), {} MB textures (first levels; with their mipmaps "
+      "{} MB in video memory, {} MB in the heap, {} MB in its pools)",
       when, (unsigned)(mi.uordblks / MB), (unsigned)(mi.arena / MB), largest_free_block() / MB,
       free_main_memory() / MB, static_buffers / MB, stream_buffers / MB, video / MB, heap / MB,
-      pools / MB, textures / MB);
+      pools / MB, textures / MB, tex_video / MB, tex_heap / MB, tex_pools / MB);
+  lg::info(
+      "[vita] vitaGL's frame data ring: at most {:.1f} of {:.1f} MB a frame since the last line, "
+      "{} frames past it (by up to {:.1f} MB)",
+      g_ring_peak / (double)MB,
+      (circular_data_pool_limit[0] - circular_data_pool[0]) / (double)MB, g_ring_overruns,
+      g_ring_spilled / (double)MB);
+  g_ring_peak = 0;
+  g_ring_overruns = 0;
+  g_ring_spilled = 0;
+  if (probe) {
+    lg::info("[vita] vitaGL's pools can still give: {}", probe_pools());
+  }
+  if (std::string(when) == "first frame") {
+    lg::info("[vita] stream buffers by renderer: {}", og_vita_stream_buffers_by_renderer());
+  }
+  std::string top;
+  const uint64_t uploads = og_vita_take_upload_peak(&top);
+  lg::info("[vita] the renderers' buffer uploads: at most {:.1f} MB in a frame since the last line "
+           "({})",
+           uploads / (double)MB, top);
 }
 
 }  // namespace vita
@@ -192,7 +278,7 @@ extern "C" void og_vitagl_alloc_failed(size_t size, int for_gpu, int stage) {
       (unsigned)(mi.arena / (1024 * 1024)), (unsigned)(largest / 1024),
       vita::free_main_memory() / (1024 * 1024));
   if (stage || logged <= 2) {
-    vita::log_gl_memory("failed allocation");
+    vita::log_gl_memory("failed allocation", false);
   }
 }
 
