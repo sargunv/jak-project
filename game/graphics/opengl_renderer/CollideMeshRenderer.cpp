@@ -238,6 +238,10 @@ void CollideMeshRenderer::init_pat_colors(GameVersion version) {
 }
 
 void CollideMeshRenderer::render(SharedRenderState* render_state, ScopedProfilerNode& prof) {
+#ifdef __vita__
+  // no collision mesh (the loader drops it) and no shader for it (Shader.cpp) on the Vita
+  return;
+#endif
   if (!render_state->has_pc_data) {
     return;
   }

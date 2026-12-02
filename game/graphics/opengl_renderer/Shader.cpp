@@ -177,18 +177,33 @@ std::vector<std::pair<std::string, u32>> ShaderLibrary::take_activation_counts()
 }
 
 ShaderLibrary::ShaderLibrary(GameVersion version) {
+#ifdef __vita__
+  // Shaders no renderer draws with, which libshacccg rejects (a switch, collision.vert's
+  // arrays): nothing makes a DirectRenderer2 or draws sprite_3d or the multi-unit direct shader,
+  // and the collision mesh is a debug view the Vita's loader has no data for. Compiling them
+  // failed at every start.
+  const auto skipped = [](ShaderId id) {
+    return id == ShaderId::DIRECT_BASIC_TEXTURED_MULTI_UNIT || id == ShaderId::SPRITE ||
+           id == ShaderId::DIRECT2 || id == ShaderId::COLLISION;
+  };
+#define OG_SHADER(id, name) \
+  if (!skipped(id))         \
+  at(id) = {name, version}
+#else
+#define OG_SHADER(id, name) at(id) = {name, version}
+#endif
   at(ShaderId::SOLID_COLOR) = {"solid_color", version};
   at(ShaderId::DIRECT_BASIC) = {"direct_basic", version};
   at(ShaderId::DIRECT_BASIC_TEXTURED) = {"direct_basic_textured", version};
-  at(ShaderId::DIRECT_BASIC_TEXTURED_MULTI_UNIT) = {"direct_basic_textured_multi_unit", version};
+  OG_SHADER(ShaderId::DIRECT_BASIC_TEXTURED_MULTI_UNIT, "direct_basic_textured_multi_unit");
   at(ShaderId::DEBUG_RED) = {"debug_red", version};
-  at(ShaderId::SPRITE) = {"sprite_3d", version};
+  OG_SHADER(ShaderId::SPRITE, "sprite_3d");
   at(ShaderId::SKY) = {"sky", version};
   at(ShaderId::SKY_BLEND) = {"sky_blend", version};
   at(ShaderId::TFRAG3) = {"tfrag3", version};
   at(ShaderId::TFRAG3_NO_TEX) = {"tfrag3_no_tex", version};
   at(ShaderId::SPRITE3) = {"sprite3_3d", version};
-  at(ShaderId::DIRECT2) = {"direct2", version};
+  OG_SHADER(ShaderId::DIRECT2, "direct2");
   at(ShaderId::EYE) = {"eye", version};
   at(ShaderId::GENERIC) = {"generic", version};
   at(ShaderId::OCEAN_TEXTURE) = {"ocean_texture", version};
@@ -196,7 +211,7 @@ ShaderLibrary::ShaderLibrary(GameVersion version) {
   at(ShaderId::OCEAN_COMMON) = {"ocean_common", version};
   at(ShaderId::SHRUB) = {"shrub", version};
   at(ShaderId::SHADOW) = {"shadow", version};
-  at(ShaderId::COLLISION) = {"collision", version};
+  OG_SHADER(ShaderId::COLLISION, "collision");
   at(ShaderId::MERC2) = {"merc2", version};
   at(ShaderId::SPRITE_DISTORT) = {"sprite_distort", version};
   at(ShaderId::SPRITE_DISTORT_INSTANCED) = {"sprite_distort_instanced", version};
@@ -223,7 +238,14 @@ ShaderLibrary::ShaderLibrary(GameVersion version) {
   at(ShaderId::OCEAN_ENVMAP) = {"ocean_envmap", version};
   at(ShaderId::OCEAN_ENVMAP_HAZE) = {"ocean_envmap_haze", version};
 
-  for (auto& shader : m_shaders) {
-    ASSERT_MSG(shader.okay(), "error compiling shader");
+#undef OG_SHADER
+
+  for (int i = 0; i < (int)ShaderId::MAX_SHADERS; i++) {
+#ifdef __vita__
+    if (skipped((ShaderId)i)) {
+      continue;
+    }
+#endif
+    ASSERT_MSG(m_shaders[i].okay(), "error compiling shader");
   }
 }
