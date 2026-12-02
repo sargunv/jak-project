@@ -91,8 +91,18 @@ def put(f, local, rpath):
 
 
 def get(f, rpath, local):
-    with open(local, "wb") as fh:
-        f.retrbinary(f"RETR {rpath}", fh.write)
+    # into a temporary file first: a failed download (the Vita crashed) keeps the last copy
+    if local in ("-", "/dev/stdout"):
+        f.retrbinary(f"RETR {rpath}", sys.stdout.buffer.write)
+        return
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(local)), prefix=".vita-hw-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            f.retrbinary(f"RETR {rpath}", fh.write)
+        os.replace(tmp, local)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def title_id(sfo):
