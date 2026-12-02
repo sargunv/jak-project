@@ -1231,7 +1231,10 @@ export OG_VITA3K_STATE=$VITA3K_HOME/home-jak3     # a Vita3K state of its own (a
 mise run vita:data --game jak3                    # out/jak3's bundle, 5.3 GB
 mise run vita:boot --game jak3 --place wasall-start --audio --walk   # the desert by Spargus
 mise run vita:suite --game jak3                   # every suite place in one Vita3K run
+mise run vita:suite --game jak3 --display         # the same with the display
+mise run vita:suite --game jak3 --tasks           # the story's tasks, each with its progress
 mise run vita:play --game jak3                    # New Game to the arena, save, load
+mise run vita:walk --game jak3 --places wasall-start,ctysluma-start   # frames next to the desktop's
 ```
 
 Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
@@ -1307,10 +1310,51 @@ Jak 3 goes through the same steps as Jak 2, with `--game jak3`. What differs:
   OpenGL errors or invalid accesses in Vita3K's log. Output in
   `out/vita/play-jak3/`. Without the glow renderer fix (glows drawn from this
   frame's records) the intro's scenes read textures at garbage addresses.
-- Without the display the runtime runs Jak 3 at 60 frames a second
+- Without the display the suite runs Jak 3 at 60 frames a second
   (`--headless-fps 60` in `args-jak3.txt`, written by `vita-suite.py` and
-  `vita-boot.py --no-display`): its overlord streams music in real time, and at
-  300 frames a second ctygenb-start's levels never finished loading.
+  `vita-boot.py --no-display`; `vita-suite.py --headless-fps 0` runs it
+  unpaced). Unpaced runs used to stall level loads: nothing gave the IOP its
+  vblank without a display, and Jak 3's overlord feeds its VAG streams from its
+  vblank thread, so a music stream's first page was never taken and the ISO
+  queue picked that stream (priority 5, read rate not known yet) over every DGO
+  and sound bank load. Each unpaced frame now signals the vblank
+  (`game/graphics/gfx.cpp`). With the display every frame's vsync does, however
+  slow the frame, so a Vita can't stall this way. `OG_ISO_TRACE=1` in `env.txt`
+  logs the ISO queue once a second (what a stalled load waits behind).
+- Memory with the display. Jak 3's levels hold more GPU data than Jak 2's: the
+  rail levels' tie trees are 45 and 30 MB of vertices (each instance's vertices
+  apart), and three of them load together. `vita:suite --game jak3 --display`
+  reaches 88 of 90 places (ROADMAP, Next); what got it there from 72:
+  - vitaGL has a pool of 24 MB of physically contiguous memory for Jak 3
+    (`kPhycontPool`, `vita_display.cpp`): the Vita gives an app 26 MB of it
+    apart from main memory, and vitaGL places GPU data there after video memory
+    and its main memory pool, before newlib's heap. Jak 1 and 2 keep 2 MB.
+  - The loader's stages, on the render thread, allocate in the level heap
+    (`vita::LevelAllocations` around them in `Loader::update`): a tie tree's
+    index list and the index of its pieces live as long as the level.
+    `TieTree::unpack_indices` sizes its list up front (growing it by doubling
+    wanted 12 MB at once for a 4 MB list), and `split_tie_tree` cuts a tree into
+    pieces in place when every strip ends in a restart (no second list).
+  - hfrag's vertices go to the GPU without their pad (12 bytes, not 16:
+    `kHfragGpuVertexBytes`); the desert's buffer is one piece of 12 MB.
+  - Tie3's per-frame index list is drawn from where Tie3 made it
+    (`og_vita_buffer_data_borrowed`, `vitagl_compat.h`), not from a copy in
+    newlib's heap (8 MB for a rail tree).
+  - The loader logs each level's merc data and its tie trees of 4 MB or more;
+    the heartbeat's level heap line names the biggest allocation that didn't fit
+    and its caller; `largest free block` is newlib's on every thread.
+- `vita:suite --game jak3 --tasks` starts the story's 61 tasks that have a play
+  continue point (`game-task.gc`, arena-training-1 to desert-final-boss) with
+  the game's progress up to each: before the start it sends
+  `call play-task <task> 'debug 'play`, as the debug menu's play does (game-info
+  reset, the task's `game-task-node`s up to its play node closed), then starts
+  the continue point that returns. On the desktop, `GOAL2C_PROGRESS=<task>` does
+  the same before `GOAL2C_JUMP`'s start. A place that fails ends its Vita3K
+  session (a level left loading, or a process still running code its level took
+  with it: the desert beast battle's turret after a jump elsewhere).
+- On every game the Vita no longer compiles the shaders no renderer uses and
+  libshacccg rejects (`direct_basic_textured_multi_unit`, `direct2`,
+  `sprite_3d`, `collision`): their compile failed at every start.
 
 ## Develop
 
