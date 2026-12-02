@@ -9,7 +9,7 @@ under *main and its kernel plugin under *KERNEL in ur0:tai/config.txt). Set VITA
   vita-hw.py put-dir <local-dir> <ux0:dir>   upload a folder, skipping same-size files already there
   vita-hw.py progress <local-dir> <ux0:dir>  how much of a folder is on the Vita already
   vita-hw.py get <ux0:remote> <local>        download a file
-  vita-hw.py ls <ux0:dir>
+  vita-hw.py ls <ux0:dir> | rm <ux0:path>      rm takes folders too
   vita-hw.py rm <ux0:remote>
   vita-hw.py install <vpk>                   unpack a VPK, upload it and promote it (install)
   vita-hw.py launch <TITLEID> | kill [TITLEID] | reboot
@@ -185,8 +185,24 @@ def main():
         f.retrlines(f"LIST {remote(args[0])}")
         f.quit()
     elif op == "rm":
+        # a file, or a folder and everything in it
         f = ftp()
-        f.delete(remote(args[0]))
+
+        def rm(path):
+            try:
+                f.delete(path)
+                return
+            except ftplib.error_perm:
+                pass
+            names = []
+            f.retrlines(f"LIST {path}", names.append)
+            for line in names:
+                name = line.split(None, 8)[-1]
+                if name not in (".", ".."):
+                    rm(path.rstrip("/") + "/" + name)
+            f.rmd(path)
+
+        rm(remote(args[0]))
         f.quit()
     elif op == "install":
         # vitacompanion promotes an unpacked app folder (it doesn't install VPKs)
