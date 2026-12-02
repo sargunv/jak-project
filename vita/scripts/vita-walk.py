@@ -15,7 +15,8 @@ desktop frame to compare. When the game itself had blacked out the screen in the
 capture's display alpha is 0, as during a continue's fade; vita-frame.py's "blackout"), the place
 is drawn again BLACKOUT_LATER frames on. --sheet-only rebuilds the sheet from the last runs.
 
---game jak2 walks one place per level of goal2c-mixed.py's Jak 2 suite, into out/vita/walk-jak2/.
+--game jak2 (or jak3) walks one place per level of goal2c-mixed.py's Jak 2 (or 3) suite, into
+out/vita/walk-jak2/ (walk-jak3/).
 """
 
 import argparse
@@ -40,13 +41,13 @@ BLACKOUT_LATER = 800
 
 GAME = "jak1"
 # Jak 2's frames are in out/vita/frame/jak2/ (vita-frame.py --game)
-FRAME_DIR = {"jak1": "", "jak2": "jak2/"}
+FRAME_DIR = {"jak1": "", "jak2": "jak2/", "jak3": "jak3/"}
 
 
 def default_places() -> list[str]:
     seen: dict[str, str] = {}
     places = suite.places()
-    if GAME == "jak2":
+    if GAME in ("jak2", "jak3"):
         # the suite's places: each level's -start, the intro, the title (vita-suite.py)
         wanted = set(suite.suite_places_jak2())
         # (not game-start: a jump while the title's intro scene plays dies in that scene's
@@ -116,7 +117,7 @@ def sheet(places: list[str], frame: int, reports: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--game", choices=["jak1", "jak2"], default="jak1")
+    ap.add_argument("--game", choices=["jak1", "jak2", "jak3"], default="jak1")
     ap.add_argument("--places", default="", help="comma-separated continue points")
     ap.add_argument("--frame", type=int, default=1600)
     ap.add_argument(

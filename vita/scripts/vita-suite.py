@@ -244,6 +244,13 @@ def check_place(
             # leaves a resetter that sends the player back to the task's continue point after
             # the start (templea-start ended in nsta-cave): stopped too.
             v.command("call kill-by-type resetter *active-pool*")
+            # and the missions running: one the place before started can fail once the player
+            # is elsewhere (deserth's: "lose", and from then on no player state at any start)
+            v.command("call kill-by-type-inherited task-manager *active-pool*")
+            # A resetter stopped while it showed a failed mission leaves the game frozen (it sets
+            # the master mode to 'freeze and would set it back): the next start's player then
+            # never runs (deserth-start's mission failed, and deswalk-start's player had no state).
+            v.command("call set-master-mode 'game")
         if task is not None:
             # the game's progress up to the task (its continue point comes back as a string)
             t = v.command(f"call play-task {task} 'debug 'play")
@@ -281,7 +288,8 @@ def check_place(
         in_loads = player_level in loads | {None} or any(
             name.startswith(f"{player_level}-") for name in loads
         )
-        if status == "active" and in_loads:
+        # (a player without a state hasn't started: the game is stuck)
+        if status == "active" and in_loads and not (player_level and where.endswith("#f")):
             f = v.frames()
             if f is not None and f - f0 >= 60:
                 active_at = time.monotonic() - t0
@@ -298,7 +306,7 @@ def check_place(
                 status = "in *level*, entered"
                 active_at = time.monotonic() - t0
                 break
-            if player_level and player_level != level and in_loads:
+            if player_level and player_level != level and in_loads and not where.endswith("#f"):
                 status = f"not physical, player in {player_level}"
                 active_at = time.monotonic() - t0
                 break
@@ -429,6 +437,11 @@ def main() -> int:
             results.append((label, ok, note))
             took = time.monotonic() - t
             print(f"suite: {label:24} {'ok  ' if ok else 'FAIL'} {took:4.0f} s  {note}", flush=True)
+            if not ok and v.running():
+                # what failed can stay broken (a level that never finishes loading, a process
+                # left running code its level took with it): the next place gets a new session
+                v.stop()
+                v = None
     finally:
         if v is not None:
             v.stop()

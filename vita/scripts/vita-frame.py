@@ -19,8 +19,8 @@ game state matches frame by frame).
    the same frame. At some places the desktop game with a window stops after "Load music" in
    deterministic mode, so there's no desktop capture; the first comparison still runs.
 
---game jak2 does the same with Jak 2's runtime (Release-vita-jak2) and its bundle; its frames
-are in out/vita/frame/jak2/ and out/vita/replay/jak2/.
+--game jak2 (or jak3) does the same with Jak 2's runtime (Release-vita-jak2) and its bundle; its
+frames are in out/vita/frame/jak2/ and out/vita/replay/jak2/.
 
 Output in out/vita/frame/<place>-<frame>/ and report.json there. Uses the Vita3K state folder of
 vita:data and vita:boot ($VITA3K_HOME/home-runtime, or OG_VITA3K_STATE).
@@ -44,8 +44,9 @@ VPK = ROOT / "out/build/Release-vita/game/opengoal.vpk"
 GAMES = {
     "jak1": ("Release-vita", "args.txt"),
     "jak2": ("Release-vita-jak2", "args-jak2.txt"),
+    "jak3": ("Release-vita-jak3", "args-jak3.txt"),
 }
-GAME_DIR = {"jak1": "", "jak2": "jak2/"}
+GAME_DIR = {"jak1": "", "jak2": "jak2/", "jak3": "jak3/"}
 sys.path.insert(0, str(ROOT / "vita/scripts"))
 replay = __import__("replay")
 
