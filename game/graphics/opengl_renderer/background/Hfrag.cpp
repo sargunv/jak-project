@@ -232,29 +232,34 @@ void Hfrag::load_hfrag_level(const std::string& load_name,
   glEnableVertexAttribArray(2);
   glEnableVertexAttribArray(3);
 
-  glVertexAttribPointer(0,                                // location 0 in the shader
-                        3,                                // 3 values per vert
-                        GL_FLOAT,                         // floats
-                        GL_FALSE,                         // normalized (ignored)
-                        sizeof(tfrag3::HfragmentVertex),  // stride
+#ifdef __vita__
+  constexpr GLsizei kStride = tfrag3::kHfragGpuVertexBytes;  // the pad left out (the loader)
+#else
+  constexpr GLsizei kStride = sizeof(tfrag3::HfragmentVertex);
+#endif
+  glVertexAttribPointer(0,         // location 0 in the shader
+                        3,         // 3 values per vert
+                        GL_FLOAT,  // floats
+                        GL_FALSE,  // normalized (ignored)
+                        kStride,   // stride
                         (void*)offsetof(tfrag3::HfragmentVertex, height)  // offset
   );
 
-  glVertexAttribIPointer(1,                                // location 1 in the shader
-                         1,                                // 1 values per vert
-                         GL_UNSIGNED_SHORT,                // u16
-                         sizeof(tfrag3::HfragmentVertex),  // stride
+  glVertexAttribIPointer(1,                  // location 1 in the shader
+                         1,                  // 1 values per vert
+                         GL_UNSIGNED_SHORT,  // u16
+                         kStride,            // stride
                          (void*)offsetof(tfrag3::HfragmentVertex, color_index)  // offset (0)
   );
   glVertexAttribIPointer(2,                                           // location 1 in the shader
                          2,                                           // 2 values per vert
                          GL_UNSIGNED_BYTE,                            // u8
-                         sizeof(tfrag3::HfragmentVertex),             // stride
+                         kStride,                                     // stride
                          (void*)offsetof(tfrag3::HfragmentVertex, u)  // offset (0)
   );
 #ifdef __vita__
   // a float on the Vita, which has no 32-bit integer attributes (the loader converts it)
-  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(tfrag3::HfragmentVertex),
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, kStride,
                         (void*)offsetof(tfrag3::HfragmentVertex, vi));
 #else
   glVertexAttribIPointer(3,                                            // location 1 in the shader

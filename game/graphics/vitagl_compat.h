@@ -347,6 +347,11 @@ inline void og_glTexImage2D(GLenum target,
 // them to sce_gxm as they are, and element buffers are tracked for primitive restart.
 void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum usage);
 void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void* data);
+// glBufferData of the bound element buffer, uploaded each frame, whose indices stay where they are
+// instead of in a copy: data must keep them, unchanged, until the buffer's next upload or its
+// deletion (Tie3's per-tree index list, made once per frame and drawn from in later buckets of
+// the same frame). The copy of a big tree's list was 8 MB of newlib's heap.
+void og_vita_buffer_data_borrowed(GLsizeiptr size, const void* data);
 void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices);
 // OG_VITA_COPY_STATS=1: logs what Vita3K copies into its vertex ring, every 60 frames
 void og_vita_gl_copy_stats_frame(uint64_t frame);

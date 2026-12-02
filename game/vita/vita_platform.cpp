@@ -264,6 +264,11 @@ SceKernelLwMutexWork g_level_lock;
 u32 g_level_fallbacks = 0;
 u64 g_level_fallback_bytes = 0;
 u64 g_level_in_use = 0, g_level_peak = 0;  // (the mspace's own stats are zero in Vita3K)
+// the biggest allocation that fell back, and its caller (for the heartbeat): malloc's and new's
+// wrappers note their caller in g_outer_caller first (racy between threads: a hint)
+u32 g_level_fallback_max = 0;
+const void* g_level_fallback_caller = nullptr;
+const void* volatile g_outer_caller = nullptr;
 
 inline bool in_level_heap(const void* p) {
   return (const char*)p >= g_level_lo && (const char*)p < g_level_hi;
@@ -296,7 +301,7 @@ constexpr size_t kLevelHeader = 8;
 inline size_t level_size(void* p) {
   return *(u32*)((char*)p - kLevelHeader);
 }
-void* level_alloc(size_t size, bool zero) {
+void* level_alloc(size_t size, bool zero, const void* caller) {
   void* raw;
   {
     LevelLock l;
@@ -308,6 +313,10 @@ void* level_alloc(size_t size, bool zero) {
     } else {
       g_level_fallbacks++;
       g_level_fallback_bytes += size;
+      if (size > g_level_fallback_max) {
+        g_level_fallback_max = (u32)size;
+        g_level_fallback_caller = g_outer_caller ? g_outer_caller : caller;
+      }
     }
   }
   if (!raw) {
@@ -357,7 +366,7 @@ __attribute__((constructor(102))) void create_level_heap() {
 
 extern "C" {
 void* __wrap__malloc_r(struct _reent* r, size_t size) {
-  void* p = for_level_heap() ? level_alloc(size, false) : nullptr;
+  void* p = for_level_heap() ? level_alloc(size, false, __builtin_return_address(0)) : nullptr;
   if (!p) {
     p = __real__malloc_r(r, size);
   }
@@ -385,7 +394,7 @@ void* __wrap__realloc_r(struct _reent* r, void* old, size_t size) {
       }
     }
   } else if (!old && for_level_heap()) {
-    p = level_alloc(size, false);
+    p = level_alloc(size, false, __builtin_return_address(0));
     if (!p) {
       p = __real__malloc_r(r, size);
     }
@@ -407,7 +416,7 @@ void* __wrap__realloc_r(struct _reent* r, void* old, size_t size) {
 }
 void* __wrap__calloc_r(struct _reent* r, size_t n, size_t size) {
   if (for_level_heap() && (n == 0 || size <= 0xffffffffu / n)) {
-    if (void* p = level_alloc(n * size, true)) {
+    if (void* p = level_alloc(n * size, true, __builtin_return_address(0))) {
       return p;
     }
     // newlib's calloc clears the block by its chunk header: keep its malloc in newlib's heap
@@ -473,16 +482,25 @@ std::string level_heap_stats() {
     return fmt::format("level heap: couldn't get {} MB", kLevelHeap >> 20);
   }
   u64 in_use, peak, fallback_bytes;
-  u32 fallbacks;
+  u32 fallbacks, fallback_max;
+  const void* fallback_caller;
   {
     LevelLock l;
     in_use = g_level_in_use;
     peak = g_level_peak;
     fallbacks = g_level_fallbacks;
     fallback_bytes = g_level_fallback_bytes;
+    fallback_max = g_level_fallback_max;
+    fallback_caller = g_level_fallback_caller;
   }
-  return fmt::format("level heap {} MB used of {} (peak {}), {} allocations ({} MB) fell back",
-                     in_use >> 20, kLevelHeap >> 20, peak >> 20, fallbacks, fallback_bytes >> 20);
+  std::string out =
+      fmt::format("level heap {} MB used of {} (peak {}), {} allocations ({} MB) fell back",
+                  in_use >> 20, kLevelHeap >> 20, peak >> 20, fallbacks, fallback_bytes >> 20);
+  if (fallbacks) {
+    out += fmt::format(" (biggest {} KB, from free_main_memory{:+d})", fallback_max >> 10,
+                       (int)((intptr_t)fallback_caller - (intptr_t)&free_main_memory));
+  }
+  return out;
 }
 }  // namespace vita
 
@@ -646,7 +664,9 @@ void* __real_memalign(size_t align, size_t size);
 void* __real__Znwj(size_t size);
 void* __real__Znaj(size_t size);
 void* __wrap_malloc(size_t size) {
+  g_outer_caller = __builtin_return_address(0);
   void* p = __real_malloc(size);
+  g_outer_caller = nullptr;
   set_owner(p, __builtin_return_address(0));
   note_big(size, __builtin_return_address(0), p);
   return p;
@@ -661,7 +681,10 @@ void* __wrap_memalign(size_t align, size_t size) {
 // from vita::free_main_memory, for arm-vita-eabi-addr2line) and the largest block newlib's heap
 // has left. libstdc++'s new is malloc, so this tries malloc and lets the real new throw.
 static void* new_or_log(size_t size, const void* caller, void* (*real_new)(size_t)) {
-  if (void* p = __real_malloc(size ? size : 1)) {
+  g_outer_caller = caller;
+  void* q = __real_malloc(size ? size : 1);
+  g_outer_caller = nullptr;
+  if (void* p = q) {
     set_owner(p, caller);
     note_big(size, caller, p);
     return p;
@@ -965,12 +988,22 @@ std::vector<char*> runtime_args(int argc, char** argv) {
 size_t largest_free_block() {
   // (through a volatile pointer: the compiler may drop a malloc whose block is only freed)
   static void* (*volatile probe_malloc)(size_t) = __real_malloc;
+  // newlib's heap's, also on a thread whose allocations go to the level heap (the renderer's, in
+  // a level's set up, logs its memory line there)
+  bool* bypass = level_thread_bypass();
+  const bool was = bypass && *bypass;
+  if (bypass) {
+    *bypass = true;
+  }
   size_t largest = 0;
   for (size_t step = 128 * 1024 * 1024; step >= 64 * 1024; step /= 2) {
     if (void* p = probe_malloc(largest + step)) {
       free(p);
       largest += step;
     }
+  }
+  if (bypass) {
+    *bypass = was;
   }
   return largest;
 }

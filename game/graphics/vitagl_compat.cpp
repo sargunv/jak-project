@@ -66,6 +66,11 @@ struct BufferInfo {
   // later, and its pools and newlib's heap ran out of room in a block (a failed allocation crashed
   // Vita3K). Their draws are lowered on the CPU or copied by vitaGL anyway.
   std::vector<uint8_t> cpu;
+  // or, borrowed (og_vita_buffer_data_borrowed), the caller's indices instead of the copy
+  const uint8_t* borrowed = nullptr;
+  size_t borrowed_size = 0;
+  const uint8_t* data() const { return borrowed ? borrowed : cpu.data(); }
+  size_t size() const { return borrowed ? borrowed_size : cpu.size(); }
 };
 
 struct RangeKey {
@@ -541,6 +546,8 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
     auto& info = g_buffers[name];
     info.generation = next_generation();
     info.dynamic = usage != GL_STATIC_DRAW;
+    info.borrowed = nullptr;
+    info.borrowed_size = 0;
     if (info.dynamic && name) {
       info.cpu.resize(size > 0 ? (size_t)size : 0);
       if (data && size > 0) {
@@ -586,11 +593,30 @@ void og_vita_buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenu
   }
 }
 
+void og_vita_buffer_data_borrowed(GLsizeiptr size, const void* data) {
+  const GLuint name = bound_element_buffer();
+  if (!name) {
+    return;
+  }
+  auto& info = g_buffers[name];
+  info.generation = next_generation();
+  info.dynamic = true;
+  std::vector<uint8_t>().swap(info.cpu);
+  info.borrowed = static_cast<const uint8_t*>(data);
+  info.borrowed_size = size > 0 ? (size_t)size : 0;
+}
+
 void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) {
   if (target == GL_ELEMENT_ARRAY_BUFFER) {
     // the loader fills static buffers in pieces: that's still one upload
     auto& info = g_buffers[bound_element_buffer()];
     info.generation = next_generation();
+    if (info.borrowed) {
+      // the caller's indices aren't this layer's to change: a copy of them from here on
+      info.cpu.assign(info.borrowed, info.borrowed + info.borrowed_size);
+      info.borrowed = nullptr;
+      info.borrowed_size = 0;
+    }
     if (info.dynamic) {
       if ((size_t)(offset + size) <= info.cpu.size()) {
         memcpy(info.cpu.data() + offset, data, (size_t)size);
@@ -646,16 +672,16 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
     if (it != g_buffers.end() && it->second.dynamic) {
       // kept in main memory (BufferInfo::cpu): drawn as client indices
       const size_t bytes = type == GL_UNSIGNED_INT ? 4 : type == GL_UNSIGNED_SHORT ? 2 : 1;
-      if (offset + (size_t)count * bytes > it->second.cpu.size()) {
+      if (offset + (size_t)count * bytes > it->second.size()) {
         static int n = 0;
         if (n++ < 20) {
           lg::error("[vita] glDrawElements: indices {}..{} outside the {}-byte client copy in {}",
-                    (unsigned)offset, (unsigned)(offset + count * bytes), it->second.cpu.size(),
+                    (unsigned)offset, (unsigned)(offset + count * bytes), it->second.size(),
                     g_current_renderer);
         }
         return;
       }
-      const uint8_t* src = it->second.cpu.data() + offset;
+      const uint8_t* src = it->second.data() + offset;
       if (type == GL_UNSIGNED_INT && index_lowering::can_lower((int)mode) &&
           needs_lowering(reinterpret_cast<const uint32_t*>(src), count)) {
         draw_lowered_client(mode, reinterpret_cast<const uint32_t*>(src), count);

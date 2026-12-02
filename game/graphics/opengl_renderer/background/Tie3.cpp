@@ -560,8 +560,14 @@ void Tie3::setup_tree(int idx,
     }
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tree.single_draw_index_buffer);
+#ifdef __vita__
+    // index_temp (sized at load, so it doesn't move) keeps this frame's list until the next
+    // setup: drawn from there, not from a copy (vitagl_compat.h)
+    og_vita_buffer_data_borrowed(idx_buffer_size * sizeof(u32), tree.index_temp.data());
+#else
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx_buffer_size * sizeof(u32), tree.index_temp.data(),
                  GL_STREAM_DRAW);
+#endif
   }
 
   prof.add_tri(num_tris);

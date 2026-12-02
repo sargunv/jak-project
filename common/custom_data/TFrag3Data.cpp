@@ -321,6 +321,18 @@ void TieTree::unpack() {
 
 void TieTree::unpack_indices() {
   unpacked.indices.clear();
+#ifdef __vita__
+  // the list's size up front: growing it by doubling needs 1.5 times its size at once (a big
+  // tree's 4 MB list wanted 8 MB more while the 4 MB were still there)
+  size_t total = 0;
+  for (const auto& draw : static_draws) {
+    for (const auto& run : draw.runs) {
+      total += run.length + 1;
+    }
+    total += draw.plain_indices.size();
+  }
+  unpacked.indices.reserve(total);
+#endif
   for (auto& draw : static_draws) {
     draw.unpacked.idx_of_first_idx_in_full_buffer = unpacked.indices.size();
     for (auto& run : draw.runs) {

@@ -300,21 +300,66 @@ std::vector<u32> split_tie_tree(tfrag3::TieTree& tree,
     return starts;
   }
 
-  std::vector<u32> indices;
-  indices.reserve(tree.unpacked.indices.size() + tree.static_draws.size() * pieces);
   std::vector<tfrag3::StripDraw> draws;
   std::array<u32, tfrag3::kNumTieCategories + 1> categories;
   draw_chunk.clear();
-  for (int c = 0; c < tfrag3::kNumTieCategories; c++) {
-    categories[c] = draws.size();
-    split_strip_draws(tree.static_draws, tree.category_draw_indices[c],
-                      tree.category_draw_indices[c + 1], tree.unpacked.indices, starts, draws,
-                      indices, draw_chunk);
+  // In place when it can be: a draw's split indices are its strips again, each with its restart,
+  // so when every strip of the draw already ends in one they take exactly its own indices' room,
+  // and the draws keep their order (the categories are consecutive ranges of draws). A second list
+  // the size of the first (Jak 3's rail trees: 7.5 MB each) didn't fit in the level heap once a
+  // few levels had come and gone.
+  bool in_place = tree.category_draw_indices[0] == 0 &&
+                  tree.category_draw_indices[tfrag3::kNumTieCategories] == tree.static_draws.size();
+  for (size_t d = 0; in_place && d < tree.static_draws.size(); d++) {
+    const auto& draw = tree.static_draws[d];
+    const u32* idx = tree.unpacked.indices.data() + draw.unpacked.idx_of_first_idx_in_full_buffer;
+    for (const auto& grp : draw.vis_groups) {
+      in_place = in_place && grp.num_inds > 0 && idx[grp.num_inds - 1] == UINT32_MAX;
+      idx += grp.num_inds;
+    }
+  }
+  if (in_place) {
+    std::vector<u32> local_in, local_out;
+    std::vector<tfrag3::StripDraw> one(1);
+    for (int c = 0; c < tfrag3::kNumTieCategories; c++) {
+      categories[c] = draws.size();
+      for (u32 d = tree.category_draw_indices[c]; d < tree.category_draw_indices[c + 1]; d++) {
+        const u32 first = tree.static_draws[d].unpacked.idx_of_first_idx_in_full_buffer;
+        u32 count = 0;
+        for (const auto& grp : tree.static_draws[d].vis_groups) {
+          count += grp.num_inds;
+        }
+        local_in.assign(tree.unpacked.indices.begin() + first,
+                        tree.unpacked.indices.begin() + first + count);
+        one[0] = tree.static_draws[d];
+        one[0].unpacked.idx_of_first_idx_in_full_buffer = 0;
+        local_out.clear();
+        const size_t before = draws.size();
+        split_strip_draws(one, 0, 1, local_in, starts, draws, local_out, draw_chunk);
+        // (fewer only if the draw had empty strips, two restarts in a row: the rest are restarts,
+        // which no draw's range reaches)
+        ASSERT(local_out.size() <= count);
+        local_out.resize(count, UINT32_MAX);
+        std::copy(local_out.begin(), local_out.end(), tree.unpacked.indices.begin() + first);
+        for (size_t k = before; k < draws.size(); k++) {
+          draws[k].unpacked.idx_of_first_idx_in_full_buffer += first;
+        }
+      }
+    }
+  } else {
+    std::vector<u32> indices;
+    indices.reserve(tree.unpacked.indices.size() + tree.static_draws.size() * pieces);
+    for (int c = 0; c < tfrag3::kNumTieCategories; c++) {
+      categories[c] = draws.size();
+      split_strip_draws(tree.static_draws, tree.category_draw_indices[c],
+                        tree.category_draw_indices[c + 1], tree.unpacked.indices, starts, draws,
+                        indices, draw_chunk);
+    }
+    tree.unpacked.indices = std::move(indices);
   }
   categories[tfrag3::kNumTieCategories] = draws.size();
   tree.static_draws = std::move(draws);
   tree.category_draw_indices = categories;
-  tree.unpacked.indices = std::move(indices);
 
   // wind draws: each instance group's strips split the same way
   std::vector<tfrag3::InstancedStripDraw> wind;
@@ -816,6 +861,14 @@ class TieLoadStage : public LoaderStage {
         auto& in_tree = trees[m_next_geo][m_next_tree];
         auto& geo_out = data.lev_data->tie_data[m_next_geo];
         if (geo_out.size() <= m_next_tree) {
+          // the big ones, for the memory budget (Jak 3's rail levels: 45 and 30 MB, each
+          // instance's vertices apart)
+          const size_t tie_bytes =
+              in_tree.packed_vertices.color_indices.size() * sizeof(tfrag3::PreloadedVertex);
+          if (tie_bytes >= 4 * 1024 * 1024) {
+            lg::info("[vita] loader: {} tie tree {}: {:.1f} MB of vertices",
+                     data.lev_data->level->level_name, m_next_tree, tie_bytes / (1024. * 1024.));
+          }
           in_tree.unpack_indices();
           LevelData::TieOpenGL& tree_out = geo_out.emplace_back();
           tree_out.chunk_starts =
@@ -1190,9 +1243,15 @@ class HfragLoaderStage : public LoaderStage {
 
       glGenBuffers(1, &data.lev_data->hfrag_vertices);
       glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
+#ifdef __vita__
+      glBufferData(GL_ARRAY_BUFFER,
+                   data.lev_data->level->hfrag.vertices.size() * tfrag3::kHfragGpuVertexBytes,
+                   nullptr, GL_STATIC_DRAW);
+#else
       glBufferData(GL_ARRAY_BUFFER,
                    data.lev_data->level->hfrag.vertices.size() * sizeof(tfrag3::HfragmentVertex),
                    nullptr, GL_STATIC_DRAW);
+#endif
       m_opengl = true;
     }
 
@@ -1215,16 +1274,23 @@ class HfragLoaderStage : public LoaderStage {
 #ifdef __vita__
     // The Vita has no 32-bit integer attributes: vi goes up as a float (exact: it's under 2^18),
     // which Hfrag reads with a float pointer and hfrag.vert's VITA path uses as one
+    // (and each vertex without its pad, tfrag3::kHfragGpuVertexBytes)
+    constexpr u32 kBytes = tfrag3::kHfragGpuVertexBytes;
+    std::vector<u8> packed((size_t)(m_idx - start) * kBytes);
     for (u32 i = start; i < m_idx; i++) {
       auto& v = data.lev_data->level->hfrag.vertices[i];
       float f = (float)v.vi;
       memcpy(&v.vi, &f, sizeof(f));
+      memcpy(packed.data() + (size_t)(i - start) * kBytes, &v, kBytes);
     }
-#endif
+    glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
+    glBufferSubData(GL_ARRAY_BUFFER, start * kBytes, packed.size(), packed.data());
+#else
     glBindBuffer(GL_ARRAY_BUFFER, data.lev_data->hfrag_vertices);
     glBufferSubData(GL_ARRAY_BUFFER, start * sizeof(tfrag3::HfragmentVertex),
                     (m_idx - start) * sizeof(tfrag3::HfragmentVertex),
                     data.lev_data->level->hfrag.vertices.data() + start);
+#endif
 
     if (m_idx != data.lev_data->level->hfrag.vertices.size()) {
       return false;
@@ -1256,6 +1322,13 @@ bool MercLoaderStage::run(Timer& /*timer*/, LoaderInput& data) {
   }
 
   if (!m_opengl) {
+#ifdef __vita__
+    lg::info("[vita] loader: {} merc: {:.1f} MB of vertices, {:.1f} MB of indices",
+             data.lev_data->level->level_name,
+             data.lev_data->level->merc_data.vertices.size() * sizeof(tfrag3::MercVertex) /
+                 (1024. * 1024.),
+             data.lev_data->level->merc_data.indices.size() * sizeof(u32) / (1024. * 1024.));
+#endif
     glGenBuffers(1, &data.lev_data->merc_indices);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, data.lev_data->merc_indices);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,

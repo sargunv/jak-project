@@ -50,7 +50,11 @@ constexpr int kCircularPool = 15 * MB;
 // Of the 112 MB of video memory Vita3K gives the app; a 100 MB pool leaves vitaGL too little to
 // start (its display buffers and sce_gxm's are outside the pool).
 constexpr int kCdramPool = 96 * MB;
-constexpr int kPhycontPool = 2 * MB;
+// Physically contiguous memory is apart from main memory: the Vita (and Vita3K) leave an app 26
+// MB of it. vitaGL places GPU data there after video memory and its main memory pool, before
+// newlib's heap: Jak 3's rail levels hold 94 MB of vertex buffers, and their overflow into
+// newlib's heap (51 MB) ran it out. Jak 1 and 2 keep the 2 MB they were checked with.
+constexpr int kPhycontPool = (OG_VITA_GAME[3] == '3' ? 24 : 2) * MB;
 constexpr int kCommonDialogPool = 1 * MB;
 }  // namespace
 
@@ -60,9 +64,9 @@ bool init_gl() {
   sceKernelGetFreeMemorySize(&info);
   const int cdram_pool = kCdramPool;
   lg::info(
-      "[vita] vitaGL: {} MB of main memory, {} MB of video memory free before its pools; "
-      "video memory pool {} MB",
-      free_main_memory() / MB, info.size_cdram / MB, cdram_pool / MB);
+      "[vita] vitaGL: {} MB of main memory, {} MB of video memory, {} MB of physically "
+      "contiguous memory free before its pools; video memory pool {} MB",
+      free_main_memory() / MB, info.size_cdram / MB, info.size_phycont / MB, cdram_pool / MB);
   // compiled shaders (vita/vitagl.cmake). The default path has the title ID, which vitaGL reads
   // without a terminating zero (Vita3K once crashed on the garbage after it).
   vglSetShaderCachePath("ux0:data/opengoal/shader-cache");

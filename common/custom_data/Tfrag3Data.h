@@ -2,6 +2,7 @@
 
 // Data format for the tfrag3 renderer.
 #include <array>
+#include <cstddef>
 
 #include "common/common_types.h"
 #include "common/dma/gs.h"
@@ -478,6 +479,11 @@ struct HfragmentVertex {
   u8 u = 0, v = 0;
   u32 pad = 0;
 };
+#ifdef __vita__
+// The Vita's GPU copy of a vertex leaves the pad out: 12 bytes, not 16 (Jak 3's desert has 1M of
+// them, in one buffer that found no 16 MB piece once a few levels had come and gone).
+constexpr u32 kHfragGpuVertexBytes = offsetof(HfragmentVertex, pad);
+#endif
 
 struct HfragmentCorner {
   math::Vector<float, 4> bsphere;

@@ -790,6 +790,13 @@ void Loader::update(TexturePool& texture_pool) {
       loader_input.lev_data = lev.get();
       loader_input.mercs = &m_all_merc_models;
       loader_input.tex_pool = &texture_pool;
+#ifdef __vita__
+      // What the stages make here lives as long as the level (a tie tree's index list and the
+      // index of its pieces, the shrub's pieces...): in the level heap, with the loader's data,
+      // not among newlib's long-lived blocks. vitaGL's buffers still come from its pools or
+      // newlib's heap (memalign stays there), which sce_gxm has mapped.
+      vita::LevelAllocations level_allocations;
+#endif
 
       for (auto& stage : m_loader_stages) {
         auto evt = scoped_prof(fmt::format("stage-{}", stage->name()).c_str());
