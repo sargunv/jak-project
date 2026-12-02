@@ -366,6 +366,43 @@ void og_vita_buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, co
 // the same frame). The copy of a big tree's list was 8 MB of newlib's heap.
 void og_vita_buffer_data_borrowed(GLsizeiptr size, const void* data);
 void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices);
+
+// OG_VITA_DRAW_CHECK=1 (vitagl_compat.cpp): before each draw reaches vitaGL, checks what the GPU
+// would read outside of: indices past the vertices the bound buffers hold, element and uniform
+// buffer ranges past their buffer's end, deleted or empty buffers, deleted textures. Vita3K reads
+// such draws without complaint and a Vita's GPU crashes. Each kind of violation is logged once per
+// renderer, and frames with violations are counted. og_vita_draw_check_state is -1 until the first
+// draw reads the switch, then 0 (off: one load and branch per draw) or 1.
+extern int og_vita_draw_check_state;
+void og_vita_check_draw(GLenum mode,
+                        GLint first,
+                        GLsizei count,
+                        GLenum type,
+                        const void* indices,
+                        bool elements,
+                        GLsizei instances = 1);
+// at each frame's end (vita_display.cpp)
+void og_vita_draw_check_frame(uint64_t frame);
+// uniform buffer bindings, which the check reads (vitaGL has no query for them)
+void og_vita_note_buffer_range(GLenum target,
+                               GLuint index,
+                               GLuint buffer,
+                               GLintptr offset,
+                               GLsizeiptr size);
+inline void og_glBindBufferRange(GLenum target,
+                                 GLuint index,
+                                 GLuint buffer,
+                                 GLintptr offset,
+                                 GLsizeiptr size) {
+  og_vita_note_buffer_range(target, index, buffer, offset, size);
+  glBindBufferRange(target, index, buffer, offset, size);
+}
+#define glBindBufferRange og_glBindBufferRange
+inline void og_glBindBufferBase(GLenum target, GLuint index, GLuint buffer) {
+  og_vita_note_buffer_range(target, index, buffer, 0, -1);
+  glBindBufferBase(target, index, buffer);
+}
+#define glBindBufferBase og_glBindBufferBase
 // OG_VITA_COPY_STATS=1: logs what Vita3K copies into its vertex ring, every 60 frames
 void og_vita_gl_copy_stats_frame(uint64_t frame);
 
@@ -398,7 +435,19 @@ inline void og_glMultiDrawElements(GLenum mode,
 inline void og_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
   OG_VITA_TRACE("glDrawArrays mode %d first %d count %d", (int)mode, (int)first, (int)count);
   if (count > 0) {
+    if (og_vita_draw_check_state != 0) {
+      og_vita_check_draw(mode, first, count, 0, nullptr, false);
+    }
     glDrawArrays(mode, first, count);
   }
 }
 #define glDrawArrays og_glDrawArrays
+inline void og_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instances) {
+  if (count > 0 && instances > 0) {
+    if (og_vita_draw_check_state != 0) {
+      og_vita_check_draw(mode, first, count, 0, nullptr, false, instances);
+    }
+    glDrawArraysInstanced(mode, first, count, instances);
+  }
+}
+#define glDrawArraysInstanced og_glDrawArraysInstanced

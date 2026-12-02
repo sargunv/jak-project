@@ -49,14 +49,43 @@ void og_vita_gl_trace(const char* fmt, ...) __attribute__((format(printf, 1, 2))
 struct og_vitagl_vbo_head {
   void* ptr;
   int32_t size;
+  void* (*alloc_func)(size_t);
+  // the frame a draw last used it in: vitaGL frees a deleted or re-uploaded buffer's data at once
+  // unless this is within the last 4 frames (FRAME_PURGE_FREQ), else 4 frames later
+  uint32_t last_frame;
 };
+constexpr uint32_t kVglObjNotUsed = 0xFFFFFFFF;  // vitaGL's OBJ_NOT_USED
 
 // the bucket renderer running or being created (OpenGLRenderer.cpp)
 extern std::string g_current_renderer;
 
+// The draw check (vitagl_compat.h, which this file doesn't include: its macros would replace the
+// vitaGL calls made here).
+int og_vita_draw_check_state = -1;
+void og_vita_check_draw(GLenum mode,
+                        GLint first,
+                        GLsizei count,
+                        GLenum type,
+                        const void* indices,
+                        bool elements,
+                        GLsizei instances = 1);
+
 namespace {
 
 using index_lowering::Batch;
+
+// Buffers this layer makes itself with vitaGL's glGenBuffers (attribute views, lowered index
+// lists), for the draw check: they're live without being in g_live_buffers.
+std::unordered_set<GLuint> g_internal_buffers;
+
+// Every draw this layer hands vitaGL goes through here, so OG_VITA_DRAW_CHECK sees it as sce_gxm
+// will (after lowering and batching).
+void vgl_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
+  if (og_vita_draw_check_state != 0) {
+    og_vita_check_draw(mode, 0, count, type, indices, true);
+  }
+  glDrawElements(mode, count, type, indices);
+}
 
 struct BufferInfo {
   uint32_t generation = 0;
@@ -126,6 +155,7 @@ GLuint bound_element_buffer() {
 void clear_lowered() {
   for (auto& [key, range] : g_lowered) {
     if (range.buffer) {
+      g_internal_buffers.erase(range.buffer);
       glDeleteBuffers(1, &range.buffer);
     }
   }
@@ -140,12 +170,16 @@ void clear_lowered() {
 // So with OG_VITA_BATCH_SPAN=<n> (vita-data.py writes 1023 in Vita3K's emulator-env.txt), a draw
 // whose highest index is past n is lowered into batches spanning at most n + 1 vertices, each
 // starting at its lowest one. A Vita reads the vertices where they are, so it keeps the 16-bit
-// limit alone (65535), which needs fewer draws (rolling hills: 500 batches a frame against 3000).
+// limit alone, which needs fewer draws (rolling hills: 500 batches a frame against 3000): 65534,
+// so no batch has the index 0xFFFF, the 16-bit primitive restart index of GPUs that have one. With
+// 65535, village1's tie and tfrag batches had it (OG_VITA_DRAW_CHECK), the frames the Vita Slim's
+// GPU crashed in; Vita3K's runs never made one (1023).
+constexpr uint32_t kMaxBatchSpan = 0xFFFE;
 uint32_t batch_span() {
   static const uint32_t span = [] {
     const char* env = std::getenv("OG_VITA_BATCH_SPAN");
     const int v = env ? std::atoi(env) : 0;
-    return v > 0 && v <= 0xFFFF ? (uint32_t)v : 0xFFFFu;
+    return v > 0 && (uint32_t)v <= kMaxBatchSpan ? (uint32_t)v : kMaxBatchSpan;
   }();
   return span;
 }
@@ -307,6 +341,7 @@ void read_attribs() {
       if (views == g_views.size()) {
         GLuint view;
         glGenBuffers(1, &view);
+        g_internal_buffers.insert(view);
         g_views.push_back(view);
       }
       g_attribs[i].view = g_views[views++];
@@ -356,9 +391,20 @@ void draw_batches(const std::vector<Batch>& batches, const uint16_t* indices) {
       count_copy(b.span + 1,
                  indices ? distinct(indices + b.first, b.count, 0, b.span) : b.span + 1);
     }
-    glDrawElements(GL_TRIANGLES, (GLsizei)b.count, GL_UNSIGNED_SHORT, src);
+    vgl_draw_elements(GL_TRIANGLES, (GLsizei)b.count, GL_UNSIGNED_SHORT, src);
   }
   if (moved) {
+    // vitaGL marks the views as used, not the buffers they point into: mark those too, or deleting
+    // or re-uploading one (a level unloading, a stream buffer's next upload) frees data the GPU
+    // still reads in frames not drawn yet
+    for (auto& a : g_attribs) {
+      auto* original = reinterpret_cast<og_vitagl_vbo_head*>(a.buffer);
+      const uint32_t used = reinterpret_cast<const og_vitagl_vbo_head*>(a.view)->last_frame;
+      if (used != kVglObjNotUsed &&
+          (original->last_frame == kVglObjNotUsed || (int32_t)(used - original->last_frame) > 0)) {
+        original->last_frame = used;
+      }
+    }
     restore_attribs();
     glBindBuffer(GL_ARRAY_BUFFER, array_buffer);
   }
@@ -519,6 +565,7 @@ void og_vita_delete_buffers(GLsizei n, const GLuint* buffers) {
     for (auto it = g_lowered.begin(); it != g_lowered.end();) {
       if (it->first.buffer == buffers[i]) {
         if (it->second.buffer) {
+          g_internal_buffers.erase(it->second.buffer);
           glDeleteBuffers(1, &it->second.buffer);
         }
         g_lowered_indices -= it->second.indices;
@@ -738,7 +785,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
             type, buffer ? static_cast<const uint8_t*>(head->ptr) + (uintptr_t)indices : indices,
             count);
       }
-      glDrawElements(mode, count, type, indices);
+      vgl_draw_elements(mode, count, type, indices);
       return;
     }
   }
@@ -752,7 +799,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
       if (copy_stats()) {
         count_copy_indices(type, indices, count);
       }
-      glDrawElements(mode, count, type, indices);
+      vgl_draw_elements(mode, count, type, indices);
     }
     return;
   }
@@ -781,7 +828,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
         if (copy_stats()) {
           count_copy_indices(type, src, count);
         }
-        glDrawElements(mode, count, type, src);
+        vgl_draw_elements(mode, count, type, src);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
       }
       return;
@@ -812,7 +859,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
       if (copy_stats()) {
         count_copy_indices(type, src, count);
       }
-      glDrawElements(mode, count, type, indices);
+      vgl_draw_elements(mode, count, type, indices);
     }
     return;
   }
@@ -822,6 +869,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   if (it == g_lowered.end() || it->second.generation != info.generation) {
     if (it != g_lowered.end()) {
       if (it->second.buffer) {
+        g_internal_buffers.erase(it->second.buffer);
         glDeleteBuffers(1, &it->second.buffer);
       }
       g_lowered_indices -= it->second.indices;
@@ -842,6 +890,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
           clear_lowered();
         }
         glGenBuffers(1, &range.buffer);
+        g_internal_buffers.insert(range.buffer);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, range.buffer);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, g_u16.size() * 2, g_u16.data(), GL_STATIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
@@ -859,7 +908,7 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
     if (copy_stats()) {
       count_copy_indices(type, src, count);
     }
-    glDrawElements(mode, count, type, indices);
+    vgl_draw_elements(mode, count, type, indices);
     return;
   }
   if (!range.buffer) {
@@ -868,6 +917,272 @@ void og_vita_draw_elements(GLenum mode, GLsizei count, GLenum type, const void* 
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, range.buffer);
   draw_batches(range.batches, nullptr);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+}
+
+// ---- OG_VITA_DRAW_CHECK (vitagl_compat.h) ----
+namespace {
+struct UboBinding {
+  GLuint buffer = 0;
+  GLintptr offset = 0;
+  GLsizeiptr size = -1;  // -1: the whole buffer (glBindBufferBase)
+};
+UboBinding g_ubo_bindings[16];
+
+uint64_t g_check_frame = 0;
+uint32_t g_check_draws = 0, g_check_bad_draws = 0, g_check_client_streams = 0;
+uint32_t g_check_max_count = 0;
+std::string g_check_max_count_renderer;
+std::unordered_set<std::string> g_check_reported;  // kind + renderer
+std::unordered_map<std::string, uint32_t> g_check_kinds_frame;  // kind -> draws, this frame
+uint64_t g_check_total_bad = 0;
+uint32_t g_check_frames_logged = 0;
+
+bool buffer_live(GLuint name) {
+  return g_live_buffers.count(name) || g_internal_buffers.count(name);
+}
+
+uint32_t attrib_type_bytes(GLint type) {
+  switch (type) {
+    case GL_FLOAT:
+    case GL_INT:
+    case GL_UNSIGNED_INT:
+    case GL_FIXED:
+      return 4;
+    case GL_HALF_FLOAT:
+    case GL_HALF_FLOAT_OES:
+    case GL_SHORT:
+    case GL_UNSIGNED_SHORT:
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+// one violation in the current draw: logged the first time its kind comes from this renderer
+void violation(bool* bad, const char* kind, const std::string& detail) {
+  *bad = true;
+  g_check_kinds_frame[kind]++;
+  if (g_check_reported.insert(std::string(kind) + "|" + g_current_renderer).second) {
+    lg::error("[vita] draw check: {} in {} (frame {}): {}", kind, g_current_renderer,
+              g_check_frame, detail);
+  }
+}
+}  // namespace
+
+void og_vita_note_buffer_range(GLenum target,
+                               GLuint index,
+                               GLuint buffer,
+                               GLintptr offset,
+                               GLsizeiptr size) {
+  if (target == GL_UNIFORM_BUFFER && index < 16) {
+    g_ubo_bindings[index] = {buffer, offset, size};
+  }
+}
+
+void og_vita_check_draw(GLenum mode,
+                        GLint first,
+                        GLsizei count,
+                        GLenum type,
+                        const void* indices,
+                        bool elements,
+                        GLsizei instances) {
+  if (og_vita_draw_check_state < 0) {
+    const char* env = std::getenv("OG_VITA_DRAW_CHECK");
+    og_vita_draw_check_state = env && env[0] == '1' ? 1 : 0;
+    if (og_vita_draw_check_state) {
+      lg::info("[vita] draw check on (OG_VITA_DRAW_CHECK=1)");
+    }
+  }
+  if (!og_vita_draw_check_state || count <= 0) {
+    return;
+  }
+  g_check_draws++;
+  if ((uint32_t)count > g_check_max_count) {
+    g_check_max_count = (uint32_t)count;
+    g_check_max_count_renderer = g_current_renderer;
+  }
+  bool bad = false;
+
+  // the vertices the draw reads: lo..hi
+  uint32_t lo = 0, hi = 0;
+  if (elements) {
+    const uint32_t isz = type == GL_UNSIGNED_INT ? 4 : type == GL_UNSIGNED_SHORT ? 2 : 1;
+    const GLuint ebo = bound(GL_ELEMENT_ARRAY_BUFFER_BINDING);
+    const uint8_t* src = nullptr;
+    if (ebo) {
+      if (!buffer_live(ebo)) {
+        violation(&bad, "deleted element buffer", fmt::format("name {:#x}, {} indices", ebo, count));
+        g_check_bad_draws++;
+        return;  // its struct may be freed: don't read it
+      }
+      const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(ebo);
+      const size_t need = (uintptr_t)indices + (size_t)count * isz;
+      if (!head->ptr || head->size <= 0) {
+        violation(&bad, "empty element buffer",
+                  fmt::format("ptr {}, size {}, {} indices", head->ptr, (int)head->size, count));
+        g_check_bad_draws++;
+        return;
+      }
+      if (need > (size_t)head->size) {
+        violation(&bad, "indices past their element buffer",
+                  fmt::format("offset {} + {} indices x {} = {} > {} bytes", (uintptr_t)indices,
+                              count, isz, need, (int)head->size));
+        g_check_bad_draws++;
+        return;
+      }
+      src = static_cast<const uint8_t*>(head->ptr) + (uintptr_t)indices;
+    } else {
+      if (!indices) {
+        violation(&bad, "null client indices", fmt::format("{} indices", count));
+        g_check_bad_draws++;
+        return;
+      }
+      src = static_cast<const uint8_t*>(indices);
+    }
+    lo = UINT32_MAX;
+    bool restart = false;
+    for (GLsizei i = 0; i < count; i++) {
+      const uint32_t v = isz == 4   ? reinterpret_cast<const uint32_t*>(src)[i]
+                         : isz == 2 ? reinterpret_cast<const uint16_t*>(src)[i]
+                                    : src[i];
+      restart |= isz == 4 ? v == UINT32_MAX : isz == 2 ? v == 0xFFFF : false;
+      lo = v < lo ? v : lo;
+      hi = v > hi ? v : hi;
+    }
+    if (restart) {
+      violation(&bad, "primitive restart index reached vitaGL",
+                fmt::format("{} indices of {} bytes, mode {}", count, isz, (int)mode));
+    }
+  } else {
+    lo = (uint32_t)first;
+    hi = (uint32_t)first + (uint32_t)count - 1;
+  }
+
+  // each enabled attribute's buffer must hold vertex hi
+  for (GLuint i = 0; i < 16; i++) {
+    GLint enabled = 0;
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+    if (!enabled) {
+      continue;
+    }
+    GLint buffer = 0, size = 0, atype = 0, stride = 0;
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &atype);
+    glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+    void* pointer = nullptr;
+    glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer);
+    const uint32_t abytes = (uint32_t)size * attrib_type_bytes(atype);
+    const uint32_t step = stride ? (uint32_t)stride : abytes;
+    if (!buffer) {
+      // client memory: vitaGL copies vertices 0..hi from it
+      g_check_client_streams++;
+      if (!pointer) {
+        violation(&bad, "null client vertex pointer", fmt::format("attribute {}", i));
+      }
+      continue;
+    }
+    if (!buffer_live((GLuint)buffer)) {
+      violation(&bad, "deleted vertex buffer",
+                fmt::format("attribute {}, name {:#x}, vertices {}..{}", i, (unsigned)buffer, lo,
+                            hi));
+      continue;  // its struct may be freed
+    }
+    const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(buffer);
+    if (!head->ptr || head->size <= 0) {
+      violation(&bad, "empty vertex buffer",
+                fmt::format("attribute {}, ptr {}, size {}", i, head->ptr, (int)head->size));
+      continue;
+    }
+    const uint64_t need = (uint64_t)(uintptr_t)pointer + (uint64_t)hi * step + abytes;
+    if (need > (uint64_t)head->size) {
+      violation(&bad, "vertices past their buffer",
+                fmt::format("attribute {}: offset {} + vertex {} x stride {} + {} = {} > {} bytes "
+                            "({} vertices; draw of {}, vertices {}..{}, {} instances)",
+                            i, (uintptr_t)pointer, hi, step, abytes, need, (int)head->size,
+                            ((int)head->size - (int)(uintptr_t)pointer) / (int)(step ? step : 1),
+                            count, lo, hi, instances));
+    }
+    if (atype == GL_INT || atype == GL_UNSIGNED_INT || atype == GL_FIXED) {
+      violation(&bad, "attribute type vitaGL rejects", fmt::format("attribute {}, type {:#x}", i,
+                                                                   (unsigned)atype));
+    }
+  }
+
+  // uniform buffers bound for the program
+  GLint program = 0;
+  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+  if (program) {
+    for (GLuint i = 0; i < 16; i++) {
+      const auto& b = g_ubo_bindings[i];
+      if (!b.buffer) {
+        continue;
+      }
+      if (!buffer_live(b.buffer)) {
+        violation(&bad, "deleted uniform buffer (may be unused)",
+                  fmt::format("binding {}, name {:#x}", i, b.buffer));
+        continue;
+      }
+      const auto* head = reinterpret_cast<const og_vitagl_vbo_head*>(b.buffer);
+      if (!head->ptr || head->size <= 0) {
+        violation(&bad, "empty uniform buffer (may be unused)",
+                  fmt::format("binding {}, ptr {}, size {}", i, head->ptr, (int)head->size));
+      } else if (b.size >= 0 && (uint64_t)b.offset + (uint64_t)b.size > (uint64_t)head->size) {
+        violation(&bad, "uniform range past its buffer",
+                  fmt::format("binding {}: offset {} + size {} > {} bytes", i, (long)b.offset,
+                              (long)b.size, (int)head->size));
+      }
+    }
+  }
+
+  // textures bound to the units (a unit the program doesn't sample is harmless)
+  GLint active = 0;
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+  for (GLuint u = 0; u < 16; u++) {
+    glActiveTexture(GL_TEXTURE0 + u);
+    GLint tex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+    if (tex && !g_live_textures.count((GLuint)tex)) {
+      violation(&bad, "deleted texture bound (may be unused)",
+                fmt::format("unit {}, texture {}", u, tex));
+    } else if (tex && !glIsTexture((GLuint)tex)) {
+      violation(&bad, "texture vitaGL doesn't know bound (may be unused)",
+                fmt::format("unit {}, texture {}", u, tex));
+    }
+  }
+  glActiveTexture((GLenum)active);
+
+  g_check_bad_draws += bad;
+}
+
+void og_vita_draw_check_frame(uint64_t frame) {
+  g_check_frame = frame + 1;
+  if (og_vita_draw_check_state != 1) {
+    return;
+  }
+  if (g_check_bad_draws && (g_check_frames_logged < 20 || frame % 300 == 0)) {
+    g_check_frames_logged++;
+    std::string kinds;
+    for (auto& [kind, n] : g_check_kinds_frame) {
+      kinds += fmt::format(" {} x{};", kind, n);
+    }
+    lg::error("[vita] draw check, frame {}: {} of {} draws with violations:{}", frame,
+              g_check_bad_draws, g_check_draws, kinds);
+  }
+  if (frame % 300 == 0) {
+    lg::info(
+        "[vita] draw check, frame {}: {} draws in it, {} draws with violations since the start; "
+        "{} client vertex streams in it (copied by vitaGL); largest draw since the last line {} "
+        "vertices ({})",
+        frame, g_check_draws, g_check_total_bad + g_check_bad_draws, g_check_client_streams,
+        g_check_max_count, g_check_max_count_renderer);
+    g_check_max_count = 0;
+  }
+  g_check_total_bad += g_check_bad_draws;
+  g_check_draws = 0;
+  g_check_bad_draws = 0;
+  g_check_client_streams = 0;
+  g_check_kinds_frame.clear();
 }
 
 // vita_display.cpp, after each frame: OG_VITA_COPY_STATS's log

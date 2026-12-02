@@ -810,8 +810,19 @@ With 16-bit batches spanning up to 65536 vertices, that dropped 170 draws a
 frame at Rolling Hills and the mountain pass (Klaww, shrubs, shadows, the
 ruins). `OG_VITA_BATCH_SPAN=<n>` splits draws into batches spanning at most n +
 1 vertices; `vita:data` sets 1023 in Vita3K's `emulator-env.txt`, and a Vita,
-which reads vertices where they are, keeps 65535 (500 batches a frame at Rolling
-Hills instead of 3000).
+which reads vertices where they are, keeps 65534 (500 batches a frame at Rolling
+Hills instead of 3000): at most, so no 16-bit batch has the index 0xFFFF.
+
+`OG_VITA_DRAW_CHECK=1` (in `env.txt`) checks each draw before it reaches vitaGL
+for what a Vita's GPU would read outside of, which Vita3K reads without
+complaint: indices past the vertices the bound buffers hold, element and uniform
+buffer ranges past their buffer's end, deleted or empty buffers, deleted
+textures still bound, and the index 0xFFFF in 16-bit indices. Each kind is
+logged once per bucket renderer (`[vita] draw check: ...`), with a line for each
+frame that has any (the first 20, then one in 300) and a summary every 300
+frames. Use it in Vita3K before trying a change on a Vita: a GPU crash there
+freezes the Vita until it's switched off. Give it `OG_VITA_BATCH_SPAN=65535`
+too, to batch draws as a Vita does.
 
 `OG_VITA_COPY_STATS=1` (in `env.txt`, e.g. `vita:frame --env`) logs, every 60
 frames, what each bucket renderer makes Vita3K copy into that ring (vitaGL gives
@@ -1630,10 +1641,13 @@ a slot start the game, and the Vita's controls play it
 Every 300 game frames the runtime logs a `[perf]` line to `jak1.log`: the game
 thread's time per frame outside its waits for the display (`goal`: GOAL code and
 the C kernel it calls), those waits, the render thread's time per drawn frame
-(`render`, and `swap`), and the audio mixer's time per 10.7 ms buffer and its
-share of a core. `OG_VITA_PERF=<frames>` in `env.txt` changes the interval (0
-turns it off). To compare two builds on the same work, give both this `env.txt`
-and `vita/scripts/goal2c-route.txt` as `ux0:data/opengoal/replay.txt`: the game
+(`render`, and `swap`), the audio mixer's time per 10.7 ms buffer and its share
+of a core, and the frames vitaGL's display queue handed to the display (`shown`,
+the GPU finished them: what the screen showed, where `fps` counts game frames)
+with each one's time from `vglSwapBuffers` to then (`submit to shown`).
+`OG_VITA_PERF=<frames>` in `env.txt` changes the interval (0 turns it off). To
+compare two builds on the same work, give both this `env.txt` and
+`vita/scripts/goal2c-route.txt` as `ux0:data/opengoal/replay.txt`: the game
 plays deterministically, jumps to Sandover 10 s after Jak appears, and plays the
 pad script:
 

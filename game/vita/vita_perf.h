@@ -14,6 +14,9 @@
  *   calls, DMA included), per game frame. wait: its time waiting for vsync and the renderer.
  * - render: the render thread's render_game_frame, per drawn frame; swap: vitaGL's swap.
  * - audio: the 989snd mixer's Tick per buffer of 512 samples, and its share of the third core.
+ * - shown: frames the display queue handed to the display (the GPU finished them), per second:
+ *   what the screen shows, where fps counts game frames. submit to shown: from vglSwapBuffers to
+ *   that frame's display callback, per frame (the GPU's work on it and the queue ahead of it).
  *
  * Times are sceKernelGetProcessTimeWide's (microseconds). In Vita3K they're the emulator's, not
  * hardware's.
@@ -35,6 +38,10 @@ void wait_end();
 void game_frame();
 //! The render thread, once per drawn frame.
 void drawn_frame();
+//! The render thread, after handing a frame to vitaGL's display queue (vglSwapBuffers).
+void frame_submitted();
+//! vitaGL's display queue callback: the GPU finished a frame and it's handed to the display.
+void frame_shown();
 
 //! Adds the scope's time to a slot.
 class Scope {

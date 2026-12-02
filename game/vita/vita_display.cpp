@@ -18,6 +18,7 @@
 #include "common/log/log.h"
 
 #include "game/graphics/gl.h"
+#include "game/vita/vita_perf.h"
 #include "game/vita/vita_platform.h"
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
@@ -73,6 +74,8 @@ bool init_gl() {
   // without a terminating zero (Vita3K once crashed on the garbage after it).
   vglSetShaderCachePath("ux0:data/opengoal/shader-cache");
   vglSetCircularPoolSize(kCircularPool);
+  // each frame the display queue hands to the display, for the [perf] line's "shown"
+  vglSetDisplayCallback([](void*) { vita_perf::frame_shown(); });
   if (vglInitWithCustomSizes(kLegacyPool, kScreenWidth, kScreenHeight, kRamPool, cdram_pool,
                              kPhycontPool, kCommonDialogPool, SCE_GXM_MULTISAMPLE_NONE)) {
     lg::warn("[vita] vitaGL lowered the resolution below {}x{}", kScreenWidth, kScreenHeight);
@@ -135,6 +138,8 @@ void swap_buffers() {
     lg::error("[vita] OpenGL error 0x{:x} in frame {}", (unsigned)error, frame);
   }
   vglSwapBuffers(GL_FALSE);
+  vita_perf::frame_submitted();
+  og_vita_draw_check_frame(frame);
   og_vita_gl_copy_stats_frame(frame);
   og_vita_upload_frame_end();
   if (!g_hold_marker.empty()) {
